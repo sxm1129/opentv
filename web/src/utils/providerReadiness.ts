@@ -1,3 +1,4 @@
+import { aiapbotProviderReady } from '../../../shared/aiapbot-models.ts';
 import type { AccountStatus, CanvasNode, ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 import { isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../../shared/compatible-provider.ts';
 import { isLocalCodingAgentModel } from '../../../shared/local-agent-models.ts';
@@ -89,6 +90,15 @@ function providerCoversNodeType(
   models?: readonly ModelDescriptor[],
 ): boolean {
   if (!isRemoteByokReady(provider)) return false;
+  if (provider.kind === 'aiapbot') {
+    const modality = nodeType === 'script' || nodeType === 'director' ? 'text' : nodeType;
+    if (modality === 'video') return true;
+    if (modality === 'text' || modality === 'image' || modality === 'audio') {
+      return Boolean(models?.some((model) =>
+        model.providerId === provider.id && model.modality === modality && model.available !== false));
+    }
+    return false;
+  }
   // OpenAI-compatible endpoints only support video generation for Ark Seedance endpoints (OPEND-7131 / OPEND-7156).
   if (nodeType === 'video' && provider.kind === 'openai-compatible') {
     return isArkCompatibleVideoReady(provider, node, models);
@@ -117,6 +127,9 @@ export function setupProvider(node: CanvasNode | undefined, providers: readonly 
   const prefix = model.split('/')[0];
   const providerId = node.data.providerId?.trim() || (model.includes('/') && isArkProvider(prefix, '') ? prefix : undefined);
   if (missingArkKey(providers, node.type, model, providerId)) return 'Volcengine Ark';
+  if ((providerId === 'aiapbot' || model.startsWith('lf/')) && !providers.some((provider) => aiapbotProviderReady(provider))) {
+    return 'Aiapbot';
+  }
   if (model.startsWith('fal:')) return 'fal.ai';
   if (model.startsWith('wavespeed:')) return 'WaveSpeed';
   if (node.type === 'video' && /^minimax\/h3/.test(model) && (!providerId || providerId === 'atlascloud')) return 'AtlasCloud';

@@ -393,7 +393,7 @@ export const zh = {
     scrollbarAlways: '始终显示',
     scrollbarHidden: '关闭',
     themeLabel: '界面主题',
-    languageLabel: '界面语言',
+    languageLabel: '界面语言', aiapbotBaseUrlFixed: 'Aiapbot 的接口地址已固定，不能修改。', aiapbotModeUnsupported: '当前模型不支持此模式。', aiapbotH3Price: ['¥0.385/', String.fromCharCode(0x79d2), ' ', String.fromCharCode(0x00b7), ' ', String.fromCharCode(0x4ee5), ' Portal ', String.fromCharCode(0x4e3a), String.fromCharCode(0x51c6)].join(''),
   },
   modals: {
     pricingTitle: '会员中心与权益方案',

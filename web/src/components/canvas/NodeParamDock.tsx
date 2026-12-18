@@ -131,7 +131,7 @@ import {
   resolveNodeModeSwitchPatch,
   resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
-import { useI18n } from '@/store/useI18n';
+import { useI18n } from '@/store/useI18n'; import { aiapbotModeLocked } from './aiapbot-mode';
 import { createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
 import { queueCopy } from '@/i18n/video-orders';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
@@ -3676,7 +3676,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         type="button"
                         variant="plain"
                         className={cn('otv-mention-item', displayedMode?.id === m.id && 'active')}
-                        onClick={() => handleSelectMode(m.id)}
+                        disabled={aiapbotModeLocked(effectiveModel, node.type, m.id)} title={aiapbotModeLocked(effectiveModel, node.type, m.id) ? translations.settings.aiapbotModeUnsupported : undefined} onClick={() => { if (!aiapbotModeLocked(effectiveModel, node.type, m.id)) handleSelectMode(m.id); }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                           <GenerationModeIcon mode={m.id} />

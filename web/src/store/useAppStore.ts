@@ -51,7 +51,7 @@ import {
   resolveConnectionPlan,
 } from '@shared/canvas-ports';
 import { initialModels } from '../platform/initialModels';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults';
+import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-defaults'; import { pickVideoNodeModel } from './video-node-model';
 import { atlasUpscalerId } from '@shared/atlas-upscaler';
 import { formatUserError as standaloneError } from '../utils/errorDisplay';
 import {
@@ -727,9 +727,7 @@ function makeDefaultNodeData(
       (state.modelsStatus !== 'ready' || state.modelWarnings.some(warning => warning.code === 'media_catalog_failed'))) {
       return { ...base, model: preferred, providerId: 'opendesign-account' };
     }
-    const picked = selectMediaModel(
-      models, providers, accountStatus?.signedIn, 'video', preferred, mode,
-    );
+    const picked = pickVideoNodeModel(models, providers, accountStatus?.signedIn, preferred, mode);
     const modelId = picked?.id || (keepAccountScoped ? undefined : DEFAULT_MODEL_BY_MODALITY.video);
     if (modelId) base.model = modelId;
     if (picked?.providerId) base.providerId = picked.providerId;

@@ -442,7 +442,7 @@ export function ModelProvidersSection() {
   const emptyMessage = !visibleModels.length && emptyModels();
 
   const isBuiltinProvider = (id: string) =>
-    ['opendesign-account', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
+    ['opendesign-account', 'aiapbot', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
   return (
     <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
@@ -838,12 +838,12 @@ export function ModelProvidersSection() {
                       </label>
 
                       <label className="otv-sc-field">
-                        <span className="otv-sc-field-label">Base URL</span>
+                        <span className="otv-sc-field-label">Base URL{activeProvider.kind === 'aiapbot' ? ` · ${t.settings.aiapbotBaseUrlFixed}` : ''}</span>
                         <input
-                          className="otv-sc-input"
-                          value={getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? ''}
+                          className="otv-sc-input" readOnly={activeProvider.kind === 'aiapbot'} aria-readonly={activeProvider.kind === 'aiapbot' || undefined}
+                          value={activeProvider.kind === 'aiapbot' ? (activeProvider.baseUrl ?? '') : (getDraft(activeProvider).baseUrl ?? activeProvider.baseUrl ?? '')}
                           disabled={savingId === activeProvider.id}
-                          onChange={(event) => editDraft(activeProvider, { baseUrl: event.target.value })}
+                          onChange={activeProvider.kind === 'aiapbot' ? undefined : (event) => editDraft(activeProvider, { baseUrl: event.target.value })}
                           placeholder="https://api.example.com/v1"
                         />
                       </label>

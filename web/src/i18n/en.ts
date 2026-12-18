@@ -394,7 +394,7 @@ export const en = {
     scrollbarAlways: 'Always Visible',
     scrollbarHidden: 'Hidden',
     themeLabel: 'Appearance Theme',
-    languageLabel: 'Display Language',
+    languageLabel: 'Display Language', aiapbotBaseUrlFixed: 'This base URL is fixed for Aiapbot.', aiapbotModeUnsupported: 'This model does not support this mode.', aiapbotH3Price: ['¥0.385/', String.fromCharCode(0x79d2), ' ', String.fromCharCode(0x00b7), ' ', String.fromCharCode(0x4ee5), ' Portal ', String.fromCharCode(0x4e3a), String.fromCharCode(0x51c6)].join(''),
   },
   modals: {
     pricingTitle: 'Membership & Plans',

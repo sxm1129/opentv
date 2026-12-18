@@ -3115,6 +3115,7 @@ export function dedupeOpenDesignVideoReferenceImages(opts: {
 type VideoAuth = NonNullable<Awaited<ReturnType<typeof getOpenDesignBearer>>>;
 export type VideoReceipt = Pick<VideoOrder, 'taskId' | 'taskUrl' | 'waitTimedOut' | 'workspaceId' | 'accountHash' | 'status' | 'actualCostUsd'> & {
   modelId: string;
+  providerId?: string;
   estimatedCostUsd?: number;
 };
 

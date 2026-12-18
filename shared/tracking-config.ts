@@ -214,7 +214,7 @@ const SAFE_TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_.:-]{0,95}$/i;
 const KNOWN_PROVIDER_IDS = /* @__PURE__ */ new Set([
   'opendesign-account',
   'opendesign',
-  'atlascloud',
+  'atlascloud', 'aiapbot',
   'fal',
   'wavespeed',
   'openrouter',

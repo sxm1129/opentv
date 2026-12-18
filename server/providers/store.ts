@@ -101,6 +101,8 @@ import {
   testCompatibleConnection,
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
+import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl } from '../../shared/aiapbot-models.ts';
+import { aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
 import { READER } from '../remake/episode-video.ts';
 import type { TakeReviewer } from '../remake/take-observer.ts';
@@ -328,7 +330,7 @@ const MODALITY_ZH: Record<ModelModality, string> = {
 };
 
 export function providerNeedsApiKey(provider: ProviderConfig): boolean {
-  if (provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed') {
+  if (provider.kind === 'atlascloud' || provider.kind === 'fal' || provider.kind === 'wavespeed' || provider.kind === 'aiapbot') {
     return !provider.apiKey?.trim();
   }
   if (provider.kind === 'openai-compatible' && requiresCompatibleKey(provider.id, provider.baseUrl)) {
@@ -600,7 +602,7 @@ function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
 
 function buildDefaultProviders(): ProviderConfig[] {
   loadLocalEnvOnce();
-  const atlasKey = process.env.ATLASCLOUD_API_KEY?.trim() || '';
+  const env = process.env, atlasKey = env.ATLASCLOUD_API_KEY?.trim() || '', aiapbotKey = env.AIAPBOT_API_KEY?.trim() || '';
   const falKey = process.env.FAL_API_KEY?.trim() || '';
   const waveKey = process.env.WAVESPEED_API_KEY?.trim() || '';
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
@@ -620,6 +622,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       notes: 'Official account · Uses @powerformer/vela-cli OAuth session when signed in.',
       updatedAt: now,
     },
+    aiapbotDefaultProvider(now, aiapbotKey),
     {
       id: 'atlascloud',
       kind: 'atlascloud',
@@ -664,15 +667,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       notes: 'Unified OpenAI-compatible gateway for Claude, GPT, Gemini, and DeepSeek.',
       updatedAt: now,
     },
-    {
-      id: 'new-api',
-      kind: 'openai-compatible',
-      name: 'New API',
-      enabled: false,
-      baseUrl: 'https://api.openai.com/v1',
-      notes: 'Self-hosted New API / One API relay endpoint.',
-      updatedAt: now,
-    },
+    { id: 'new-api', kind: 'openai-compatible', name: 'New API', enabled: false, baseUrl: 'https://api.openai.com/v1', notes: 'Self-hosted New API / One API relay endpoint.', updatedAt: now },
     {
       id: 'openai',
       kind: 'openai-compatible',
@@ -703,15 +698,7 @@ function buildDefaultProviders(): ProviderConfig[] {
       notes: 'DeepSeek Chat & Reasoner for low-cost scriptwriting and storyboarding.',
       updatedAt: now,
     },
-    {
-      id: 'comfyui',
-      kind: 'openai-compatible',
-      name: 'ComfyUI',
-      enabled: false,
-      baseUrl: 'http://127.0.0.1:8188',
-      notes: 'Local ComfyUI workflow server for custom checkpoints and LoRAs.',
-      updatedAt: now,
-    },
+    { id: 'comfyui', kind: 'openai-compatible', name: 'ComfyUI', enabled: false, baseUrl: 'http://127.0.0.1:8188', notes: 'Local ComfyUI workflow server for custom checkpoints and LoRAs.', updatedAt: now },
   ];
 
   if (compatUrl) {
@@ -765,7 +752,7 @@ type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[]
 
 export class ProviderService {
   readonly configPath: string;
-  private readonly arkTasks = new Map<string, Promise<string>>();
+  private readonly arkTasks = new Map<string, Promise<string>>(); private readonly aiapbotTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
@@ -867,7 +854,7 @@ export class ProviderService {
 
   // Server only. Re-check the full endpoint identity in case settings changed during discovery.
   async getAgentProviderApiKey(expected: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>): Promise<string | undefined> {
-    if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible') return undefined;
+    if (expected.kind !== 'atlascloud' && expected.kind !== 'openai-compatible' && expected.kind !== 'aiapbot') return undefined;
     const providers = await this.loadInternalProviders();
     checkSavedKey(providers, expected.id);
     const provider = providers.find((p) => p.enabled && p.id === expected.id &&
@@ -879,7 +866,7 @@ export class ProviderService {
 
   async listProviderDiagnostics() {
     return (await this.loadInternalProviders()).map(({ kind, enabled, apiKey, baseUrl }) => ({
-      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video'].includes(kind)
+      kind: ['opendesign-account', 'atlascloud', 'openai-compatible', 'fal', 'wavespeed', 'local-video', 'aiapbot'].includes(kind)
         ? kind : 'unknown',
       enabled: enabled === true,
       hasApiKey: isConfigured(apiKey),
@@ -1103,13 +1090,14 @@ export class ProviderService {
             ? 'atlascloud'
             : id === 'fal'
               ? 'fal'
-              : id === 'wavespeed'
-                ? 'wavespeed'
+              : id === 'wavespeed' || id === 'aiapbot'
+                ? (id === 'aiapbot' ? 'aiapbot' : 'wavespeed')
                 : id === 'local-minimax-h3' || id.startsWith('local-')
                   ? 'local-video'
                   : 'openai-compatible');
 
-      const nextBaseUrl = (input.baseUrl ?? prev?.baseUrl)?.trim() || undefined;
+      if (kind === 'aiapbot' && input.baseUrl !== undefined) assertAiapbotBaseUrl(input.baseUrl);
+      const nextBaseUrl = kind === 'aiapbot' ? AIAPBOT_BASE_URL : ((input.baseUrl ?? prev?.baseUrl)?.trim() || undefined);
       if ((prev?.apiKey?.trim() || hasEncryptedKey(stored)) && prev && input.apiKey === undefined &&
         (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
         throw new MissingProviderCredentialsError(
@@ -1410,7 +1398,8 @@ export class ProviderService {
             latencyMs: Date.now() - started,
           });
         }
-      } else {
+      } else if (provider.kind === 'aiapbot') return testAiapbotProviderResult({ id, baseUrl, apiKey, started });
+      else {
         return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
       }
       return {
@@ -1581,6 +1570,7 @@ export class ProviderService {
           if (opts.modality === 'text' || opts.modality === 'audio') return [];
           return listLocalVideoModels(p);
         }
+        if (p.kind === 'aiapbot') return annotateProviderModels(p, await loadAiapbotCatalog(p, opts.signal, reportFailure));
         return [];
       }),
     );
@@ -1729,6 +1719,7 @@ export class ProviderService {
         throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
       }
     }
+    const aiapbotPick = await selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: context?.mode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
@@ -2732,6 +2723,7 @@ export class ProviderService {
     }
     await req.beforeDispatch?.();
 
+    if (provider.kind === 'aiapbot') return runAiapbotText(req, model.id, provider);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
       const res = await generateAtlasText({
@@ -2813,7 +2805,7 @@ export class ProviderService {
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
-    if (provider.kind !== 'opendesign-account') await req.beforeDispatch?.();
+    if (provider.kind !== 'opendesign-account' && provider.kind !== 'aiapbot') await req.beforeDispatch?.();
 
     if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
       for (const ref of req.referenceImages) {
@@ -2821,6 +2813,7 @@ export class ProviderService {
       }
     }
 
+    if (provider.kind === 'aiapbot') return runAiapbotImage(req, model.id, provider, saveOutputIfRequested);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;
@@ -2979,6 +2972,11 @@ export class ProviderService {
   }
 
   async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
+    if (order.workspaceId === 'aiapbot') {
+      const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot' && item.enabled);
+      const buffer = await recoverAiapbotVideo(order, provider?.apiKey, update);
+      return buffer;
+    }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
 
@@ -3019,6 +3017,7 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
+    if (provider.kind === 'aiapbot') return runAiapbotVideo(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested);
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3224,6 +3223,7 @@ export class ProviderService {
       await req.beforeDispatch?.();
     }
 
+    if (provider.kind === 'aiapbot') return runAiapbotSpeech(req, model.id, provider, saveOutputIfRequested);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({

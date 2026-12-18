@@ -303,7 +303,7 @@ function resolveProviderDisplayName(
 interface ExplicitByokTarget {
   providerId: string;
   provider?: ProviderConfig;
-  kind: 'atlascloud' | 'fal' | 'wavespeed' | 'ark' | 'openai-compatible' | 'unknown';
+  kind: 'atlascloud' | 'fal' | 'wavespeed' | 'ark' | 'openai-compatible' | 'aiapbot' | 'unknown';
   strictProvider: boolean;
 }
 
@@ -357,8 +357,8 @@ function resolveExplicitByokTarget(params: {
     if (provider?.kind === 'fal' || rawProviderId === 'fal') {
       return { providerId: rawProviderId, provider, kind: 'fal', strictProvider: true };
     }
-    if (provider?.kind === 'wavespeed' || rawProviderId === 'wavespeed') {
-      return { providerId: rawProviderId, provider, kind: 'wavespeed', strictProvider: true };
+    if (provider?.kind === 'wavespeed' || rawProviderId === 'wavespeed' || provider?.kind === 'aiapbot' || rawProviderId === 'aiapbot') {
+      return { providerId: rawProviderId, provider, kind: provider?.kind === 'aiapbot' || rawProviderId === 'aiapbot' ? 'aiapbot' : 'wavespeed', strictProvider: true };
     }
     if (isArkProvider(rawProviderId, provider?.baseUrl ?? '')) {
       return { providerId: rawProviderId, provider, kind: 'ark', strictProvider: true };
@@ -406,7 +406,7 @@ function formatExplicitByokReason(params: {
   const needsKey =
     target.kind === 'atlascloud' ||
     target.kind === 'fal' ||
-    target.kind === 'wavespeed' ||
+    target.kind === 'wavespeed' || target.kind === 'aiapbot' ||
     target.kind === 'ark' ||
     requiresCompatibleKey(target.providerId, provider?.baseUrl ?? '');
   const hasKey = Boolean(provider && (provider.hasApiKey || provider.apiKey?.trim()));
@@ -865,7 +865,7 @@ export function evaluateNodeModelAvailability(
       if (fallbackProvider.kind === 'atlascloud') {
         return { providerId: fallbackProvider.id, provider: fallbackProvider, kind: 'atlascloud', strictProvider: false };
       }
-      if (fallbackProvider.kind === 'fal' || fallbackProvider.kind === 'wavespeed') {
+      if (fallbackProvider.kind === 'fal' || fallbackProvider.kind === 'wavespeed' || fallbackProvider.kind === 'aiapbot') {
         return { providerId: fallbackProvider.id, provider: fallbackProvider, kind: fallbackProvider.kind, strictProvider: true };
       }
       if (fallbackProvider.kind === 'openai-compatible') {

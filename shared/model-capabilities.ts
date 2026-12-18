@@ -290,7 +290,12 @@ export function reconcileNodeParamsForModel(
     const allowedRes = getAllowedResolutions('video', model);
     const matchedRes = findResolutionMatch(allowedRes, current.resolution);
     if (matchedRes) {
-      if (current.resolution !== matchedRes) {
+      const genericCanvasDefault = current.resolution?.trim() === '720p';
+      const modelDefault = caps.defaultResolution?.trim().toLowerCase();
+      if (model?.providerKind === 'aiapbot' && genericCanvasDefault && modelDefault && modelDefault !== '720p') {
+        const nextRes = findResolutionMatch(allowedRes, caps.defaultResolution) ?? allowedRes[0];
+        if (nextRes && current.resolution !== nextRes) patch.resolution = nextRes;
+      } else if (current.resolution !== matchedRes) {
         patch.resolution = matchedRes;
       }
     } else {
@@ -1037,7 +1042,7 @@ function hasCredentialedNonAtlasProvider(
     const matchesProvider = p.id ? p.id === model.providerId : p.kind === model.providerKind;
     if (!matchesProvider) return false;
     if (p.kind === 'local-video') return true;
-    if (p.kind === 'fal' || p.kind === 'wavespeed') {
+    if (p.kind === 'fal' || p.kind === 'wavespeed' || p.kind === 'aiapbot') {
       return Boolean(p.hasApiKey || p.apiKey?.trim());
     }
     if (p.kind === 'openai-compatible') {
