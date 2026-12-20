@@ -198,10 +198,22 @@ export interface ImageGenerationRequest {
   extraParams?: Record<string, unknown>;
   saveToPath?: string;
   idempotencyKey?: string;
+  /** Stable project, canvas and node identity across workflow runs. */
+  resumeScope?: string;
   onProgress?: (status: string) => void | Promise<void>;
   onProgressUpdate?: (progress: number, message?: string) => void;
   signal?: AbortSignal;
 }
+
+export type WorkflowImageInput<Ratio extends string = string> = Pick<ImageGenerationRequest,
+  'beforeDispatch' | 'requiredProviderId' | 'model' | 'providerId' | 'prompt' | 'negativePrompt' |
+  'resolution' | 'background' | 'outscale' | 'consistencyImagePaths' | 'mode' | 'idempotencyKey' | 'resumeScope' | 'signal'
+> & {
+  aspectRatio?: Ratio;
+  imagePaths?: string[];
+  seed?: number;
+  onProgress?: (progress: number, message?: string) => void;
+};
 
 export interface VideoGenerationRequest {
   beforeDispatch?: BeforeVideoDispatch;
@@ -243,6 +255,8 @@ export interface AudioGenerationRequest {
   providerId?: string;
   prompt: string;
   voice?: string;
+  /** Reference clip for models that clone a voice, such as lf/voxcpm2. */
+  referenceAudio?: string | Buffer;
   mode?: string;
   audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
   duration?: number;
@@ -483,8 +497,8 @@ function assertImageReferenceSupport(model: ModelDescriptor, provider: ProviderC
 }
 
 function assertLipsyncAudioSupport(model: ModelDescriptor, provider: ProviderConfig) {
-  if (provider.kind !== 'atlascloud') {
-    throw new ModelUnavailableError(model.id, '当前视频通道无法提交唇形同步配音，请切换到支持音频输入的 AtlasCloud 模型。');
+  if (provider.kind !== 'atlascloud' && provider.kind !== 'aiapbot') {
+    throw new ModelUnavailableError(model.id, '当前视频通道无法提交唇形同步配音，请切换到支持音频输入的 AtlasCloud 或 Aiapbot 模型。');
   }
   if (!modelMatchesMediaMode(model, 'video', 'lipsync')) {
     throw new ModelUnavailableError(model.id, '当前模型不支持唇形同步，请选择支持唇形同步的模型。');
@@ -752,7 +766,8 @@ type ModelCatalog = { models: ModelDescriptor[]; warnings: ModelCatalogWarning[]
 
 export class ProviderService {
   readonly configPath: string;
-  private readonly arkTasks = new Map<string, Promise<string>>(); private readonly aiapbotTasks = new Map<string, Promise<string>>();
+  private readonly arkTasks = new Map<string, Promise<string>>();
+  private readonly aiapbotTasks = new Map<string, Promise<string>>();
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly modelCatalogCache = new Map<string, { fetchedAt: number; result: ModelCatalog; retries: Array<() => number>; request: number }>();
   private readonly modelCatalogInFlight = new Map<string, Promise<ModelCatalog>>();
@@ -2813,7 +2828,7 @@ export class ProviderService {
       }
     }
 
-    if (provider.kind === 'aiapbot') return runAiapbotImage(req, model.id, provider, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;
@@ -3017,7 +3032,7 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
-    if (provider.kind === 'aiapbot') return runAiapbotVideo(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested);
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3607,25 +3622,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       };
     },
 
-    async generateImage(input: {
-      beforeDispatch?: () => Promise<void>;
-      requiredProviderId?: string;
-      model?: string;
-      providerId?: string;
-      prompt: string;
-      negativePrompt?: string;
-      aspectRatio?: string;
-      resolution?: string;
-      background?: 'auto' | 'opaque' | 'transparent';
-      outscale?: number;
-      imagePaths?: string[];
-      consistencyImagePaths?: string[];
-      seed?: number;
-      mode?: string;
-      idempotencyKey?: string;
-      onProgress?: (progress: number, message?: string) => void;
-      signal?: AbortSignal;
-    }) {
+    async generateImage(input: WorkflowImageInput) {
       let imgStatusPolls = 0;
       let imgDirectProgress = false;
       const imgStartedAt = Date.now();
@@ -3641,6 +3638,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         background: input.background,
         outscale: input.outscale,
         mode: input.mode,
+        resumeScope: input.resumeScope,
         referenceImages: input.imagePaths,
         consistencyImagePaths: input.consistencyImagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
@@ -3792,6 +3790,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       prompt?: string;
       text?: string;
       voiceId?: string;
+      referenceAudioPath?: string;
       mode?: string;
       audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
       durationSec?: number;
@@ -3806,6 +3805,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         providerId: input.providerId,
         prompt: promptText,
         voice: input.voiceId,
+        referenceAudio: input.referenceAudioPath,
         mode: input.mode,
         audioTrackKind: input.audioTrackKind,
         duration: input.durationSec,

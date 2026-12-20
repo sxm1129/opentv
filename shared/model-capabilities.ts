@@ -1,3 +1,4 @@
+import { aiapbotDefaultMediaModel, aiapbotDefaultVideoResolution } from './aiapbot-models.ts';
 import { KEY_REQUIRED_PRESETS } from './compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from './model-defaults.ts';
 import { atlasUpscaler } from './atlas-upscaler.ts';
@@ -289,21 +290,9 @@ export function reconcileNodeParamsForModel(
   if (caps?.resolutions?.length) {
     const allowedRes = getAllowedResolutions('video', model);
     const matchedRes = findResolutionMatch(allowedRes, current.resolution);
-    if (matchedRes) {
-      const genericCanvasDefault = current.resolution?.trim() === '720p';
-      const modelDefault = caps.defaultResolution?.trim().toLowerCase();
-      if (model?.providerKind === 'aiapbot' && genericCanvasDefault && modelDefault && modelDefault !== '720p') {
-        const nextRes = findResolutionMatch(allowedRes, caps.defaultResolution) ?? allowedRes[0];
-        if (nextRes && current.resolution !== nextRes) patch.resolution = nextRes;
-      } else if (current.resolution !== matchedRes) {
-        patch.resolution = matchedRes;
-      }
-    } else {
-      const nextRes = findResolutionMatch(allowedRes, caps.defaultResolution) ?? allowedRes[0];
-      if (nextRes && current.resolution !== nextRes) {
-        patch.resolution = nextRes;
-      }
-    }
+    const aiapbotRes = matchedRes ? aiapbotDefaultVideoResolution(model, current.resolution) : undefined;
+    const nextRes = matchedRes && !aiapbotRes ? matchedRes : findResolutionMatch(allowedRes, aiapbotRes ?? caps.defaultResolution) ?? allowedRes[0];
+    if (nextRes && current.resolution !== nextRes) patch.resolution = nextRes;
   }
 
   if (caps?.durations?.length) {
@@ -1082,9 +1071,11 @@ export function selectMediaModel(
   const atlasHasKey = providers.some(
     (p) => p.kind === 'atlascloud' && p.enabled && Boolean(p.hasApiKey || p.apiKey?.trim()),
   );
-  const allModalityModels = models.filter((m) => m.modality === modality);
-  const availablePool = allModalityModels.filter(isModelAvailable);
   const normalizedMode = (mode ?? '').trim().toLowerCase();
+  const allModalityModels = models.filter((m) => m.modality === modality);
+  const aiapbotDefault = aiapbotDefaultMediaModel(allModalityModels, providers, modality, preferred, normalizedMode, isModelAvailable, modelMatchesMediaMode);
+  if (aiapbotDefault) return aiapbotDefault;
+  const availablePool = allModalityModels.filter(isModelAvailable);
   const isGenericMode = GENERIC_DEFAULT_MODES.has(normalizedMode);
   const isSpecialized = SPECIALIZED_MEDIA_MODES.has(normalizedMode);
 

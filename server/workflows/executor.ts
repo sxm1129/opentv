@@ -1,5 +1,5 @@
 import { toAssetRef } from '../projects/asset-paths.ts';
-import type { NodeModelBindingInput, NodeModelBindingResult } from '../providers/store.ts';
+import type { NodeModelBindingInput, NodeModelBindingResult, WorkflowImageInput } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
 import { localizeTemplateInputs } from './template-inputs.ts';
 import { BRAND } from '../../shared/brand.ts';
@@ -148,25 +148,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     costUsd?: number;
   }>;
 
-  generateImage(input: {
-    beforeDispatch?: () => Promise<void>;
-    requiredProviderId?: string;
-    model?: string;
-    providerId?: string;
-    prompt: string;
-    negativePrompt?: string;
-    aspectRatio?: AspectRatio;
-    resolution?: string;
-    background?: 'auto' | 'opaque' | 'transparent';
-    outscale?: number;
-    imagePaths?: string[];
-    consistencyImagePaths?: string[];
-    seed?: number;
-    mode?: string;
-    idempotencyKey?: string;
-    onProgress?: (progress: number, message?: string) => void;
-    signal?: AbortSignal;
-  }): Promise<{
+  generateImage(input: WorkflowImageInput<AspectRatio>): Promise<{
     outputs: GeneratedMediaOutput[];
     model: string;
     providerId?: string;
@@ -221,6 +203,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     prompt?: string;
     text?: string;
     voiceId?: string;
+    referenceAudioPath?: string;
     mode?: string;
     audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
     durationSec?: number;
@@ -386,6 +369,9 @@ function extFromMime(mimeType: string | undefined, fallbackExt: string): string 
   if (lower.includes('png')) return '.png';
   if (lower.includes('jpeg') || lower.includes('jpg')) return '.jpg';
   if (lower.includes('webp')) return '.webp';
+  if (lower === 'image/gif') return '.gif';
+  if (lower === 'image/bmp') return '.bmp';
+  if (lower === 'image/avif') return '.avif';
   if (lower.includes('mp4')) return '.mp4';
   if (lower.includes('webm')) return '.webm';
   if (lower.includes('mpeg') || lower.includes('mp3')) return '.mp3';
@@ -2677,6 +2663,7 @@ export class WorkflowExecutor {
                   consistencyImagePaths: validationContext.consistencyImagePaths,
                   seed: batchSeed,
                   mode: effectiveNode.data.mode || imageMode,
+                  resumeScope: batchIdx > 0 ? JSON.stringify([nodeExecKey, batchIdx]) : nodeExecKey,
                   idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
                   onProgress: (pct, msg) => {
                     job = this.upsertJob({
@@ -3034,6 +3021,9 @@ export class WorkflowExecutor {
           }
         }
         resolvedTakeDurationSec = effectiveNode.data.durationSec;
+        const cloneSource = audioMode === 'text-to-speech'
+          ? upstream.audioTracks.find((track) => track.path && !track.path.startsWith('__planned_'))?.path
+          : undefined;
 
         dispatched = !this.providers.checksDispatch;
         const res = await this.providers.generateAudio({
@@ -3043,6 +3033,7 @@ export class WorkflowExecutor {
           text: textOrPrompt,
           prompt: textOrPrompt,
           voiceId: effectiveVoiceId,
+          referenceAudioPath: cloneSource,
           mode: effectiveNode.data.mode || audioMode,
           audioTrackKind: effectiveNode.data.audioTrackKind,
           durationSec: effectiveNode.data.durationSec,

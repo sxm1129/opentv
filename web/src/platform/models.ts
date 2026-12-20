@@ -1,3 +1,4 @@
+import { AIAPBOT_DEFAULT_TEXT_MODEL, hasReadyAiapbotProvider } from '../../../shared/aiapbot-models.ts';
 import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
@@ -147,9 +148,11 @@ export function selectTextModels(
   if (options.native !== false && !session && !choice && pin && !saved) {
     return agentSelection(textModels, pin, preferred ?? '');
   }
+  const aiapbotText = hasReadyAiapbotProvider(providers) ? available.find((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL && item.providerKind === 'aiapbot') : undefined;
   const model = session ?? saved
     ?? (preview ? available.find(m => m.id === DEFAULT_MODEL_BY_MODALITY.text)
       : atlas && available.find(m => m.providerId === atlas.id))
+    ?? (pin ? undefined : aiapbotText)
     ?? account ?? available[0];
   return agentSelection(textModels, choice ?? (model === saved ? pin : undefined), model?.id ?? '');
 }

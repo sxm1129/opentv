@@ -3,6 +3,15 @@ import type { ModelDescriptor, ProviderConfig } from './types.ts';
 export const AIAPBOT_PROVIDER_ID = 'aiapbot';
 export const AIAPBOT_BASE_URL = 'https://api.aiapbot.com/v1';
 export const AIAPBOT_MANIFEST_VERSION = 1;
+export const AIAPBOT_DEFAULT_TEXT_MODEL = 'lf/deepseek-v4-flash';
+export const AIAPBOT_DEFAULT_IMAGE_MODEL = 'lf/minimax-h3-image-pro';
+export const AIAPBOT_DEFAULT_AUDIO_MODEL = 'lf/voxcpm2';
+export const AIAPBOT_PORTAL_PRICE_LABEL = [
+  String.fromCharCode(0x4ee5),
+  ' Portal ',
+  String.fromCharCode(0x4e3a),
+  String.fromCharCode(0x51c6),
+].join('');
 
 /** Locked H3 reference price. CNY stays in this label and never enters estimatedCostUsd. */
 export const AIAPBOT_H3_PRICE_LABEL = [
@@ -55,18 +64,20 @@ export const AIAPBOT_PRODUCTION_MODELS: readonly AiapbotManifestModel[] = [
     id: 'lf/happywan',
     modality: 'video',
     displayName: 'HappyWan',
-    supportedModes: ['text-to-video'],
+    supportedModes: [
+      'text-to-video',
+      'image-to-video',
+      'first-last-frame',
+      'reference-to-video',
+      'video-to-video',
+      'lipsync',
+    ],
     resolutions: ['480P', '720P', '1080P'],
     defaultResolution: '480P',
     durationMin: 3,
-    durationMax: 15,
+    durationMax: 45,
     defaultDuration: 5,
-    priceLabel: [
-      String.fromCharCode(0x4ee5),
-      ' Portal ',
-      String.fromCharCode(0x4e3a),
-      String.fromCharCode(0x51c6),
-    ].join(''),
+    priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
     pollBudgetMs: 240_000,
     aliases: HAPPYWAN_ALIASES,
   },
@@ -126,20 +137,51 @@ export function assertAiapbotBaseUrl(value?: string): string {
   throw new Error('Aiapbot base URL is fixed and cannot be changed.');
 }
 
-export function aiapbotProviderReady(provider: Pick<ProviderConfig, 'id' | 'kind' | 'enabled'> & {
+export function aiapbotProviderReady(provider: (Pick<ProviderConfig, 'kind' | 'enabled'> & {
+  id?: string;
   hasApiKey?: boolean;
   apiKey?: string;
-} | undefined): boolean {
+}) | undefined): boolean {
   if (!provider || provider.enabled === false) return false;
   if (provider.kind !== 'aiapbot' && provider.id !== AIAPBOT_PROVIDER_ID) return false;
   return Boolean(provider.hasApiKey || provider.apiKey?.trim());
 }
 
-export function hasReadyAiapbotProvider(providers: ReadonlyArray<Pick<ProviderConfig, 'id' | 'kind' | 'enabled'> & {
+export function hasReadyAiapbotProvider(providers: ReadonlyArray<Pick<ProviderConfig, 'kind' | 'enabled'> & {
+  id?: string;
   hasApiKey?: boolean;
   apiKey?: string;
 }>): boolean {
   return providers.some((provider) => aiapbotProviderReady(provider));
+}
+
+export function aiapbotDefaultVideoResolution(
+  model: ModelDescriptor | undefined,
+  resolution: string | undefined,
+): string | undefined {
+  const defaultResolution = model?.capabilities?.defaultResolution;
+  if (model?.providerKind !== 'aiapbot' || resolution?.trim() !== '720p') return undefined;
+  if (!defaultResolution || defaultResolution.trim().toLowerCase() === '720p') return undefined;
+  return defaultResolution;
+}
+
+export function aiapbotDefaultMediaModel(
+  models: readonly ModelDescriptor[],
+  providers: ReadonlyArray<Pick<ProviderConfig, 'kind' | 'enabled'> & { id?: string; hasApiKey?: boolean; apiKey?: string }>,
+  modality: 'image' | 'video' | 'audio',
+  preferred: string | undefined,
+  normalizedMode: string,
+  isAvailable: (model: ModelDescriptor) => boolean,
+  matchesMode: (model: ModelDescriptor, modality: 'image' | 'video' | 'audio', mode: string) => boolean,
+): ModelDescriptor | undefined {
+  if (preferred || !hasReadyAiapbotProvider(providers)) return undefined;
+  const defaultId = modality === 'image' ? AIAPBOT_DEFAULT_IMAGE_MODEL
+    : modality === 'audio' ? AIAPBOT_DEFAULT_AUDIO_MODEL
+      : undefined;
+  if (!defaultId) return undefined;
+  const model = models.find((item) => item.providerKind === 'aiapbot' && item.id === defaultId && isAvailable(item));
+  if (!model) return undefined;
+  return !normalizedMode || matchesMode(model, modality, normalizedMode) ? model : undefined;
 }
 
 export function canonicalAiapbotVideoMode(mode?: string): string {
@@ -166,15 +208,10 @@ export function mapAiapbotResolution(value: string | undefined, allowed?: readon
       : lower === '768p' ? ['768P']
         : lower === '2k' ? ['2K']
           : lower === '480p' ? ['480P']
-            : [value.trim()];
+            : lower === '4k' ? ['4K']
+              : [value.trim()];
   if (!allowed?.length) return candidates[0];
   return candidates.find((item) => allowed.includes(item));
-}
-
-export interface AiapbotVideoContentItem {
-  type: 'image_url';
-  role: 'first_frame' | 'last_frame';
-  image_url: { url: string };
 }
 
 export interface AiapbotVideoWire {
@@ -184,7 +221,16 @@ export interface AiapbotVideoWire {
   aigc_watermark: false;
   duration?: number;
   resolution?: string;
-  content?: AiapbotVideoContentItem[];
+  /** First frame. The gateway maps image_url to type first_frame. */
+  image_url?: string;
+  /** Last frame. The gateway maps last_frame to type last_frame. */
+  last_frame?: string;
+  /** Multi-image reference. The gateway maps reference_images to type reference_image. */
+  reference_images?: string[];
+  /** Reference video. The gateway maps video_url to type reference_video. */
+  video_url?: string;
+  /** Reference audio. The gateway maps audio_url to type reference_audio. */
+  audio_url?: string;
 }
 
 export interface AiapbotVideoDraft {
@@ -192,9 +238,9 @@ export interface AiapbotVideoDraft {
   prompt: string;
   imageUrl?: string;
   lastImageUrl?: string;
-  referenceImageCount?: number;
-  video?: boolean;
-  audio?: boolean;
+  referenceImageUrls?: string[];
+  videoUrl?: string;
+  audioUrl?: string;
   duration?: number;
   resolution?: string;
   aspectRatio?: string;
@@ -213,19 +259,41 @@ export function buildAiapbotVideoWire(
       `${model.id} does not support ${mode}. Supported modes: ${model.supportedModes.join(', ')}.`,
     );
   }
-  const references = draft.referenceImageCount ?? 0;
+  const references = draft.referenceImageUrls ?? [];
   const hasFrame = Boolean(draft.imageUrl || draft.lastImageUrl);
-  if (draft.video || draft.audio) {
-    throw new Error(`${model.id} does not accept video or audio input.`);
+  const supports = (name: string) => model.supportedModes.includes(name);
+  if (draft.videoUrl && (!supports('video-to-video') && !supports('lipsync'))) {
+    throw new Error(`${model.id} does not accept video input.`);
   }
-  if (references > 0 && hasFrame) {
-    throw new Error(`${model.id} does not allow reference images together with first or last frames.`);
+  if (draft.videoUrl && mode !== 'video-to-video' && mode !== 'lipsync') {
+    throw new Error(`${model.id} ${mode} does not accept video input.`);
   }
-  if (references > 0 || mode === 'reference-to-video') {
+  if (draft.audioUrl && !supports('lipsync')) {
+    throw new Error(`${model.id} does not accept audio input.`);
+  }
+  if (draft.audioUrl && mode !== 'lipsync') {
+    throw new Error(`${model.id} ${mode} does not accept audio input.`);
+  }
+  if (references.length && !supports('reference-to-video')) {
     throw new Error(`${model.id} does not support reference-to-video or multiple reference images.`);
   }
-  if (model.supportedModes.length === 1 && model.supportedModes[0] === 'text-to-video' && hasFrame) {
-    throw new Error(`${model.id} does not accept image input. It only supports text-to-video.`);
+  if (references.length && mode !== 'reference-to-video' && mode !== 'video-to-video') {
+    throw new Error(`${model.id} ${mode} does not accept reference images.`);
+  }
+  if (references.length && hasFrame) {
+    throw new Error(`${model.id} does not allow reference images together with first or last frames.`);
+  }
+  if (hasFrame && (mode === 'video-to-video' || mode === 'lipsync')) {
+    throw new Error(`${model.id} ${mode} does not accept image input.`);
+  }
+  if (mode === 'reference-to-video' && references.length === 0) {
+    throw new Error(`${model.id} reference-to-video requires at least one reference image.`);
+  }
+  if (mode === 'video-to-video' && !draft.videoUrl) {
+    throw new Error(`${model.id} video-to-video requires a reference video.`);
+  }
+  if (mode === 'lipsync' && (!draft.videoUrl || !draft.audioUrl)) {
+    throw new Error(`${model.id} lipsync requires a reference video and a reference audio.`);
   }
   if (mode === 'text-to-video' && hasFrame) {
     throw new Error(`${model.id} text-to-video does not accept image input.`);
@@ -237,7 +305,7 @@ export function buildAiapbotVideoWire(
     throw new Error(`${model.id} first-last-frame requires both a first frame and a last frame.`);
   }
   const cap = model.maxDataUrlChars;
-  for (const url of [draft.imageUrl, draft.lastImageUrl]) {
+  for (const url of [draft.imageUrl, draft.lastImageUrl, ...references]) {
     if (url && cap !== undefined && url.length > cap) {
       throw new Error(
         `Reference image data URL exceeds the ${cap} character limit for ${model.id}. Choose a smaller image.`,
@@ -273,14 +341,10 @@ export function buildAiapbotVideoWire(
   if (mode === 'image-to-video' || mode === 'first-last-frame') {
     ratio = 'adaptive';
   } else if (!ratioInput || /^(adaptive|auto)$/i.test(ratioInput)) {
-    throw new Error(`${model.id} text-to-video requires an explicit aspect ratio and cannot use adaptive.`);
+    throw new Error(`${model.id} ${mode} requires an explicit aspect ratio and cannot use adaptive.`);
   } else {
     ratio = ratioInput;
   }
-
-  const content: AiapbotVideoContentItem[] = [];
-  if (draft.imageUrl) content.push({ type: 'image_url', role: 'first_frame', image_url: { url: draft.imageUrl } });
-  if (draft.lastImageUrl) content.push({ type: 'image_url', role: 'last_frame', image_url: { url: draft.lastImageUrl } });
 
   return {
     model: model.id,
@@ -289,7 +353,41 @@ export function buildAiapbotVideoWire(
     aigc_watermark: false,
     ...(duration !== undefined ? { duration } : {}),
     ...(resolution ? { resolution } : {}),
-    ...(content.length ? { content } : {}),
+    ...(draft.imageUrl ? { image_url: draft.imageUrl } : {}),
+    ...(draft.lastImageUrl ? { last_frame: draft.lastImageUrl } : {}),
+    ...(references.length ? { reference_images: references } : {}),
+    ...(draft.videoUrl ? { video_url: draft.videoUrl } : {}),
+    ...(draft.audioUrl ? { audio_url: draft.audioUrl } : {}),
+  };
+}
+
+export function manifestFromListedModel(model: ModelDescriptor): AiapbotManifestModel | undefined {
+  const modality = model.modality;
+  if (modality !== 'text' && modality !== 'image' && modality !== 'video' && modality !== 'audio') return undefined;
+  const known = aiapbotManifestModel(model.id);
+  if (known && known.modality === modality) return known;
+  const durations = (model.capabilities?.durations ?? []).filter((item) => Number.isInteger(item));
+  const resolutions = model.capabilities?.resolutions;
+  return {
+    id: model.id,
+    modality,
+    displayName: model.displayName || model.name,
+    supportedModes: [...(model.supportedModes ?? [])],
+    ...(resolutions?.length ? {
+      resolutions: [...resolutions],
+      ...(model.capabilities?.defaultResolution ? { defaultResolution: model.capabilities.defaultResolution } : {}),
+    } : {}),
+    ...(durations.length ? {
+      durationMin: durations[0],
+      durationMax: durations[durations.length - 1],
+      ...(model.capabilities?.defaultDuration !== undefined ? { defaultDuration: model.capabilities.defaultDuration } : {}),
+    } : {}),
+    pollBudgetMs: modality === 'image' ? 180_000
+      : modality === 'video' && /seedance/i.test(model.id) ? 360_000
+        : modality === 'video' ? 240_000
+          : 120_000,
+    aliases: [...(model.aliases ?? [])],
+    ...(model.priceLabel ? { priceLabel: model.priceLabel } : {}),
   };
 }
 
@@ -314,7 +412,8 @@ export function aiapbotModelDescriptor(
     supportedModes: [...model.supportedModes],
     aliases: [...model.aliases],
     supportsFirstLastFrame: model.supportedModes.includes('first-last-frame'),
-    supportsReferenceImages: false,
+    supportsReferenceImages: model.supportedModes.includes('reference-to-video')
+      || model.supportedModes.includes('image-to-image'),
     capabilities: {
       ...(model.resolutions ? { resolutions: [...model.resolutions], defaultResolution: model.defaultResolution } : {}),
       ...(durations ? { durations, defaultDuration: model.defaultDuration } : {}),
@@ -325,6 +424,113 @@ export function aiapbotModelDescriptor(
       disabledReason: unavailableReason ?? 'This Aiapbot model is not in the live catalog.',
     }),
   };
+}
+
+const STUDIO_MODALITIES = new Set<AiapbotModality>(['text', 'image', 'video', 'audio']);
+
+function catalogString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function studioModality(value: unknown): AiapbotModality | undefined {
+  const modality = catalogString(value).toLowerCase();
+  return STUDIO_MODALITIES.has(modality as AiapbotModality) ? modality as AiapbotModality : undefined;
+}
+
+function displayModelName(id: string): string {
+  return id.replace(/^lf\//, '');
+}
+
+function genericVideoModes(id: string, input: string): string[] {
+  if (input) {
+    const modes = ['text-to-video'];
+    if (input.includes('image')) modes.push('image-to-video', 'first-last-frame');
+    if (input.includes('video')) modes.push('video-to-video');
+    if (input.includes('audio')) modes.push('lipsync');
+    return modes;
+  }
+  if (/-t2v(?:$|[^a-z0-9])/i.test(id)) return ['text-to-video'];
+  if (/-i2v(?:$|[^a-z0-9])/i.test(id)) return ['text-to-video', 'image-to-video'];
+  return ['text-to-video', 'image-to-video', 'first-last-frame'];
+}
+
+function tierResolutions(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  return Object.keys(value).filter((key) => /^(?:(?:480|720|768|1080)p|2k|4k)$/i.test(key));
+}
+
+export function genericAiapbotModel(id: string, modality: AiapbotModality, row: Record<string, unknown> = {}): AiapbotManifestModel {
+  const input = catalogString(row.input_modality).toLowerCase();
+  if (modality === 'text' || modality === 'audio') {
+    return {
+      id,
+      modality,
+      displayName: displayModelName(id),
+      supportedModes: modality === 'audio' ? ['text-to-speech'] : [],
+      pollBudgetMs: 120_000,
+      aliases: [],
+      priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
+    };
+  }
+  if (modality === 'image') {
+    const modes = ['text-to-image'];
+    if (input.includes('image')) modes.push('image-to-image');
+    return {
+      id,
+      modality,
+      displayName: displayModelName(id),
+      supportedModes: modes,
+      pollBudgetMs: 180_000,
+      aliases: [],
+      priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
+    };
+  }
+  const seedance = /seedance/i.test(id);
+  const listed = tierResolutions(row.pricing_tiers);
+  const resolutions = listed.length ? listed : seedance ? ['480P', '720P', '1080P'] : [];
+  return {
+    id,
+    modality,
+    displayName: displayModelName(id),
+    supportedModes: genericVideoModes(id, input),
+    ...(resolutions.length ? {
+      resolutions,
+      defaultResolution: resolutions.find((item) => item.toLowerCase() === '720p') ?? resolutions[0],
+    } : {}),
+    durationMin: seedance ? 4 : 3,
+    durationMax: seedance ? 30 : 15,
+    defaultDuration: 5,
+    pollBudgetMs: seedance ? 360_000 : 240_000,
+    aliases: [],
+    priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
+  };
+}
+
+function catalogRowEnabled(record: Record<string, unknown>): boolean {
+  if (/production disabled/i.test(catalogString(record.description))) return false;
+  return record.availability !== 'unavailable' && record.status !== 'disabled';
+}
+
+export function modelsFromCatalogRows(rows: readonly unknown[]): ModelDescriptor[] {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const record = row as Record<string, unknown>;
+    const id = catalogString(record.id);
+    if (id.startsWith('lf/')) byId.set(id, record);
+  }
+  const models: ModelDescriptor[] = [];
+  for (const known of AIAPBOT_PRODUCTION_MODELS) {
+    const record = byId.get(known.id);
+    if (record && catalogRowEnabled(record)) models.push(aiapbotModelDescriptor(known, true));
+  }
+  for (const [id, record] of byId) {
+    if (aiapbotManifestModel(id) || !catalogRowEnabled(record)) continue;
+    const modality = studioModality(record.output_modality);
+    if (!modality) continue;
+    models.push(aiapbotModelDescriptor(genericAiapbotModel(id, modality, record), true));
+  }
+  return models;
 }
 
 export function intersectAiapbotCatalog(
