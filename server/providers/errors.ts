@@ -5,6 +5,77 @@ export class MissingProviderCredentialsError extends Error {
   }
 }
 
+export type ByokErrorCode =
+  | 'byok_auth_failed'
+  | 'byok_insufficient_balance'
+  | 'byok_forbidden'
+  | 'provider_billing_open';
+
+export function byokErrorCodeForStatus(status: number): ByokErrorCode | undefined {
+  if (status === 401) return 'byok_auth_failed';
+  if (status === 402) return 'byok_insufficient_balance';
+  if (status === 403) return 'byok_forbidden';
+  return undefined;
+}
+
+export function redactProviderDetail(raw: string, apiKey?: string, prompt?: string): string {
+  let safe = raw;
+  const key = apiKey?.trim();
+  if (key) safe = safe.split(key).join('***');
+  const secretPrompt = prompt?.trim();
+  if (secretPrompt && secretPrompt.length >= 4) safe = safe.split(secretPrompt).join('***');
+  return safe
+    .replace(/(?<![A-Za-z0-9_])Bearer\s+\S+/gi, 'Bearer ***')
+    .replace(/(?<![A-Za-z0-9_])(api[\s_-]?key(?:["']?\s*[:=]\s*|\s+provided:\s*))["']?[^\s"',}]+/gi, '$1***')
+    .replace(/(?<![A-Za-z0-9_])(Authorization:\s*)?Key\s+(?:[A-Za-z0-9_.:-]*[:_/-][A-Za-z0-9_.:-]+|[A-Za-z0-9_.:-]{16,})/gi, '$1Key ***')
+    .replace(/(https?:\/\/[^\s?#]+)[?#]\S+/gi, '$1?***')
+    .replace(/\/(?:Users|home|private|tmp|var)\/\S+/g, '***')
+    .replace(/[A-Za-z]:\\[^\s'"]+/g, '***')
+    .slice(0, 400);
+}
+
+export class ProviderRequestError extends Error {
+  readonly status: number;
+  readonly code?: ByokErrorCode;
+  readonly providerId: string;
+  readonly providerKind: string;
+  readonly safeDetail: string;
+  readonly taskId?: string;
+
+  constructor(init: {
+    status: number;
+    message: string;
+    providerId: string;
+    providerKind: string;
+    code?: ByokErrorCode;
+    safeDetail?: string;
+    taskId?: string;
+  }) {
+    super(init.message);
+    this.name = 'ProviderRequestError';
+    this.status = init.status;
+    this.code = init.code ?? byokErrorCodeForStatus(init.status);
+    this.providerId = init.providerId;
+    this.providerKind = init.providerKind;
+    this.safeDetail = init.safeDetail ?? '';
+    this.taskId = init.taskId;
+  }
+}
+
+export function providerHttpError(init: {
+  status: number;
+  message: string;
+  providerId: string;
+  providerKind: string;
+  code?: ByokErrorCode;
+  safeDetail?: string;
+  taskId?: string;
+}): Error {
+  const code = init.code ?? byokErrorCodeForStatus(init.status);
+  if (!code) return new Error(init.message);
+  return new ProviderRequestError({ ...init, code });
+}
+
 export class VideoRecoveryAccessError extends Error {
   readonly status: 401 | 403;
 

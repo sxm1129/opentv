@@ -271,7 +271,9 @@ Seedance 2.6 活动沿用本页的 `home_banner` 和 `home_campaign` 事件。�
 ### 4.5 服务端与 MCP 业务事件私参
 
 - **统一错误分类 `error_category`**：由 [`classifyTrackingError`](../shared/tracking-config.ts) 优先解析结构化错误对象（`billing.code`、`authExpired`、`status`、`statusCode`、`linkStatus`、`code`），闭集枚举为：
-  `insufficient_balance | tier_limit_exceeded | auth_expired | cancelled | timeout | auth | rate_limit | server_error | media_tool | not_found | validation | network | runtime | input_policy_rejected | output_policy_rejected | content_policy | unknown`（绝不传原始异常文本或 stderr）。
+  `insufficient_balance | tier_limit_exceeded | auth_expired | byok_auth_failed | byok_insufficient_balance | byok_forbidden | billing_open | cancelled | timeout | auth | rate_limit | server_error | media_tool | not_found | validation | network | runtime | input_policy_rejected | output_policy_rejected | content_policy | unknown`（绝不传原始异常文本或 stderr）。
+  - `403` 口径区分：平台结构化 `{ status: 403 }` 记 `tier_limit_exceeded`；BYOK `ProviderRequestError` 的 `code='byok_forbidden'` 记 `byok_forbidden`（均位于策略拒审判定之后）；无结构化码的纯文本 `HTTP 403` 沿用 `auth`。
+  - BYOK 401/402（提交前）分别记 `byok_auth_failed` / `byok_insufficient_balance`，与平台 `auth_expired` / `insufficient_balance` 隔离；已接受任务的轮询 402、`provider_billing_open` 与 `VideoPendingError` 统一记 `billing_open`。
   消息中的显式状态码（如 `HTTP 503`、`status 502`、`AtlasCloud error (500)`）优先于网关报错字样和请求编号。没有显式状态码时，`Bad Gateway`、`Service Unavailable`、`Gateway Timeout` 等上游错误归为 `server_error`。HTTP 429 仍归为 `rate_limit`，普通请求超时仍归为 `timeout`。
 
 - **自 0.1.4 起的口径变更**：以下上游 HTTP 5xx 统一改记为 `server_error`。跨版本对比 `rate_limit`、`timeout`、`network`、`runtime` 的趋势时，请以 0.1.4 为分界，按版本拆分查看，避免把分类变化误读为故障减少。

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { SAFE_DOWNLOAD_LIMITS, safeDownload, safeDownloadMediaOutput } from './safe-download.ts';
+import { providerHttpError, redactProviderDetail } from './errors.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -301,7 +302,7 @@ export async function fetchAtlasCloudModels(options: {
       signal: options.signal ?? AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
-      throw new Error(`AtlasCloud models API returned HTTP ${response.status}`);
+      throw providerHttpError({ status: response.status, message: `AtlasCloud models API returned HTTP ${response.status}`, providerId: 'atlascloud', providerKind: 'atlascloud' });
     }
     const payload = (await response.json()) as { data?: unknown[] };
     if (!Array.isArray(payload?.data)) throw new Error('AtlasCloud model catalog unavailable');
@@ -689,8 +690,8 @@ export async function generateAtlasText(opts: AtlasTextOptions): Promise<AtlasTe
   });
   currentGeneration()?.textResponse(response.status);
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`AtlasCloud chat failed (HTTP ${response.status}): ${errText.slice(0, 400)}`);
+    const safe = redactProviderDetail(await response.text().catch(() => ''), opts.apiKey);
+    throw providerHttpError({ status: response.status, message: `AtlasCloud chat failed (HTTP ${response.status}): ${safe}`, providerId: 'atlascloud', providerKind: 'atlascloud', safeDetail: safe });
   }
 
   if (!useStream) {
@@ -929,8 +930,12 @@ async function pollAtlasPrediction(opts: {
     });
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) continue;
-      const body = await res.text().catch(() => '');
-      throw new Error(`AtlasCloud prediction poll HTTP ${res.status}: ${body.slice(0, 300)}`);
+      const safe = redactProviderDetail(await res.text().catch(() => ''), opts.apiKey);
+      throw providerHttpError({
+        status: res.status, message: `AtlasCloud prediction poll HTTP ${res.status}: ${safe.slice(0, 300)}`,
+        providerId: 'atlascloud', providerKind: 'atlascloud', safeDetail: safe, taskId: opts.predictionId,
+        code: res.status === 402 ? 'provider_billing_open' : undefined,
+      });
     }
     const json = await res.json();
     const data = extractPredictionData(json, 'AtlasCloud');
@@ -1061,7 +1066,8 @@ export async function generateAtlasImage(opts: {
   });
   const submitJson = await submitRes.json().catch(() => null);
   if (!submitRes.ok) {
-    throw new Error(`AtlasCloud generateImage HTTP ${submitRes.status}: ${JSON.stringify(submitJson ?? {})}`);
+    const safe = redactProviderDetail(JSON.stringify(submitJson ?? {}), opts.apiKey);
+    throw providerHttpError({ status: submitRes.status, message: `AtlasCloud generateImage HTTP ${submitRes.status}: ${safe}`, providerId: 'atlascloud', providerKind: 'atlascloud', safeDetail: safe });
   }
   const data = extractPredictionData(submitJson, 'AtlasCloud');
   if (['completed', 'succeeded'].includes(String(data.status || '').toLowerCase())) {
@@ -1264,7 +1270,8 @@ export async function generateAtlasVideo(opts: {
   });
   const submitJson = await submitRes.json().catch(() => null);
   if (!submitRes.ok) {
-    throw new Error(`AtlasCloud generateVideo HTTP ${submitRes.status}: ${JSON.stringify(submitJson ?? {})}`);
+    const safe = redactProviderDetail(JSON.stringify(submitJson ?? {}), opts.apiKey);
+    throw providerHttpError({ status: submitRes.status, message: `AtlasCloud generateVideo HTTP ${submitRes.status}: ${safe}`, providerId: 'atlascloud', providerKind: 'atlascloud', safeDetail: safe });
   }
   const data = extractPredictionData(submitJson, 'AtlasCloud');
   const predictionId = String(data.id || '');
@@ -1356,7 +1363,8 @@ export async function generateAtlasAudio(opts: {
   });
   const submitJson = await submitRes.json().catch(() => null);
   if (!submitRes.ok) {
-    throw new Error(`AtlasCloud generateAudio HTTP ${submitRes.status}: ${JSON.stringify(submitJson ?? {})}`);
+    const safe = redactProviderDetail(JSON.stringify(submitJson ?? {}), opts.apiKey);
+    throw providerHttpError({ status: submitRes.status, message: `AtlasCloud generateAudio HTTP ${submitRes.status}: ${safe}`, providerId: 'atlascloud', providerKind: 'atlascloud', safeDetail: safe });
   }
   const data = extractPredictionData(submitJson, 'AtlasCloud');
   if (['completed', 'succeeded'].includes(String(data.status || '').toLowerCase())) {

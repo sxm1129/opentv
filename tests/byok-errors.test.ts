@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { AIAPBOT_BASE_URL } from '../shared/aiapbot-models.ts';
+import { classifyTrackingError } from '../shared/tracking-config.ts';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { AiapbotPortalError, AiapbotRequestError, generateAiapbotImage, generateAiapbotSpeech, generateAiapbotVideo, listAiapbotModels } from '../server/providers/aiapbot.ts';
+import { fetchAtlasCloudModels, generateAtlasAudio, generateAtlasImage, generateAtlasText, generateAtlasVideo } from '../server/providers/atlascloud.ts';
+import { generateArkVideo, generateCompatibleImage, generateCompatibleSpeech, generateCompatibleText } from '../server/providers/compatible.ts';
+import { ProviderRequestError, VideoPendingError, redactProviderDetail } from '../server/providers/errors.ts';
+import { generateFalMedia } from '../server/providers/fal.ts';
+import { generateWaveSpeedMedia } from '../server/providers/wavespeed.ts';
+import { operationFailure } from '../server/workflows/http-jobs.ts';
+
+const SECRET_KEY = 'sk-byok-secret-test-value-999';
+const FAST_CLOCK = { now: () => 0, wait: async () => {} };
+
+test('redactProviderDetail strips secrets, query tokens, and local paths without mangling prose', () => {
+  const cleaned = redactProviderDetail(
+    `bad ${SECRET_KEY} Bearer other-token Authorization: Key fal-token /Users/alice/secret.png C:\\Users\\bob\\file.png https://cdn.example/v.mp4?token=QUERY_SECRET`,
+    SECRET_KEY,
+    'secret prompt text',
+  );
+  assert.ok(!cleaned.includes(SECRET_KEY));
+  assert.ok(!cleaned.includes('other-token'));
+  assert.ok(!cleaned.includes('fal-token'));
+  assert.ok(!cleaned.includes('QUERY_SECRET'));
+  assert.ok(!cleaned.includes('/Users/alice'));
+  assert.ok(!cleaned.includes('C:\\Users\\bob'));
+  assert.equal(redactProviderDetail('API key invalid', SECRET_KEY), 'API key invalid');
+  assert.equal(redactProviderDetail('monkey test failed', SECRET_KEY), 'monkey test failed');
+  assert.equal(redactProviderDetail('Incorrect API key provided: sk-other-999', SECRET_KEY), 'Incorrect API key provided: ***');
+  assert.equal(redactProviderDetail('Invalid API key: sk-other-999', SECRET_KEY), 'Invalid API key: ***');
+  assert.equal(redactProviderDetail('prompt was secret prompt text', SECRET_KEY, 'secret prompt text'), 'prompt was ***');
+});
+
+test('Aiapbot emits ProviderRequestError codes and retains taskId on poll 402 and billing-open errors', async () => {
+  for (const [status, code] of [[401, 'byok_auth_failed'], [402, 'byok_insufficient_balance'], [403, 'byok_forbidden']] as const) {
+    await assert.rejects(
+      () => generateAiapbotVideo(
+        { model: 'lf/happywan', apiKey: SECRET_KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P' },
+        new Map(),
+        { clock: FAST_CLOCK, request: async () => new Response(JSON.stringify({ message: `denied ${SECRET_KEY}` }), { status }) },
+      ),
+      (err: unknown) => {
+        assert.ok(err instanceof ProviderRequestError);
+        assert.equal(err.status, status);
+        assert.equal(err.code, code);
+        assert.equal(err.providerId, 'aiapbot');
+        assert.equal(err.providerKind, 'aiapbot');
+        assert.equal(err.taskId, undefined);
+        assert.ok(!err.safeDetail.includes(SECRET_KEY));
+        if (status === 402) assert.ok(err instanceof AiapbotPortalError);
+        return true;
+      },
+    );
+  }
+
+  // Video poll 402 keeps taskId and AiapbotPortalError identity with provider_billing_open.
+  let vidCalls = 0;
+  await assert.rejects(
+    () => generateAiapbotVideo(
+      { model: 'lf/happywan', apiKey: SECRET_KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P' },
+      new Map(),
+      {
+        clock: FAST_CLOCK,
+        request: async () => (++vidCalls === 1 ? Response.json({ id: 'vid-402' }) : new Response('top up', { status: 402 })),
+      },
+    ),
+    (err: unknown) => {
+      assert.ok(err instanceof AiapbotPortalError);
+      assert.ok(err instanceof ProviderRequestError);
+      assert.equal(err.status, 402);
+      assert.equal(err.code, 'provider_billing_open');
+      assert.equal(err.taskId, 'vid-402');
+      assert.equal(classifyTrackingError(err), 'billing_open');
+      return true;
+    },
+  );
+
+  // Image poll 402 keeps taskId and AiapbotPortalError identity with provider_billing_open.
+  let imgCalls = 0;
+  await assert.rejects(
+    () => generateAiapbotImage(
+      { model: 'lf/minimax-h3-image-pro', apiKey: SECRET_KEY, prompt: 'cat' },
+      {
+        clock: FAST_CLOCK,
+        request: async () => (++imgCalls === 1 ? Response.json({ id: 'img-402', status: 'processing' }) : new Response('top up', { status: 402 })),
+      },
+    ),
+    (err: unknown) => {
+      assert.ok(err instanceof AiapbotPortalError);
+      assert.equal(err.code, 'provider_billing_open');
+      assert.equal(err.taskId, 'img-402');
+      assert.equal(operationFailure(err)?.status, 402);
+      assert.equal(operationFailure(err)?.taskId, 'img-402');
+      return true;
+    },
+  );
+
+  // Poll abort emits billingStillOpen as ProviderRequestError(409, provider_billing_open, taskId).
+  const ac = new AbortController();
+  let abortCalls = 0;
+  await assert.rejects(
+    () => generateAiapbotVideo(
+      { model: 'lf/happywan', apiKey: SECRET_KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P', signal: ac.signal },
+      new Map(),
+      {
+        clock: FAST_CLOCK,
+        request: async (input) => {
+          if (String(input).startsWith(AIAPBOT_BASE_URL) && ++abortCalls === 1) {
+            return Response.json({ id: 'vid-open' });
+          }
+          ac.abort();
+          throw new DOMException('aborted', 'AbortError');
+        },
+      },
+    ),
+    (err: unknown) => {
+      assert.ok(err instanceof ProviderRequestError);
+      assert.equal(err.status, 409);
+      assert.equal(err.code, 'provider_billing_open');
+      assert.equal(err.taskId, 'vid-open');
+      assert.deepEqual(operationFailure(err), {
+        status: 409, code: 'provider_billing_open', providerId: 'aiapbot', providerKind: 'aiapbot', taskId: 'vid-open',
+      });
+      return true;
+    },
+  );
+
+  // Post-acceptance video /result and download 402/403 keep taskId and billing_open semantics.
+  let vidResCalls = 0;
+  await assert.rejects(
+    () => generateAiapbotVideo(
+      { model: 'lf/happywan', apiKey: SECRET_KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P' },
+      new Map(),
+      {
+        clock: FAST_CLOCK,
+        request: async (input) => {
+          if (String(input).endsWith('/result')) return new Response('top up', { status: 402 });
+          return ++vidResCalls === 1 ? Response.json({ id: 'vid-res-402' }) : Response.json({ status: 'succeeded' });
+        },
+      },
+    ),
+    (err: unknown) => err instanceof AiapbotPortalError && err.code === 'provider_billing_open' && err.taskId === 'vid-res-402' && classifyTrackingError(err) === 'billing_open',
+  );
+
+  // Post-acceptance image download 402 keeps taskId and provider_billing_open.
+  let imgDlCalls = 0;
+  await assert.rejects(
+    () => generateAiapbotImage(
+      { model: 'lf/minimax-h3-image-pro', apiKey: SECRET_KEY, prompt: 'cat' },
+      {
+        clock: FAST_CLOCK,
+        request: async (input) => {
+          if (String(input).startsWith('https://93.184.216.34/')) return new Response('top up', { status: 402 });
+          return ++imgDlCalls === 1
+            ? Response.json({ id: 'img-dl-402', status: 'processing' })
+            : Response.json({ status: 'succeeded', data: [{ url: 'https://93.184.216.34/out.png' }] });
+        },
+      },
+    ),
+    (err: unknown) => err instanceof AiapbotPortalError && err.code === 'provider_billing_open' && err.taskId === 'img-dl-402',
+  );
+
+  // Speech 401/402/403 and catalog 402 emit typed pre-acceptance BYOK errors; 502 stays unmapped.
+  await assert.rejects(
+    () => generateAiapbotSpeech({ model: 'lf/voxcpm2', apiKey: SECRET_KEY, prompt: 'hi' }, { request: async () => new Response('denied', { status: 401 }) }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_auth_failed' && err.taskId === undefined,
+  );
+  await assert.rejects(
+    () => listAiapbotModels({ apiKey: SECRET_KEY, request: async () => new Response('top up', { status: 402 }) }),
+    (err: unknown) => err instanceof AiapbotPortalError && err.code === 'byok_insufficient_balance' && err.taskId === undefined,
+  );
+  assert.equal(operationFailure(new AiapbotRequestError(502, 'upstream')), undefined);
+});
+
+test('AtlasCloud, Compatible, Ark, Fal, and WaveSpeed classify BYOK 401/402/403 and poll 402 cleanly', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(`bad ${SECRET_KEY}`, { status: 401 }));
+
+  await assert.rejects(
+    () => fetchAtlasCloudModels({ baseUrl: 'https://atlas.example.invalid', apiKey: SECRET_KEY, forceRefresh: true, preview: true }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_auth_failed' && err.providerId === 'atlascloud',
+  );
+
+  fetchMock.mock.mockImplementation(async () => new Response(`low balance ${SECRET_KEY}`, { status: 402 }));
+  await assert.rejects(
+    () => generateAtlasText({ baseUrl: 'https://atlas.example.invalid', apiKey: SECRET_KEY, model: 'm', messages: [{ role: 'user', content: 'hi' }] }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_insufficient_balance' && !err.safeDetail.includes(SECRET_KEY),
+  );
+
+  await assert.rejects(
+    () => generateAtlasVideo({ baseUrl: 'https://atlas.example.invalid', apiKey: SECRET_KEY, model: 'vid', prompt: 'pan' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_insufficient_balance' && !err.safeDetail.includes(SECRET_KEY),
+  );
+  await assert.rejects(
+    () => generateAtlasAudio({ baseUrl: 'https://atlas.example.invalid', apiKey: SECRET_KEY, model: 'sfx', prompt: 'rain' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_insufficient_balance' && !err.safeDetail.includes(SECRET_KEY),
+  );
+
+  fetchMock.mock.mockImplementation(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/v1/models')) return Response.json({ data: [] });
+    if (url.includes('/api/v1/model/generateImage')) return Response.json({ data: { id: 'atlas-pred-1', status: 'processing' } });
+    return new Response('payment needed', { status: 402 });
+  });
+  await assert.rejects(
+    () => generateAtlasImage({ baseUrl: 'https://atlas.example.invalid', apiKey: SECRET_KEY, model: 'flux', prompt: 'cat', pollIntervalMs: 1 }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === 'atlas-pred-1',
+  );
+
+  fetchMock.mock.mockImplementation(async () => new Response(`forbidden ${SECRET_KEY} /Users/alice/x.png`, { status: 403 }));
+  await assert.rejects(
+    () => generateCompatibleText({ baseUrl: 'https://compat.example.invalid/v1', apiKey: SECRET_KEY, model: 'm', messages: [] }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_forbidden' && err.providerKind === 'openai-compatible' && !err.safeDetail.includes(SECRET_KEY),
+  );
+  await assert.rejects(
+    () => generateCompatibleImage({ baseUrl: 'https://compat.example.invalid/v1', apiKey: SECRET_KEY, model: 'img', prompt: 'cat', providerId: 'my-relay' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_forbidden' && err.providerId === 'my-relay' && !err.safeDetail.includes(SECRET_KEY) && !err.safeDetail.includes('/Users/alice'),
+  );
+  await assert.rejects(
+    () => generateCompatibleSpeech({
+      baseUrl: 'https://compat.example.invalid/v1', apiKey: SECRET_KEY, input: 'hi',
+      model: { id: 'tts', name: 'tts', displayName: 'tts', providerId: 'custom', providerKind: 'openai-compatible', modality: 'audio', categories: ['TEXT-TO-SPEECH'], costTier: 'standard', available: true },
+    }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_forbidden' && err.providerId === 'custom' && !err.safeDetail.includes(SECRET_KEY),
+  );
+
+  // Ark video submit 401 and poll 402 (explicit skip when FFmpeg is missing).
+  const { ffmpeg } = await resolveMediaBinaries();
+  await t.test('Ark video submit 401 and poll 402', { skip: !ffmpeg ? 'ffmpeg unavailable' : false }, async () => {
+    fetchMock.mock.mockImplementation(async () => new Response(JSON.stringify({ error: { message: `bad ${SECRET_KEY}` } }), { status: 401, headers: { 'content-type': 'application/json' } }));
+    await assert.rejects(
+      () => generateArkVideo({ baseUrl: 'https://ark.example.invalid/api/v3', apiKey: SECRET_KEY, model: 'doubao-seedance', prompt: 'pan', duration: 5, resolution: '720p', aspectRatio: '16:9' }, new Map()),
+      (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_auth_failed' && err.providerId === 'volcengine-ark' && !err.safeDetail.includes(SECRET_KEY),
+    );
+    let arkCalls = 0;
+    fetchMock.mock.mockImplementation(async () => (++arkCalls === 1
+      ? Response.json({ id: 'ark-job-1' })
+      : new Response(JSON.stringify({ error: { message: 'unpaid' } }), { status: 402, headers: { 'content-type': 'application/json' } })));
+    await assert.rejects(
+      () => generateArkVideo({ baseUrl: 'https://ark.example.invalid/api/v3', apiKey: SECRET_KEY, model: 'doubao-seedance', prompt: 'pan', duration: 5, resolution: '720p', aspectRatio: '16:9' }, new Map()),
+      (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === 'ark-job-1',
+    );
+  });
+
+  // Fal submit 401, status poll 402, and result fetch 402.
+  fetchMock.mock.mockImplementation(async () => new Response(`denied ${SECRET_KEY}`, { status: 401 }));
+  await assert.rejects(
+    () => generateFalMedia({ apiKey: SECRET_KEY, model: 'fal:flux', modality: 'image', prompt: 'cat', baseUrl: 'https://fal.example.invalid' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'byok_auth_failed' && err.providerId === 'fal' && !err.safeDetail.includes(SECRET_KEY),
+  );
+  fetchMock.mock.mockImplementation(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/s')) return new Response('top up', { status: 402 });
+    return Response.json({ request_id: 'fal-req-1', status_url: 'https://fal.example.invalid/s', response_url: 'https://fal.example.invalid/r' });
+  });
+  await assert.rejects(
+    () => generateFalMedia({ apiKey: SECRET_KEY, model: 'fal:flux', modality: 'image', prompt: 'cat', baseUrl: 'https://fal.example.invalid' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === 'fal-req-1',
+  );
+  fetchMock.mock.mockImplementation(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/s')) return Response.json({ status: 'COMPLETED' });
+    if (url.endsWith('/r')) return new Response('top up', { status: 402 });
+    return Response.json({ request_id: 'fal-req-2', status_url: 'https://fal.example.invalid/s', response_url: 'https://fal.example.invalid/r' });
+  });
+  await assert.rejects(
+    () => generateFalMedia({ apiKey: SECRET_KEY, model: 'fal:flux', modality: 'image', prompt: 'cat', baseUrl: 'https://fal.example.invalid' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === 'fal-req-2',
+  );
+
+  // WaveSpeed HTTP 200 string envelope code '402', non-BYOK code 400, and poll 402.
+  fetchMock.mock.mockImplementation(async () => Response.json({ code: '402', message: `insufficient ${SECRET_KEY}` }));
+  await assert.rejects(
+    () => generateWaveSpeedMedia({ apiKey: SECRET_KEY, model: 'wavespeed:img', modality: 'image', prompt: 'cat', baseUrl: 'https://ws.example.invalid' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.status === 402 && err.code === 'byok_insufficient_balance' && err.providerId === 'wavespeed' && !err.safeDetail.includes(SECRET_KEY),
+  );
+  fetchMock.mock.mockImplementation(async () => Response.json({ code: 400, message: 'bad param' }));
+  await assert.rejects(
+    () => generateWaveSpeedMedia({ apiKey: SECRET_KEY, model: 'wavespeed:img', modality: 'image', prompt: 'cat', baseUrl: 'https://ws.example.invalid' }),
+    (err: unknown) => err instanceof Error && !(err instanceof ProviderRequestError),
+  );
+  let wsCalls = 0;
+  fetchMock.mock.mockImplementation(async () => (++wsCalls === 1
+    ? Response.json({ code: 200, data: { id: 'ws-job-1', status: 'processing' } })
+    : new Response('unpaid', { status: 402 })));
+  await assert.rejects(
+    () => generateWaveSpeedMedia({ apiKey: SECRET_KEY, model: 'wavespeed:img', modality: 'image', prompt: 'cat', baseUrl: 'https://ws.example.invalid' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === 'ws-job-1',
+  );
+
+  // Non-401/402/403 stays a plain Error.
+  fetchMock.mock.mockImplementation(async () => new Response('not found', { status: 404 }));
+  await assert.rejects(
+    () => generateCompatibleImage({ baseUrl: 'https://compat.example.invalid/v1', apiKey: SECRET_KEY, model: 'img', prompt: 'cat' }),
+    (err: unknown) => err instanceof Error && !(err instanceof ProviderRequestError),
+  );
+
+  // operationFailure preserves BYOK contract without setting OpenDesign authExpired or billing.
+  const projected = operationFailure(new ProviderRequestError({
+    status: 401, code: 'byok_auth_failed', providerId: 'atlascloud', providerKind: 'atlascloud', message: 'Invalid key',
+  }));
+  assert.deepEqual(projected, { status: 401, code: 'byok_auth_failed', providerId: 'atlascloud', providerKind: 'atlascloud' });
+  assert.equal(projected?.authExpired, undefined);
+  assert.equal(projected?.billing, undefined);
+  assert.equal(classifyTrackingError(new VideoPendingError('t-1', true)), 'billing_open');
+  // Reconciled 403 / BYOK / billing-open tracking categories.
+  assert.equal(classifyTrackingError({ status: 403 }), 'tier_limit_exceeded');
+  assert.equal(classifyTrackingError('HTTP 403: Bad Gateway'), 'auth');
+  assert.equal(classifyTrackingError({ status: 401, code: 'byok_auth_failed' }), 'byok_auth_failed');
+  assert.equal(classifyTrackingError({ status: 402, code: 'byok_insufficient_balance' }), 'byok_insufficient_balance');
+  assert.equal(classifyTrackingError({ status: 403, code: 'byok_forbidden' }), 'byok_forbidden');
+  assert.equal(classifyTrackingError({ status: 403, code: 'byok_forbidden', message: 'input_policy' }), 'input_policy_rejected');
+  assert.equal(classifyTrackingError({ status: 402, code: 'provider_billing_open' }), 'billing_open');
+  assert.equal(classifyTrackingError({ status: 409, code: 'provider_billing_open' }), 'billing_open');
+});

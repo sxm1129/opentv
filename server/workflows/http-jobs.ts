@@ -21,7 +21,7 @@ import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/opendesign.ts';
-import { VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
+import { ProviderRequestError, VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
 
@@ -34,6 +34,18 @@ export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 4
     };
   }
   if (error instanceof VideoRecoveryAccessError) return { status: error.status, code: 'video_recovery_access' };
+  if (error instanceof ProviderRequestError && error.code) {
+    const status = error.status === 401 || error.status === 402 || error.status === 403 || error.status === 409
+      ? error.status
+      : 400;
+    return {
+      status,
+      code: error.code,
+      providerId: error.providerId,
+      providerKind: error.providerKind,
+      ...(error.taskId ? { taskId: error.taskId } : {}),
+    };
+  }
   if (error instanceof AgentTurnNotSavedError) return { status: 409, code: 'agent_turn_not_saved' };
   if (error instanceof AgentSettingsConflict) return { status: 409, code: 'agent_settings_conflict' };
   if (error instanceof StaleAgentSelectionError) return { status: 409, code: 'stale_agent_selection' };

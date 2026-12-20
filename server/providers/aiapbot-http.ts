@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
+import { ProviderRequestError, type ByokErrorCode } from './errors.ts';
 import {
   SAFE_DOWNLOAD_LIMITS,
   SafeDownloadError,
@@ -56,22 +57,42 @@ export function readVideoUrl(body: unknown): string {
 
 export type AiapbotFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
-export class AiapbotRequestError extends Error {
-  readonly status: number;
-  readonly safeDetail: string;
-  constructor(status: number, safeDetail: string) {
-    super(safeDetail ? `Aiapbot request failed (HTTP ${status}): ${safeDetail}` : `Aiapbot request failed (HTTP ${status}).`);
+export class AiapbotRequestError extends ProviderRequestError {
+  constructor(status: number, safeDetail: string, opts?: { code?: ByokErrorCode; taskId?: string }) {
+    super({
+      status,
+      code: opts?.code,
+      taskId: opts?.taskId,
+      providerId: 'aiapbot',
+      providerKind: 'aiapbot',
+      safeDetail,
+      message: safeDetail ? `Aiapbot request failed (HTTP ${status}): ${safeDetail}` : `Aiapbot request failed (HTTP ${status}).`,
+    });
     this.name = 'AiapbotRequestError';
-    this.status = status;
-    this.safeDetail = safeDetail;
   }
 }
 
 export class AiapbotPortalError extends AiapbotRequestError {
-  constructor() {
-    super(402, 'Top up in the MaaS Portal to continue.');
+  constructor(taskId?: string) {
+    super(
+      402,
+      taskId ? `Top up in the MaaS Portal to continue. Task ${taskId} is still billing.` : 'Top up in the MaaS Portal to continue.',
+      { code: taskId ? 'provider_billing_open' : 'byok_insufficient_balance', taskId },
+    );
     this.name = 'AiapbotPortalError';
   }
+}
+
+export function aiapbotBillingOpenError(taskId: string, kind = 'video'): ProviderRequestError {
+  return new ProviderRequestError({
+    status: 409,
+    code: 'provider_billing_open',
+    providerId: 'aiapbot',
+    providerKind: 'aiapbot',
+    taskId,
+    safeDetail: `Task ${taskId} is still billing.`,
+    message: `Aiapbot ${kind} task ${taskId} is still billing. Retry resumes this order and does not place a new one.`,
+  });
 }
 
 export function redactAiapbotError(message: string, apiKey?: string, prompt?: string): string {
@@ -87,8 +108,8 @@ export function redactAiapbotError(message: string, apiKey?: string, prompt?: st
     .slice(0, 400);
 }
 
-export function aiapbotPortalError(): AiapbotPortalError {
-  return new AiapbotPortalError();
+export function aiapbotPortalError(taskId?: string): AiapbotPortalError {
+  return new AiapbotPortalError(taskId);
 }
 
 export function aiapbotHeaders(apiKey: string, json = false): Record<string, string> {
@@ -113,12 +134,12 @@ export function errorText(body: unknown): string {
   return '';
 }
 
-export function httpError(status: number | undefined, body: unknown, apiKey?: string, prompt?: string): Error {
-  if (status === 402) return aiapbotPortalError();
+export function httpError(status: number | undefined, body: unknown, apiKey?: string, prompt?: string, taskId?: string): Error {
+  if (status === 402) return aiapbotPortalError(taskId);
   const detail = redactAiapbotError(errorText(body), apiKey, prompt);
   return status === undefined
     ? new Error(`Aiapbot request failed: ${detail}`)
-    : new AiapbotRequestError(status, detail);
+    : new AiapbotRequestError(status, detail, { taskId });
 }
 
 function parseJsonText(response: Response, text: string, apiKey: string, prompt?: string): unknown {
@@ -176,6 +197,7 @@ export async function downloadResult(
   signal: AbortSignal,
   prompt?: string,
   maxBytes: number = SAFE_DOWNLOAD_LIMITS.video,
+  taskId?: string,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   try {
     const res = await safeDownload(url, {
@@ -191,8 +213,8 @@ export async function downloadResult(
   } catch (error) {
     if (error instanceof SafeDownloadError) {
       if (error.code === 'HTTP_ERROR') {
-        if (error.status === 402) throw aiapbotPortalError();
-        throw httpError(error.status, error.safeDetail, apiKey, prompt);
+        if (error.status === 402) throw aiapbotPortalError(taskId);
+        throw httpError(error.status, error.safeDetail, apiKey, prompt, taskId);
       }
       if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
         throw new Error('Aiapbot result URL must be a public https address.');
@@ -235,6 +257,7 @@ export async function imageBuffers(
   apiKey: string,
   signal: AbortSignal,
   prompt?: string,
+  taskId?: string,
 ): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   if (!body || typeof body !== 'object') return [];
   const { data } = body as { data?: unknown };
@@ -246,7 +269,7 @@ export async function imageBuffers(
     if (typeof base64 === 'string' && base64.trim()) {
       out.push(await checkedImage(decodeBoundedBase64(base64, SAFE_DOWNLOAD_LIMITS.image), signal));
     } else if (typeof url === 'string' && url.trim()) {
-      const { buffer } = await downloadResult(request, url.trim(), apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image);
+      const { buffer } = await downloadResult(request, url.trim(), apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image, taskId);
       out.push(await checkedImage(buffer, signal));
     }
   }

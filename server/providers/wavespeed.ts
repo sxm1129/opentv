@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
+import { providerHttpError, redactProviderDetail } from './errors.ts';
 
 export const DEFAULT_WAVESPEED_BASE_URL = 'https://api.wavespeed.ai';
 
@@ -124,7 +125,10 @@ export async function generateWaveSpeedMedia(opts: {
   });
   const submitJson = (await submitRes.json().catch(() => null)) as { code?: number; data?: any; message?: string } | null;
   if (!submitRes.ok || (submitJson?.code !== undefined && String(submitJson.code) !== '200')) {
-    throw new Error(`WaveSpeed submit error (${submitRes.status}): ${submitJson?.message || JSON.stringify(submitJson ?? {})}`);
+    const bodyCode = Number(submitJson?.code);
+    const status = !submitRes.ok ? submitRes.status : (bodyCode === 401 || bodyCode === 402 || bodyCode === 403 ? bodyCode : submitRes.status);
+    const safe = redactProviderDetail(submitJson?.message || JSON.stringify(submitJson ?? {}), opts.apiKey);
+    throw providerHttpError({ status, message: `WaveSpeed submit error (${status}): ${safe}`, providerId: 'wavespeed', providerKind: 'wavespeed', safeDetail: safe });
   }
   let data = submitJson?.data ?? submitJson;
   const taskId = String(data?.id || '');
@@ -148,7 +152,10 @@ export async function generateWaveSpeedMedia(opts: {
     });
     if (!pollRes.ok) {
       if (pollRes.status >= 500 || pollRes.status === 429) continue;
-      throw new Error(`WaveSpeed poll HTTP ${pollRes.status}`);
+      throw providerHttpError({
+        status: pollRes.status, message: `WaveSpeed poll HTTP ${pollRes.status}`, providerId: 'wavespeed', providerKind: 'wavespeed',
+        taskId, code: pollRes.status === 402 ? 'provider_billing_open' : undefined,
+      });
     }
     const pollJson = (await pollRes.json()) as { code?: number; data?: any };
     data = pollJson?.data ?? pollJson;

@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
+import { providerHttpError, redactProviderDetail } from './errors.ts';
 
 export const DEFAULT_FAL_QUEUE_URL = 'https://queue.fal.run';
 export const DEFAULT_FAL_CATALOG_URL = 'https://api.fal.ai';
@@ -152,8 +153,8 @@ export async function generateFalMedia(opts: {
     signal: opts.signal ?? AbortSignal.timeout(90_000),
   });
   if (!submitRes.ok) {
-    const errText = await submitRes.text().catch(() => '');
-    throw new Error(`fal submit HTTP ${submitRes.status}: ${errText.slice(0, 300)}`);
+    const safe = redactProviderDetail(await submitRes.text().catch(() => ''), opts.apiKey);
+    throw providerHttpError({ status: submitRes.status, message: `fal submit HTTP ${submitRes.status}: ${safe.slice(0, 300)}`, providerId: 'fal', providerKind: 'fal', safeDetail: safe });
   }
   const submitted = (await submitRes.json()) as {
     request_id?: string;
@@ -180,7 +181,10 @@ export async function generateFalMedia(opts: {
     });
     if (!statusRes.ok) {
       if (statusRes.status >= 500 || statusRes.status === 429) continue;
-      throw new Error(`fal status poll HTTP ${statusRes.status}`);
+      throw providerHttpError({
+        status: statusRes.status, message: `fal status poll HTTP ${statusRes.status}`, providerId: 'fal', providerKind: 'fal',
+        taskId: submitted.request_id, code: submitted.request_id && statusRes.status === 402 ? 'provider_billing_open' : undefined,
+      });
     }
     const statusJson = (await statusRes.json()) as { status?: string; error?: unknown };
     if (statusJson.status === 'COMPLETED') {
@@ -191,7 +195,12 @@ export async function generateFalMedia(opts: {
         headers: falHeaders(opts.apiKey),
         signal: opts.signal ?? AbortSignal.timeout(30_000),
       });
-      if (!res.ok) throw new Error(`fal result fetch HTTP ${res.status}`);
+      if (!res.ok) {
+        throw providerHttpError({
+          status: res.status, message: `fal result fetch HTTP ${res.status}`, providerId: 'fal', providerKind: 'fal',
+          taskId: submitted.request_id, code: submitted.request_id && res.status === 402 ? 'provider_billing_open' : undefined,
+        });
+      }
       const resultJson = await res.json();
       const urls = extractFalOutputs(resultJson, opts.modality);
       if (!urls.length) throw new Error('fal completed without media output');

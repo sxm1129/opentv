@@ -6,6 +6,9 @@ export function structuredTrackingError(error: unknown): string | undefined {
   if (error instanceof Error && error.name === 'NodeValidationError') {
     return 'validation';
   }
+  if (error instanceof Error && error.name === 'VideoPendingError') {
+    return 'billing_open';
+  }
   if (error && typeof error === 'object') {
     const rec = error as {
       code?: unknown;
@@ -18,6 +21,9 @@ export function structuredTrackingError(error: unknown): string | undefined {
     const billingCode = typeof rec.billing?.code === 'string' ? rec.billing.code.toLowerCase() : '';
     const errCode = typeof rec.code === 'string' ? rec.code.toLowerCase() : '';
     const status = typeof rec.status === 'number' ? rec.status : typeof rec.statusCode === 'number' ? rec.statusCode : undefined;
+    if (errCode === 'provider_billing_open') return 'billing_open';
+    if (errCode === 'byok_insufficient_balance') return 'byok_insufficient_balance';
+    if (errCode === 'byok_auth_failed') return 'byok_auth_failed';
     if (billingCode === 'insufficient_balance' || errCode === 'insufficient_balance' || status === 402) {
       return 'insufficient_balance';
     }
@@ -38,6 +44,7 @@ export function structuredTrackingError(error: unknown): string | undefined {
       const policy = trackingPolicy(error);
       if (policy) return policy;
     }
+    if (errCode === 'byok_forbidden') return 'byok_forbidden';
     if (status === 403) return 'tier_limit_exceeded';
   }
   return undefined;

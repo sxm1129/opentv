@@ -17,6 +17,7 @@ import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
 import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, decodeBoundedBase64, readStreamWithLimit, safeDownload } from './safe-download.ts';
+import { providerHttpError, redactProviderDetail } from './errors.ts';
 import type { ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
@@ -422,8 +423,8 @@ export async function generateCompatibleText(opts: CompatibleTextOptions, reques
   currentGeneration()?.textResponse(response.status);
   if (!response.ok) {
     if (opts.httpError) throw opts.httpError(response.status, await readErrorBody(response));
-    const errText = await response.text().catch(() => '');
-    throw new Error(`Compatible chat failed (HTTP ${response.status}): ${errText.slice(0, 400)}`);
+    const safe = redactProviderDetail(await response.text().catch(() => ''), opts.apiKey);
+    throw providerHttpError({ status: response.status, message: `Compatible chat failed (HTTP ${response.status}): ${safe}`, providerId: 'openai-compatible', providerKind: 'openai-compatible', safeDetail: safe });
   }
 
   if (!useStream) {
@@ -537,7 +538,7 @@ function compatibleErrorDetail(body: unknown, apiKey?: string) {
   const message = typeof error === 'string' ? error :
     [error?.code, error?.message].filter(value => typeof value === 'string').join(' ');
   const safe = apiKey?.trim() ? message.replaceAll(apiKey.trim(), '***') : message;
-  return safe.replace(/Bearer\s+\S+|https?:\/\/\S+|data:image\/\S+/gi, '***').slice(0, 400);
+  return redactProviderDetail(safe.replace(/Bearer\s+\S+|https?:\/\/\S+|data:image\/\S+/gi, '***'), apiKey);
 }
 
 const maxImageBytes = 30 * 1024 * 1024;
@@ -606,7 +607,8 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   });
   if (!res.ok) {
     const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => '');
-    throw new Error(`Compatible image failed (HTTP ${res.status}): ${compatibleErrorDetail(body, opts.apiKey)}`);
+    const safe = compatibleErrorDetail(body, opts.apiKey);
+    throw providerHttpError({ status: res.status, message: `Compatible image failed (HTTP ${res.status}): ${safe}`, providerId: opts.descriptor?.providerId || opts.providerId || 'openai-compatible', providerKind: 'openai-compatible', safeDetail: safe });
   }
   const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
   const items = Array.isArray(json?.data) ? json.data : [];
@@ -683,14 +685,17 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
   signal.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Ark videos.');
-  const taskRequest = async (endpoint: string, body?: Record<string, unknown>): Promise<ArkTask> => {
+  const taskRequest = async (endpoint: string, body?: Record<string, unknown>, taskId?: string): Promise<ArkTask> => {
     const response = await requestCompatibleApi({ ...opts, signal }, endpoint, body);
     const task = (response.ok ? await response.json().catch(() => {
       throw new Error('Ark returned invalid video task JSON.');
     }) : await readErrorBody(response)) as ArkTask | undefined;
     if (!response.ok || task?.error) {
       const reason = response.ok ? '' : ` (HTTP ${response.status})`;
-      throw new Error(`Ark video ${body ? 'submission' : 'generation'} failed${reason} ${compatibleErrorDetail(task, opts.apiKey)}`);
+      const safe = compatibleErrorDetail(task, opts.apiKey);
+      const message = `Ark video ${body ? 'submission' : 'generation'} failed${reason} ${safe}`;
+      if (!response.ok) throw providerHttpError({ status: response.status, message, providerId: 'volcengine-ark', providerKind: 'volcengine-ark', safeDetail: safe, taskId, code: taskId && response.status === 402 ? 'provider_billing_open' : undefined });
+      throw new Error(message);
     }
     if (!task) throw new Error('Ark returned an empty video task response.');
     return task;
@@ -716,7 +721,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
   if (key && !accepted.has(key)) rememberArkTask(accepted, key, submit());
   const id = await (key ? accepted.get(key)! : submit());
   for (;;) {
-    const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`);
+    const task = await taskRequest(`${tasks}/${encodeURIComponent(id)}`, undefined, id);
     if (task.status === 'succeeded') {
       const url = URL.parse(task.content?.video_url ?? '');
       if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
@@ -733,7 +738,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
         buffer = downloaded.buffer;
       } catch (error) {
         if (error instanceof SafeDownloadError && error.code === 'HTTP_ERROR') {
-          throw new Error(`Ark video download failed (HTTP ${error.status}).`);
+          throw providerHttpError({ status: error.status, message: `Ark video download failed (HTTP ${error.status}).`, providerId: 'volcengine-ark', providerKind: 'volcengine-ark', taskId: id, code: error.status === 402 ? 'provider_billing_open' : undefined });
         }
         throw error;
       }
@@ -779,7 +784,8 @@ export async function generateCompatibleSpeech(opts: {
   const speechSignal = opts.signal ?? AbortSignal.timeout(120_000);
   if (!res.ok) {
     const errBuf = await readStreamWithLimit(res.body, SAFE_DOWNLOAD_LIMITS.error, SAFE_DOWNLOAD_LIMITS.idleMs, speechSignal, true);
-    throw new Error(`Compatible TTS failed (HTTP ${res.status}): ${errBuf.toString('utf8').slice(0, 400)}`);
+    const safe = redactProviderDetail(errBuf.toString('utf8'), opts.apiKey);
+    throw providerHttpError({ status: res.status, message: `Compatible TTS failed (HTTP ${res.status}): ${safe}`, providerId: model.providerId || 'openai-compatible', providerKind: 'openai-compatible', safeDetail: safe });
   }
   const buffer = await readStreamWithLimit(res.body, SAFE_DOWNLOAD_LIMITS.audio, SAFE_DOWNLOAD_LIMITS.idleMs, speechSignal, false);
   const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || (format === 'wav' ? 'audio/wav' : 'audio/mpeg');
