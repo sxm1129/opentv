@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { mock, test, type TestContext } from 'node:test';
+mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
-import { generateAiapbotVideo } from '../server/providers/aiapbot.ts';
+import {
+  AIAPBOT_ORDER_WORKSPACE,
+  AiapbotPortalError,
+  aiapbotAccountHash,
+  generateAiapbotImage,
+  generateAiapbotSpeech,
+  generateAiapbotVideo,
+  listAiapbotModels,
+  recoverAiapbotVideo,
+} from '../server/providers/aiapbot.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError } from '../server/providers/safe-download.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { AIAPBOT_BASE_URL } from '../shared/aiapbot-models.ts';
@@ -165,4 +177,107 @@ test('WorkflowExecutor runs HappyWan video-to-video with a style reference image
     }, new Map(), { request: () => { throw new Error('must not post'); } }),
     /does not accept reference images/,
   );
+});
+
+function cancelledStream(onCancel: () => void, chunks: Uint8Array[] = [new Uint8Array([1, 2, 3])]): ReadableStream<Uint8Array> {
+  let idx = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (idx < chunks.length) controller.enqueue(chunks[idx++]);
+      else controller.close();
+    },
+    cancel: onCancel,
+  });
+}
+
+test('Aiapbot leaves safeDownload dispatcher active by default, bounds /result JSON, and cancels unread error bodies', async (t) => {
+  const media = await validMp4();
+  const seenDispatchers: Array<{ url: string; hasDispatcher: boolean }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit & { dispatcher?: unknown }) => {
+    const url = String(input);
+    if (url.startsWith('https://cdn.example/')) {
+      seenDispatchers.push({ url, hasDispatcher: Boolean(init?.dispatcher) });
+      const body = url.endsWith('.mp4') ? media : TINY_PNG;
+      return new Response(new Uint8Array(body), { headers: { 'content-type': url.endsWith('.mp4') ? 'video/mp4' : 'image/png' } });
+    }
+    if (url === `${AIAPBOT_BASE_URL}/video/generations`) return Response.json({ id: 'pin-v1' });
+    if (url === `${AIAPBOT_BASE_URL}/video/jobs/pin-v1`) return Response.json({ status: 'succeeded', video_url: 'https://cdn.example/pinned.mp4' });
+    if (url === `${AIAPBOT_BASE_URL}/images/generations`) return Response.json({ data: [{ url: 'https://cdn.example/pinned.png' }] });
+    throw new Error(`unexpected ${url}`);
+  });
+  await generateAiapbotVideo({ model: 'lf/happywan', apiKey: KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P' }, new Map());
+  await generateAiapbotImage({ model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'cat' });
+  assert.deepEqual(seenDispatchers, [
+    { url: 'https://cdn.example/pinned.mp4', hasDispatcher: true },
+    { url: 'https://cdn.example/pinned.png', hasDispatcher: true },
+  ]);
+
+  // Oversized /result JSON (streamed and Content-Length) must fail with MEDIA_TOO_LARGE and cancel the body.
+  const order = { taskId: 'big-json', workspaceId: AIAPBOT_ORDER_WORKSPACE, accountHash: aiapbotAccountHash(KEY) };
+  for (const mode of ['stream', 'header'] as const) {
+    let cancelled = 0;
+    const chunk = new Uint8Array(512 * 1024).fill(97);
+    let pulled = 0;
+    const body = mode === 'stream'
+      ? new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += 1;
+            controller.enqueue(chunk);
+          },
+          cancel() { cancelled += 1; },
+        })
+      : cancelledStream(() => { cancelled += 1; }, [chunk]);
+    await assert.rejects(() => recoverAiapbotVideo(order, KEY, async () => {}, {
+      request: async (input) => {
+        if (String(input).endsWith('/result')) {
+          return new Response(
+            body,
+            {
+              status: 200,
+              headers: {
+                'content-type': 'application/json',
+                ...(mode === 'header' ? { 'content-length': String(SAFE_DOWNLOAD_LIMITS.schema + 1) } : {}),
+              },
+            },
+          );
+        }
+        return Response.json({ status: 'succeeded' });
+      },
+    }), (err: unknown) => err instanceof SafeDownloadError && err.code === 'MEDIA_TOO_LARGE' && err.status === 413);
+    assert.equal(cancelled, 1, `expected /result ${mode} body to be cancelled`);
+    if (mode === 'stream') assert.ok(pulled <= 6, `expected stream to stop pulling early, got ${pulled}`);
+  }
+
+  // Direct request() error paths must cancel their unread response bodies.
+  const makeCancelTracker = () => {
+    let count = 0;
+    return { body: () => cancelledStream(() => { count += 1; }), count: () => count };
+  };
+  const cat402 = makeCancelTracker();
+  await assert.rejects(() => listAiapbotModels({ apiKey: KEY, request: async () => new Response(cat402.body(), { status: 402 }) }), AiapbotPortalError);
+  assert.equal(cat402.count(), 1);
+
+  const cat503 = makeCancelTracker();
+  const listed = await listAiapbotModels({ apiKey: KEY, request: async () => new Response(cat503.body(), { status: 503 }) });
+  assert.equal(listed.failed, true);
+  assert.equal(cat503.count(), 1);
+
+  const rec503 = makeCancelTracker();
+  assert.equal(await recoverAiapbotVideo(order, KEY, async () => {}, { request: async () => new Response(rec503.body(), { status: 503 }) }), undefined);
+  assert.equal(rec503.count(), 1);
+
+  const res402 = makeCancelTracker();
+  await assert.rejects(() => recoverAiapbotVideo(order, KEY, async () => {}, {
+    request: async (input) => String(input).endsWith('/result')
+      ? new Response(res402.body(), { status: 402 })
+      : Response.json({ status: 'succeeded' }),
+  }), AiapbotPortalError);
+  assert.equal(res402.count(), 1);
+
+  const speech402 = makeCancelTracker();
+  await assert.rejects(() => generateAiapbotSpeech(
+    { model: 'lf/voxcpm2', apiKey: KEY, prompt: 'hello' },
+    { request: async () => new Response(speech402.body(), { status: 402 }) },
+  ), AiapbotPortalError);
+  assert.equal(speech402.count(), 1);
 });

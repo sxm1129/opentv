@@ -172,12 +172,14 @@ export function createLinkCatalog() {
 // custom headers to the next origin, including signed media storage URLs.
 export async function amrFetch(target: string, init: RequestInit) {
   const identity = amrHeaders(target);
-  let request = init;
-  if (identity.traceparent) {
-    const headers = new Headers(init.headers);
-    for (const [key, value] of Object.entries(identity)) headers.set(key, value);
-    request = { ...init, headers, redirect: init.redirect === 'error' ? 'error' : 'manual' };
-  }
+  const headers = new Headers(init.headers);
+  for (const [key, value] of Object.entries(identity)) headers.set(key, value);
+  let request: RequestInit = {
+    ...init,
+    ...(identity.traceparent ? { headers } : {}),
+    // Always handle redirects manually so non-prod origins never leak Authorization across origins.
+    redirect: init.redirect === 'error' ? 'error' : 'manual',
+  };
   for (let hops = 0; ; hops++) {
     const response = await fetch(target, request);
     if (request.redirect !== 'manual' || ![301, 302, 303, 307, 308].includes(response.status)) return response;
@@ -194,7 +196,7 @@ export async function amrFetch(target: string, init: RequestInit) {
     }
     if (next.origin !== new URL(target).origin) {
       if (request.body) throw new Error('Unexpected gateway submission redirect');
-      request = { signal: init.signal };
+      request = { signal: init.signal, redirect: 'manual' };
     }
     target = next.href;
   }

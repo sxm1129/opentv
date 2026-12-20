@@ -1,6 +1,13 @@
 import path from 'node:path';
 import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
+import {
+  SAFE_DOWNLOAD_LIMITS,
+  SafeDownloadError,
+  decodeBoundedBase64,
+  readStreamWithLimit,
+  safeDownload,
+} from './safe-download.ts';
 
 const gatewayOrigin = new URL(AIAPBOT_BASE_URL).origin;
 const MEDIA_MIME_BY_EXT: Readonly<Record<string, string>> = {
@@ -114,8 +121,7 @@ export function httpError(status: number | undefined, body: unknown, apiKey?: st
     : new AiapbotRequestError(status, detail);
 }
 
-export async function readJson(response: Response, apiKey: string, prompt?: string): Promise<unknown> {
-  const text = await response.text();
+function parseJsonText(response: Response, text: string, apiKey: string, prompt?: string): unknown {
   if (!text.trim()) return {};
   try {
     return JSON.parse(text) as unknown;
@@ -126,80 +132,74 @@ export async function readJson(response: Response, apiKey: string, prompt?: stri
   }
 }
 
-function ipv4FromMapped(host: string): string | undefined {
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (hex) {
-    const hi = Number.parseInt(hex[1], 16);
-    const lo = Number.parseInt(hex[2], 16);
-    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+export async function readJson(response: Response, apiKey: string, prompt?: string): Promise<unknown> {
+  return parseJsonText(response, await response.text(), apiKey, prompt);
+}
+
+export async function readBoundedJson(
+  response: Response,
+  apiKey: string,
+  signal: AbortSignal,
+  prompt?: string,
+  maxBytes: number = SAFE_DOWNLOAD_LIMITS.schema,
+): Promise<unknown> {
+  const declared = response.headers.get('content-length')?.trim();
+  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+    await cancelResponseBody(response);
+    throw new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Download exceeded the ${maxBytes} byte limit.`);
   }
-  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(host);
-  return dotted?.[1];
+  const buf = await readStreamWithLimit(response.body, maxBytes, SAFE_DOWNLOAD_LIMITS.idleMs, signal, false);
+  return parseJsonText(response, buf.toString('utf8'), apiKey, prompt);
 }
 
-function isPrivateIpv4(host: string): boolean {
-  const dotted = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!dotted || dotted.slice(1).some((part) => Number(part) > 255)) return false;
-  const a = Number(dotted[1]);
-  const b = Number(dotted[2]);
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  return a === 192 && b === 168;
-}
-
-function isBlockedResultHost(hostname: string): boolean {
-  let host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (host.includes(':')) {
-    if (host === '::' || host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
-    const mapped = ipv4FromMapped(host);
-    if (!mapped) return false;
-    host = mapped;
+export async function cancelResponseBody(response: Response): Promise<void> {
+  if (!response.body || response.bodyUsed) return;
+  try {
+    await response.body.cancel();
+  } catch (error) {
+    console.warn('[aiapbot] response body cancel failed:', error instanceof Error ? error.name : 'unknown');
   }
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  return isPrivateIpv4(host);
 }
 
-function assertPublicResultUrl(url: string): URL {
-  const parsed = URL.parse(url);
-  if (!parsed || parsed.username || parsed.password || parsed.protocol !== 'https:' || isBlockedResultHost(parsed.hostname)) {
-    throw new Error('Aiapbot result URL must be a public https address.');
-  }
-  return parsed;
+export function readBoundedBytes(response: Response, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
+  return readStreamWithLimit(response.body, maxBytes, SAFE_DOWNLOAD_LIMITS.idleMs, signal, false);
 }
 
-function resultHeaders(url: URL, apiKey: string): Record<string, string> {
-  return url.origin === gatewayOrigin ? aiapbotHeaders(apiKey) : { Accept: '*/*', 'User-Agent': 'OpenTV/1.0' };
+export async function readBoundedText(response: Response, signal: AbortSignal): Promise<string> {
+  return (await readStreamWithLimit(response.body, SAFE_DOWNLOAD_LIMITS.error, SAFE_DOWNLOAD_LIMITS.idleMs, signal, true)).toString('utf8');
 }
 
 export async function downloadResult(
-  request: AiapbotFetch,
+  request: AiapbotFetch | undefined,
   url: string,
   apiKey: string,
   signal: AbortSignal,
   prompt?: string,
+  maxBytes: number = SAFE_DOWNLOAD_LIMITS.video,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
-  let current = url;
-  for (let hop = 0; hop < 5; hop += 1) {
-    const parsed = assertPublicResultUrl(current);
-    const response = await request(parsed.href, {
-      method: 'GET',
-      headers: resultHeaders(parsed, apiKey),
-      redirect: 'manual',
+  try {
+    const res = await safeDownload(url, {
+      policy: 'public-https',
+      headers: { Accept: '*/*', 'User-Agent': 'OpenTV/1.0' },
+      authOrigin: gatewayOrigin,
+      authHeaders: aiapbotHeaders(apiKey),
+      maxBytes,
       signal,
+      request,
     });
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (!location) throw new Error('Aiapbot result URL must be a public https address.');
-      current = new URL(location, parsed).href;
-      continue;
+    return { buffer: res.buffer, mimeType: res.mimeType };
+  } catch (error) {
+    if (error instanceof SafeDownloadError) {
+      if (error.code === 'HTTP_ERROR') {
+        if (error.status === 402) throw aiapbotPortalError();
+        throw httpError(error.status, error.safeDetail, apiKey, prompt);
+      }
+      if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
+        throw new Error('Aiapbot result URL must be a public https address.');
+      }
     }
-    if (response.status === 402) throw aiapbotPortalError();
-    if (!response.ok) throw httpError(response.status, await response.text(), apiKey, prompt);
-    const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
-    return { buffer: Buffer.from(await response.arrayBuffer()), mimeType };
+    throw error;
   }
-  throw new Error('Aiapbot result URL must be a public https address.');
 }
 
 // Only pass known raster containers to the decoder. A CDN can label an error page as any MIME.
@@ -230,7 +230,7 @@ async function checkedImage(buffer: Buffer, signal: AbortSignal) {
 }
 
 export async function imageBuffers(
-  request: AiapbotFetch,
+  request: AiapbotFetch | undefined,
   body: unknown,
   apiKey: string,
   signal: AbortSignal,
@@ -244,9 +244,9 @@ export async function imageBuffers(
     if (!item || typeof item !== 'object') continue;
     const { b64_json: base64, url } = item as Record<string, unknown>;
     if (typeof base64 === 'string' && base64.trim()) {
-      out.push(await checkedImage(Buffer.from(base64, 'base64'), signal));
+      out.push(await checkedImage(decodeBoundedBase64(base64, SAFE_DOWNLOAD_LIMITS.image), signal));
     } else if (typeof url === 'string' && url.trim()) {
-      const { buffer } = await downloadResult(request, url.trim(), apiKey, signal, prompt);
+      const { buffer } = await downloadResult(request, url.trim(), apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image);
       out.push(await checkedImage(buffer, signal));
     }
   }

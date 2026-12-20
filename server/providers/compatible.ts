@@ -16,6 +16,7 @@ import { buildProviderConnectionFailure } from '../../shared/provider-errors.ts'
 import { normalizeVideoMode } from '../../shared/node-validation.ts';
 import type { AtlasTextResponse, ChatMessage, ChatToolCall, ChatToolDefinition } from './atlascloud.ts';
 import { downloadMediaOutput, toAtlasMediaInput } from './atlascloud.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, decodeBoundedBase64, readStreamWithLimit, safeDownload } from './safe-download.ts';
 import type { ImageGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 function cleanBaseUrl(baseUrl: string): string {
@@ -33,6 +34,16 @@ function compatHeaders(apiKey?: string, extra: Record<string, string> = {}): Rec
     headers.Authorization = `Bearer ${apiKey.trim()}`;
   }
   return headers;
+}
+
+function compatibleProxyEnv(): NodeJS.ProcessEnv | undefined {
+  if (!proxyOptions) return undefined;
+  return {
+    NODE_USE_ENV_PROXY: '1',
+    HTTP_PROXY: proxyOptions.httpProxy,
+    HTTPS_PROXY: proxyOptions.httpsProxy,
+    NO_PROXY: proxyOptions.noProxy,
+  };
 }
 
 async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Response> {
@@ -604,10 +615,16 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
   const out: Array<{ buffer: Buffer; mimeType: string }> = [];
   for (const item of items.slice(0, 4)) {
     if (typeof item.b64_json === 'string') {
-      const buffer = Buffer.from(item.b64_json, 'base64');
+      const buffer = decodeBoundedBase64(item.b64_json, SAFE_DOWNLOAD_LIMITS.image);
       out.push({ buffer, mimeType: buffer[0] === 0xff && buffer[1] === 0xd8 ? 'image/jpeg' : 'image/png' });
     } else if (typeof item.url === 'string') {
-      const downloaded = await downloadMediaOutput(item.url, { signal: opts.signal });
+      const downloaded = await downloadMediaOutput(item.url, {
+        signal: opts.signal,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.image,
+        policy: 'same-origin-or-public',
+        allowedOrigin: new URL(baseUrl).origin,
+        env: compatibleProxyEnv(),
+      });
       out.push({ buffer: downloaded.buffer, mimeType: downloaded.mimeType });
     }
   }
@@ -705,9 +722,21 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
       if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
         throw new Error('Ark task succeeded without a valid video_url.');
       }
-      const response = await fetch(url.href, { signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) });
-      if (!response.ok) throw new Error(`Ark video download failed (HTTP ${response.status}).`);
-      const buffer = Buffer.from(await response.arrayBuffer());
+      let buffer: Buffer;
+      try {
+        const downloaded = await safeDownload(url.href, {
+          policy: 'public-http-or-https',
+          maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+          env: compatibleProxyEnv(),
+        });
+        buffer = downloaded.buffer;
+      } catch (error) {
+        if (error instanceof SafeDownloadError && error.code === 'HTTP_ERROR') {
+          throw new Error(`Ark video download failed (HTTP ${error.status}).`);
+        }
+        throw error;
+      }
       await validateMp4Buffer(buffer, ffmpeg, signal);
       return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
     }
@@ -747,11 +776,12 @@ export async function generateCompatibleSpeech(opts: {
     }),
     signal: opts.signal ?? AbortSignal.timeout(120_000),
   });
+  const speechSignal = opts.signal ?? AbortSignal.timeout(120_000);
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Compatible TTS failed (HTTP ${res.status}): ${errText.slice(0, 400)}`);
+    const errBuf = await readStreamWithLimit(res.body, SAFE_DOWNLOAD_LIMITS.error, SAFE_DOWNLOAD_LIMITS.idleMs, speechSignal, true);
+    throw new Error(`Compatible TTS failed (HTTP ${res.status}): ${errBuf.toString('utf8').slice(0, 400)}`);
   }
-  const buffer = Buffer.from(await res.arrayBuffer());
+  const buffer = await readStreamWithLimit(res.body, SAFE_DOWNLOAD_LIMITS.audio, SAFE_DOWNLOAD_LIMITS.idleMs, speechSignal, false);
   const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || (format === 'wav' ? 'audio/wav' : 'audio/mpeg');
   return { buffer, mimeType };
 }

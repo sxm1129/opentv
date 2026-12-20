@@ -1,11 +1,15 @@
 import type { LookupAddress } from 'node:dns';
+import { isIP } from 'node:net';
 import {
   assertPublicUrlSyntax,
   envProxyForUrl,
+  isBlockedHostname,
+  isIpBlocked,
   resolveAndValidatePublicUrl,
   type DnsResolver,
   type UrlPolicy,
 } from '../net/public-ip.ts';
+import { proxyOptions } from './compatible-proxy.ts';
 
 export const SAFE_DOWNLOAD_LIMITS = {
   schema: 2 * 1024 * 1024,
@@ -253,6 +257,16 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
   const makeUrlError = (reason: string) => new SafeDownloadError(400, 'UNSAFE_URL', `Unsafe download URL: ${reason}`);
   const fetchImpl: SafeFetch = opts.request ?? ((input, init) => fetch(input, init));
   const fallbackPolicy: UrlPolicy = opts.policy === 'public-https' ? 'public-https' : 'public-http-or-https';
+  const effectiveEnv: NodeJS.ProcessEnv | undefined = opts.env !== undefined
+    ? opts.env
+    : proxyOptions
+      ? {
+          NODE_USE_ENV_PROXY: '1',
+          HTTP_PROXY: proxyOptions.httpProxy,
+          HTTPS_PROXY: proxyOptions.httpsProxy,
+          NO_PROXY: proxyOptions.noProxy,
+        }
+      : undefined;
   let allowSameOrigin = opts.policy === 'same-origin-or-public';
 
   let current = url;
@@ -268,7 +282,10 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
     });
     // Once a hop leaves allowedOrigin, later redirects can never pivot back into loopback.
     allowSameOrigin = syntax.sameOrigin;
-    const activeProxy = syntax.sameOrigin ? undefined : envProxyForUrl(syntax.url, opts.env);
+    // Bypass corporate proxies only for loopback/LAN/internal same-origin endpoints.
+    const isLocalSameOrigin = syntax.sameOrigin
+      && (isBlockedHostname(syntax.host) || (isIP(syntax.host) !== 0 && isIpBlocked(syntax.host)));
+    const activeProxy = isLocalSameOrigin ? undefined : envProxyForUrl(syntax.url, effectiveEnv);
     let targetUrl = syntax.url;
     let ownedDispatcher: { close: () => Promise<void> } | undefined;
     let dispatcher: unknown;
@@ -369,4 +386,64 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
     }
   }
   throw new SafeDownloadError(400, 'TOO_MANY_REDIRECTS', 'Too many redirects while downloading media.');
+}
+
+export async function safeDownloadMediaOutput(
+  output: string,
+  options: {
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    maxBytes?: number;
+    policy?: UrlPolicy;
+    allowedOrigin?: string;
+    env?: NodeJS.ProcessEnv;
+    request?: SafeFetch;
+    resolve?: DnsResolver;
+    fallbackMime?: (pathname: string) => string;
+  } = {},
+): Promise<{ buffer: Buffer; mimeType: string; sourceUrl?: string }> {
+  const trimmed = output.trim();
+  const dataComma = /^data:/i.test(trimmed) ? trimmed.indexOf(',') : -1;
+  const dataHeader = dataComma > 5 ? /^data:([^;]+);base64$/i.exec(trimmed.slice(0, dataComma)) : null;
+  if (dataHeader && dataComma + 1 < trimmed.length) {
+    const mimeType = dataHeader[1].trim().toLowerCase();
+    const defaultLimit = mimeType.startsWith('image/')
+      ? SAFE_DOWNLOAD_LIMITS.image
+      : mimeType.startsWith('audio/')
+        ? SAFE_DOWNLOAD_LIMITS.audio
+        : SAFE_DOWNLOAD_LIMITS.video;
+    return {
+      buffer: decodeBoundedBase64(trimmed.slice(dataComma + 1), options.maxBytes ?? defaultLimit),
+      mimeType,
+    };
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const maxBytes = options.maxBytes ?? SAFE_DOWNLOAD_LIMITS.video;
+    try {
+      const timeoutSignal = AbortSignal.timeout(120_000);
+      const res = await safeDownload(trimmed, {
+        policy: options.policy ?? 'public-http-or-https',
+        allowedOrigin: options.allowedOrigin,
+        headers: options.headers,
+        maxBytes,
+        signal: options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal,
+        env: options.env,
+        request: options.request,
+        resolve: options.resolve,
+      });
+      const mimeType = res.mimeType === 'application/octet-stream' && !res.headers.get('content-type') && options.fallbackMime
+        ? options.fallbackMime(new URL(trimmed).pathname)
+        : res.mimeType;
+      return { buffer: res.buffer, mimeType, sourceUrl: trimmed };
+    } catch (error) {
+      if (error instanceof SafeDownloadError && error.code === 'HTTP_ERROR') {
+        throw new Error(`Failed to download generated media (${error.status})`);
+      }
+      throw error;
+    }
+  }
+  if (trimmed.length >= 64 && !/[^A-Za-z0-9+/=\s]/.test(trimmed)) {
+    return { buffer: decodeBoundedBase64(trimmed, options.maxBytes ?? SAFE_DOWNLOAD_LIMITS.image), mimeType: 'image/png' };
+  }
+  throw new Error('Unsupported AtlasCloud media output format');
 }

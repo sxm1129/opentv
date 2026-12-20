@@ -23,10 +23,11 @@ import {
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import {
-  AiapbotPortalError, aiapbotHeaders, aiapbotPortalError, downloadResult, errorText, httpError,
-  imageBuffers, inferMediaMime, readId, readJson, readStatus, readVideoUrl, redactAiapbotError,
-  type AiapbotFetch,
+  AiapbotPortalError, aiapbotHeaders, aiapbotPortalError, cancelResponseBody, downloadResult, errorText, httpError,
+  imageBuffers, inferMediaMime, readBoundedBytes, readBoundedJson, readBoundedText, readId, readJson, readStatus,
+  readVideoUrl, redactAiapbotError, type AiapbotFetch,
 } from './aiapbot-http.ts';
+import { SAFE_DOWNLOAD_LIMITS } from './safe-download.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
@@ -124,8 +125,8 @@ export async function listAiapbotModels(opts: {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     return unavailable('Aiapbot catalog request failed.');
   }
-  if (response.status === 402) throw aiapbotPortalError();
-  if (!response.ok) return unavailable('Aiapbot catalog request failed.');
+  if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(); }
+  if (!response.ok) { await cancelResponseBody(response); return unavailable('Aiapbot catalog request failed.'); }
   try {
     const rows = catalogRows(await readJson(response, opts.apiKey));
     return {
@@ -293,7 +294,7 @@ async function validateVideo(buffer: Buffer, signal: AbortSignal): Promise<void>
 }
 
 async function videoFromSuccess(
-  request: AiapbotFetch,
+  request: AiapbotFetch | undefined,
   baseUrl: string,
   id: string,
   body: unknown,
@@ -307,23 +308,35 @@ async function videoFromSuccess(
     await validateVideo(downloaded.buffer, signal);
     return downloaded.buffer;
   }
-  const response = await request(`${baseUrl}/video/jobs/${encodeURIComponent(id)}/result`, {
+  const resultUrl = `${baseUrl}/video/jobs/${encodeURIComponent(id)}/result`;
+  const response = await (request ?? fetch)(resultUrl, {
     method: 'GET',
     headers: aiapbotHeaders(apiKey),
+    redirect: 'manual',
     signal,
   });
-  if (response.status === 402) throw aiapbotPortalError();
-  if (!response.ok) throw httpError(response.status, await response.text(), apiKey, prompt);
-  const type = response.headers.get('content-type') ?? '';
-  if (type.includes('json')) {
-    const json = await readJson(response, apiKey, prompt);
-    const url = readVideoUrl(json);
-    if (!url) throw new Error('Aiapbot result did not include a video URL.');
-    const downloaded = await downloadResult(request, url, apiKey, signal, prompt);
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get('location');
+    await cancelResponseBody(response);
+    if (!location) throw new Error('Aiapbot result URL must be a public https address.');
+    let nextUrl: string;
+    try { nextUrl = new URL(location, resultUrl).href; } catch { throw new Error('Aiapbot result URL must be a public https address.'); }
+    const downloaded = await downloadResult(request, nextUrl, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video);
     await validateVideo(downloaded.buffer, signal);
     return downloaded.buffer;
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
+  if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(); }
+  if (!response.ok) throw httpError(response.status, await readBoundedText(response, signal), apiKey, prompt);
+  const type = response.headers.get('content-type') ?? '';
+  if (type.includes('json')) {
+    const json = await readBoundedJson(response, apiKey, signal, prompt);
+    const url = readVideoUrl(json);
+    if (!url) throw new Error('Aiapbot result did not include a video URL.');
+    const downloaded = await downloadResult(request, url, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video);
+    await validateVideo(downloaded.buffer, signal);
+    return downloaded.buffer;
+  }
+  const buffer = await readBoundedBytes(response, SAFE_DOWNLOAD_LIMITS.video, signal);
   await validateVideo(buffer, signal);
   return buffer;
 }
@@ -394,7 +407,7 @@ export async function generateAiapbotVideo(
       });
       if (response.status >= 500) {
         serverErrors += 1;
-        await response.text();
+        await cancelResponseBody(response);
         if (serverErrors >= POLL_5XX_LIMIT) throw billingStillOpen(id);
         await clock.wait(POLL_INTERVAL_MS, signal);
         continue;
@@ -408,7 +421,7 @@ export async function generateAiapbotVideo(
       const kind = classifyStatus(status);
       if (kind === 'success') {
         await req.onReceipt?.({ ...receipt, status: 'succeeded' });
-        const buffer = await videoFromSuccess(request, baseUrl, id, body, req.apiKey, signal, req.prompt);
+        const buffer = await videoFromSuccess(options.request, baseUrl, id, body, req.apiKey, signal, req.prompt);
         return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
       }
       if (kind === 'progress') {
@@ -444,6 +457,7 @@ export async function recoverAiapbotVideo(
     signal,
   });
   if (!response.ok) {
+    await cancelResponseBody(response);
     await update('pending');
     return undefined;
   }
@@ -457,7 +471,7 @@ export async function recoverAiapbotVideo(
     await update('pending');
     return undefined;
   }
-  const buffer = await videoFromSuccess(request, AIAPBOT_BASE_URL, order.taskId, body, key, signal);
+  const buffer = await videoFromSuccess(options.request, AIAPBOT_BASE_URL, order.taskId, body, key, signal);
   await update('succeeded');
   return buffer;
 }
@@ -513,7 +527,7 @@ export async function generateAiapbotImage(
     ...(references.length === 1 ? { image: references[0] } : {}),
     ...(references.length > 1 ? { image: references } : {}),
   });
-  const readImages = (body: unknown) => imageBuffers(request, body, req.apiKey, signal, req.prompt);
+  const readImages = (body: unknown) => imageBuffers(options.request, body, req.apiKey, signal, req.prompt);
   const submit = async () => {
     const response = await request(`${baseUrl}/images/generations`, {
       method: 'POST',
@@ -604,7 +618,7 @@ export async function generateAiapbotImage(
       });
       if (polled.status >= 500) {
         serverErrors += 1;
-        await polled.arrayBuffer();
+        await cancelResponseBody(polled);
         if (serverErrors >= POLL_5XX_LIMIT) throw unresolved();
         continue;
       }
@@ -651,9 +665,9 @@ export async function generateAiapbotSpeech(
     }),
     signal,
   });
-  if (response.status === 402) throw aiapbotPortalError();
-  if (!response.ok) throw httpError(response.status, await response.text(), req.apiKey, req.prompt);
-  const buffer = Buffer.from(await response.arrayBuffer());
+  if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(); }
+  if (!response.ok) throw httpError(response.status, await readBoundedText(response, signal), req.apiKey, req.prompt);
+  const buffer = await readBoundedBytes(response, SAFE_DOWNLOAD_LIMITS.audio, signal);
   if (!buffer.length) throw new Error('Aiapbot speech response was empty.');
   const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim() || 'audio/mpeg';
   return { buffer, mimeType };

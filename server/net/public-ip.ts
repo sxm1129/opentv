@@ -1,4 +1,4 @@
-import { lookup } from 'node:dns/promises';
+import dns from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 
 export const BLOCKED_IPV4_SUBNETS: readonly string[] = [
@@ -127,7 +127,7 @@ export async function resolveAndValidatePublicUrl(
   if (literalFamily === 4 || literalFamily === 6) {
     return { url, address: host, family: literalFamily, sameOrigin: false };
   }
-  const resolve = opts.resolve ?? ((name, options) => lookup(name, options));
+  const resolve = opts.resolve ?? ((name, options) => dns.lookup(name, options));
   let addresses: Array<{ address: string; family: number }>;
   try {
     addresses = await resolve(host, { all: true, order: 'ipv4first' });

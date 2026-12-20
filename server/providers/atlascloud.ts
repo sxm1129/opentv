@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { SAFE_DOWNLOAD_LIMITS, safeDownload, safeDownloadMediaOutput } from './safe-download.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -321,7 +322,7 @@ export async function fetchAtlasCloudModels(options: {
     if (!options.preview) await Promise.all([...liveMap.values()].map(async model => {
       const speech = model.modality === 'audio' && isAtlasTtsModel(model.id, model.categories);
       if (!speech && !atlasUpscaler(model)) return;
-      const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh);
+      const schema = await readAtlasSchema(model.id, schemaUrls.get(model.id), options.signal, options.forceRefresh, baseUrl);
       liveMap.set(model.id, speech ? withSpeechSchema(model, schema) : withUpscaleSchema(model, schema));
     }));
     const ordered: ModelDescriptor[] = [];
@@ -399,23 +400,26 @@ export async function fetchAtlasModelSchemaProperties(
   if (catalogCache?.baseUrl !== origin) {
     await fetchAtlasCloudModels({ baseUrl }).catch(() => []);
   }
-  return readAtlasSchema(resolvedId, catalogCache?.baseUrl === origin ? catalogCache.schemaUrls.get(resolvedId) : undefined);
+  return readAtlasSchema(resolvedId, catalogCache?.baseUrl === origin ? catalogCache.schemaUrls.get(resolvedId) : undefined, undefined, false, origin);
 }
 
-async function readAtlasSchema(resolvedId: string, url?: string, signal?: AbortSignal, refresh = false) {
+async function readAtlasSchema(resolvedId: string, url?: string, signal?: AbortSignal, refresh = false, baseUrl = DEFAULT_ATLASCLOUD_BASE_URL) {
   const schemaUrl = url ?? `https://static.atlascloud.ai/model/schema/${resolvedId.replaceAll('/', '-')}.json`;
   if (refresh) schemaCache.delete(schemaUrl);
   const cached = schemaCache.get(schemaUrl);
   if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) return cached.properties;
 
   try {
-    const res = await fetch(schemaUrl, {
-      method: 'GET',
+    const allowedOrigins = ['https://static.atlascloud.ai', new URL(baseUrl).origin];
+    const downloaded = await safeDownload(schemaUrl, {
+      policy: 'public-https',
+      allowedOrigins,
       headers: atlasHeaders(),
+      maxBytes: SAFE_DOWNLOAD_LIMITS.schema,
+      idleMs: 8_000,
       signal: withTimeoutSignal(signal, 8_000),
     });
-    if (!res.ok) return null;
-    const raw = (await res.json()) as Record<string, unknown>;
+    const raw = JSON.parse(downloaded.buffer.toString('utf8')) as Record<string, unknown>;
     const inputSchema =
       ((raw?.components as Record<string, unknown> | undefined)?.schemas as Record<string, unknown> | undefined)
         ?.Input as Record<string, unknown> | undefined;
@@ -596,41 +600,15 @@ export async function toAtlasMediaInput(input: string | Buffer, mimeHint?: strin
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
-export async function downloadMediaOutput(
+export function downloadMediaOutput(
   output: string,
-  options: { headers?: Record<string, string>; signal?: AbortSignal } = {},
+  options: Omit<NonNullable<Parameters<typeof safeDownloadMediaOutput>[1]>, 'fallbackMime'> = {},
 ): Promise<{ buffer: Buffer; mimeType: string; sourceUrl?: string }> {
-  const trimmed = output.trim();
-  const dataMatch = /^data:([^;]+);base64,(.+)$/is.exec(trimmed);
-  if (dataMatch) {
-    return {
-      buffer: Buffer.from(dataMatch[2], 'base64'),
-      mimeType: dataMatch[1].toLowerCase(),
-    };
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    const res = await fetch(trimmed, {
-      method: 'GET',
-      headers: atlasHeaders(undefined, options.headers),
-      signal: withTimeoutSignal(options.signal, 120_000),
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to download generated media (${res.status})`);
-    }
-    const contentType = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || mimeTypeFromPath(new URL(trimmed).pathname);
-    return {
-      buffer: Buffer.from(await res.arrayBuffer()),
-      mimeType: contentType,
-      sourceUrl: trimmed,
-    };
-  }
-  if (/^[A-Za-z0-9+/=\s]{64,}$/.test(trimmed)) {
-    return {
-      buffer: Buffer.from(trimmed, 'base64'),
-      mimeType: 'image/png',
-    };
-  }
-  throw new Error('Unsupported AtlasCloud media output format');
+  return safeDownloadMediaOutput(output, {
+    ...options,
+    headers: atlasHeaders(undefined, options.headers),
+    fallbackMime: mimeTypeFromPath,
+  });
 }
 
 export interface ChatToolDefinition {

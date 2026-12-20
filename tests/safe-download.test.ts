@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -17,7 +18,11 @@ import {
   decodeBoundedBase64,
   readStreamWithLimit,
   safeDownload,
+  safeDownloadMediaOutput,
 } from '../server/providers/safe-download.ts';
+import { configureCompatibleProxy } from '../server/providers/compatible-proxy.ts';
+import { downloadMediaOutput, fetchAtlasCloudModels } from '../server/providers/atlascloud.ts';
+import { amrFetch } from '../server/providers/link.ts';
 
 test('public-ip blocks reserved IPv4, transition IPv6, internal suffixes, and credentials', async () => {
   for (const ip of [
@@ -321,4 +326,127 @@ test('safeDownload blocks external-to-local redirect pivots, malformed Location,
     resolve: async () => [{ address: '93.184.216.34', family: 4 }],
     request: (_u, init) => new Promise((_res, rej) => init?.signal?.addEventListener('abort', () => rej(init.signal!.reason))),
   }), (err: unknown) => err instanceof SafeDownloadError && err.code === 'DOWNLOAD_TIMEOUT' && err.status === 504);
+});
+
+test('downloadMediaOutput enforces SSRF/base64 limits and amrFetch always strips Authorization cross-origin', async (t) => {
+  await assert.rejects(
+    () => downloadMediaOutput('http://100.100.100.200/latest/meta-data/'),
+    (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL',
+  );
+  await assert.rejects(
+    () => downloadMediaOutput(`data:image/png;base64,${Buffer.alloc(16).toString('base64')}`, { maxBytes: 4 }),
+    (err: unknown) => err instanceof SafeDownloadError && err.code === 'MEDIA_TOO_LARGE',
+  );
+
+  // Non-prod origin (no traceparent) must still handle redirects manually and drop Authorization off-origin.
+  const seenAuth: Array<string | null> = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    assert.equal(init?.redirect, 'manual');
+    seenAuth.push(new Headers(init?.headers).get('authorization'));
+    if (String(input).includes('start')) {
+      return new Response(null, { status: 302, headers: { location: 'https://cdn.example/final.mp4' } });
+    }
+    return new Response('video', { status: 200 });
+  });
+  const res = await amrFetch('https://nonprod.example.invalid/start', {
+    headers: { Authorization: 'Bearer secret-token' },
+  });
+  assert.equal(await res.text(), 'video');
+  assert.deepEqual(seenAuth, ['Bearer secret-token', null]);
+});
+
+test('safeDownload falls back to proxyOptions snapshot and proxies remote same-origin endpoints', async (t) => {
+  const proxiedUrls: string[] = [];
+  const proxy = http.createServer((req, res) => {
+    proxiedUrls.push(req.url ?? '');
+    res.writeHead(200, { 'content-type': 'image/png' });
+    res.end('via-proxy');
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => proxy.close(() => resolve())));
+  const proxyUri = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+
+  const localTarget = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'image/png' });
+    res.end('via-local');
+  });
+  await new Promise<void>((resolve) => localTarget.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => localTarget.close(() => resolve())));
+  const localOrigin = `http://127.0.0.1:${(localTarget.address() as AddressInfo).port}`;
+
+  configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUri, HTTPS_PROXY: proxyUri });
+  t.after(() => configureCompatibleProxy({}));
+
+  // Omitted opts.env inherits the proxyOptions snapshot.
+  const viaSnapshot = await safeDownload('http://snapshot-proxy.invalid/a.png', {
+    policy: 'public-http-or-https',
+  });
+  assert.equal(viaSnapshot.buffer.toString(), 'via-proxy');
+
+  // Explicit opts.env (even empty) overrides the proxyOptions snapshot.
+  await assert.rejects(() => safeDownload('http://snapshot-bypass.invalid/b.png', {
+    policy: 'public-http-or-https',
+    env: {},
+    resolve: async () => [{ address: '127.0.0.1', family: 4 }],
+  }), (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL');
+
+  // Remote same-origin endpoint still traverses the proxy; loopback same-origin bypasses it.
+  const remoteSameOrigin = await safeDownload('http://partner.invalid/img.png', {
+    policy: 'same-origin-or-public',
+    allowedOrigin: 'http://partner.invalid',
+    env: { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUri },
+  });
+  assert.equal(remoteSameOrigin.buffer.toString(), 'via-proxy');
+
+  const localSameOrigin = await safeDownload(`${localOrigin}/img.png`, {
+    policy: 'same-origin-or-public',
+    allowedOrigin: localOrigin,
+    env: { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxyUri },
+  });
+  assert.equal(localSameOrigin.buffer.toString(), 'via-local');
+  assert.deepEqual(proxiedUrls, ['http://snapshot-proxy.invalid/a.png', 'http://partner.invalid/img.png']);
+});
+
+test('fetchAtlasCloudModels forwards custom HTTPS baseUrl to readAtlasSchema and safeDownloadMediaOutput uses modality caps', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  const customBase = 'https://custom-atlas.example';
+  let sawSchemaFetch = false;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = String(input);
+    if (url === `${customBase}/api/v1/models`) {
+      return Response.json({
+        data: [{
+          model: 'acme/custom-tts',
+          type: 'audio',
+          categories: ['TEXT-TO-SPEECH'],
+          schema: `${customBase}/schemas/custom-tts.json`,
+        }],
+      });
+    }
+    if (url === `${customBase}/schemas/custom-tts.json`) {
+      sawSchemaFetch = true;
+      return Response.json({ properties: { voice: { type: 'string', enum: ['aria', 'nova'] } } });
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  const models = await fetchAtlasCloudModels({ baseUrl: customBase, forceRefresh: true });
+  const tts = models.find((m) => m.id === 'acme/custom-tts');
+  assert.equal(sawSchemaFetch, true);
+  assert.deepEqual(tts?.capabilities?.voices, ['aria', 'nova']);
+
+  // Default modality byte limits apply to data: and raw base64 payloads without explicit maxBytes.
+  const overImage = 'A'.repeat(Math.ceil(((SAFE_DOWNLOAD_LIMITS.image + 1) * 4) / 3));
+  await assert.rejects(
+    () => safeDownloadMediaOutput(`data:image/png;base64,${overImage}`),
+    (err: unknown) => err instanceof SafeDownloadError && err.code === 'MEDIA_TOO_LARGE' && err.message.includes(String(SAFE_DOWNLOAD_LIMITS.image)),
+  );
+  await assert.rejects(
+    () => safeDownloadMediaOutput(overImage),
+    (err: unknown) => err instanceof SafeDownloadError && err.code === 'MEDIA_TOO_LARGE' && err.message.includes(String(SAFE_DOWNLOAD_LIMITS.image)),
+  );
+  const overAudio = 'A'.repeat(Math.ceil(((SAFE_DOWNLOAD_LIMITS.audio + 1) * 4) / 3));
+  await assert.rejects(
+    () => safeDownloadMediaOutput(`data:audio/mpeg;base64,${overAudio}`),
+    (err: unknown) => err instanceof SafeDownloadError && err.code === 'MEDIA_TOO_LARGE' && err.message.includes(String(SAFE_DOWNLOAD_LIMITS.audio)),
+  );
 });
