@@ -1,0 +1,372 @@
+import type { LookupAddress } from 'node:dns';
+import {
+  assertPublicUrlSyntax,
+  envProxyForUrl,
+  resolveAndValidatePublicUrl,
+  type DnsResolver,
+  type UrlPolicy,
+} from '../net/public-ip.ts';
+
+export const SAFE_DOWNLOAD_LIMITS = {
+  schema: 2 * 1024 * 1024,
+  image: 50 * 1024 * 1024,
+  audio: 100 * 1024 * 1024,
+  video: 500 * 1024 * 1024,
+  error: 64 * 1024,
+  idleMs: 120_000,
+} as const;
+
+export type SafeDownloadCode =
+  | 'UNSAFE_URL'
+  | 'TOO_MANY_REDIRECTS'
+  | 'MEDIA_TOO_LARGE'
+  | 'DOWNLOAD_TIMEOUT'
+  | 'HTTP_ERROR';
+
+export class SafeDownloadError extends Error {
+  readonly status: number;
+  readonly code: SafeDownloadCode;
+  readonly safeDetail: string;
+  constructor(status: number, code: SafeDownloadCode, message: string, safeDetail = '') {
+    super(message);
+    this.name = 'SafeDownloadError';
+    this.status = status;
+    this.code = code;
+    this.safeDetail = safeDetail;
+  }
+}
+
+export type SafeFetchInit = RequestInit & { dispatcher?: unknown };
+export type SafeFetch = (input: string | URL, init?: SafeFetchInit) => Promise<Response>;
+
+export interface SafeDownloadOptions {
+  policy?: UrlPolicy;
+  allowedOrigin?: string;
+  allowedOrigins?: readonly string[];
+  allowNonStandardLowPorts?: boolean;
+  /** Headers forwarded to every validated hop. */
+  headers?: Record<string, string>;
+  /** Secret headers sent only when target.origin === authOrigin. */
+  authOrigin?: string;
+  authHeaders?: Record<string, string>;
+  maxBytes?: number;
+  errorMaxBytes?: number;
+  idleMs?: number;
+  maxRedirects?: number;
+  signal?: AbortSignal;
+  /** Caller-supplied environment snapshot (used for NODE_USE_ENV_PROXY / NO_PROXY). */
+  env?: NodeJS.ProcessEnv;
+  /** Optional shared proxy dispatcher (caller retains ownership and lifecycle). */
+  proxyDispatcher?: unknown;
+  /** Optional fetch override (skips creating ad-hoc undici dispatchers when provided). */
+  request?: SafeFetch;
+  /** Optional DNS resolver override for deterministic tests. */
+  resolve?: DnsResolver;
+}
+
+export interface SafeDownloadResult {
+  buffer: Buffer;
+  mimeType: string;
+  finalUrl: string;
+  status: number;
+  headers: Headers;
+}
+
+const DEFAULT_SECRET_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'x-api-key']);
+
+async function cancelBodySafely(response: Response): Promise<void> {
+  if (!response.body || response.bodyUsed) return;
+  try {
+    await response.body.cancel();
+  } catch (error) {
+    console.warn('[safe-download] body cancel failed:', error instanceof Error ? error.name : 'unknown');
+  }
+}
+
+function buildHopHeaders(
+  target: URL,
+  baseHeaders: Record<string, string> | undefined,
+  authOrigin: string | undefined,
+  authHeaders: Record<string, string> | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const isAuthOrigin = Boolean(authOrigin) && target.origin === authOrigin;
+  if (baseHeaders) {
+    for (const [key, value] of Object.entries(baseHeaders)) {
+      if (!isAuthOrigin && DEFAULT_SECRET_HEADERS.has(key.toLowerCase())) continue;
+      out[key] = value;
+    }
+  }
+  if (isAuthOrigin && authHeaders) {
+    for (const [key, value] of Object.entries(authHeaders)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function parsedContentLength(headers: Headers): number | undefined {
+  const raw = headers.get('content-length')?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
+export async function readStreamWithLimit(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  idleMs: number,
+  callerSignal?: AbortSignal,
+  truncateOnLimit = false,
+): Promise<Buffer> {
+  if (!body) return Buffer.alloc(0);
+  const idleController = new AbortController();
+  const signal = callerSignal ? AbortSignal.any([callerSignal, idleController.signal]) : idleController.signal;
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const resetTimer = () => {
+    if (timer) clearTimeout(timer);
+    if (idleMs > 0) {
+      timer = setTimeout(() => {
+        idleController.abort(new SafeDownloadError(504, 'DOWNLOAD_TIMEOUT', 'Download timed out waiting for data.'));
+      }, idleMs);
+      timer.unref?.();
+    }
+  };
+  const onAbort = () => {
+    void reader.cancel(signal.reason).catch((error: unknown) => {
+      console.warn('[safe-download] reader cancel failed:', error instanceof Error ? error.name : 'unknown');
+    });
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  resetTimer();
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      resetTimer();
+      if (!value?.byteLength) continue;
+      if (total + value.byteLength > maxBytes) {
+        if (truncateOnLimit) {
+          const remaining = maxBytes - total;
+          if (remaining > 0) {
+            chunks.push(Buffer.from(value.subarray(0, remaining)));
+            total += remaining;
+          }
+          await reader.cancel().catch((error: unknown) => {
+            console.warn('[safe-download] error body cancel failed:', error instanceof Error ? error.name : 'unknown');
+          });
+          break;
+        }
+        await reader.cancel().catch((error: unknown) => {
+          console.warn('[safe-download] limit cancel failed:', error instanceof Error ? error.name : 'unknown');
+        });
+        throw new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Download exceeded the ${maxBytes} byte limit.`);
+      }
+      chunks.push(Buffer.from(value));
+      total += value.byteLength;
+    }
+    signal.throwIfAborted();
+    return Buffer.concat(chunks, total);
+  } catch (error) {
+    if (idleController.signal.aborted && idleController.signal.reason instanceof SafeDownloadError) {
+      throw idleController.signal.reason;
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+}
+
+export function decodeBoundedBase64(raw: string, maxBytes: number): Buffer {
+  const cleaned = raw.replace(/\s+/g, '');
+  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  const estimated = Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+  if (estimated > maxBytes) {
+    throw new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Encoded payload exceeded the ${maxBytes} byte limit.`);
+  }
+  const buffer = Buffer.from(cleaned, 'base64');
+  if (buffer.byteLength > maxBytes) {
+    throw new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Encoded payload exceeded the ${maxBytes} byte limit.`);
+  }
+  return buffer;
+}
+
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw signal.reason;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function createPinnedDispatcher(address: string, family: 4 | 6) {
+  const { Agent, Dispatcher1Wrapper } = await import('undici');
+  const pinned: LookupAddress = { address, family };
+  return new Dispatcher1Wrapper(new Agent({
+    connect: {
+      lookup: (_hostname, options, callback) => {
+        if (options && typeof options === 'object' && options.all) {
+          callback(null, [pinned]);
+          return;
+        }
+        callback(null, address, family);
+      },
+    },
+  }));
+}
+
+export async function createProxyDispatcher(proxyUri: string) {
+  // Always use ProxyAgent for a hop classified as proxied so it can never fall back to kNoProxyAgent.
+  const { Dispatcher1Wrapper, ProxyAgent } = await import('undici');
+  return new Dispatcher1Wrapper(new ProxyAgent({ uri: proxyUri }));
+}
+
+async function closeDispatcher(dispatcher: { close: () => Promise<void> } | undefined): Promise<void> {
+  if (!dispatcher) return;
+  try {
+    await dispatcher.close();
+  } catch (error) {
+    console.warn('[safe-download] dispatcher close failed:', error instanceof Error ? error.name : 'unknown');
+  }
+}
+
+export async function safeDownload(url: string, opts: SafeDownloadOptions = {}): Promise<SafeDownloadResult> {
+  const maxBytes = opts.maxBytes ?? SAFE_DOWNLOAD_LIMITS.video;
+  const errorMaxBytes = opts.errorMaxBytes ?? SAFE_DOWNLOAD_LIMITS.error;
+  const idleMs = opts.idleMs ?? SAFE_DOWNLOAD_LIMITS.idleMs;
+  const maxRedirects = opts.maxRedirects ?? 5;
+  const makeUrlError = (reason: string) => new SafeDownloadError(400, 'UNSAFE_URL', `Unsafe download URL: ${reason}`);
+  const fetchImpl: SafeFetch = opts.request ?? ((input, init) => fetch(input, init));
+  const fallbackPolicy: UrlPolicy = opts.policy === 'public-https' ? 'public-https' : 'public-http-or-https';
+  let allowSameOrigin = opts.policy === 'same-origin-or-public';
+
+  let current = url;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    opts.signal?.throwIfAborted();
+    const hopPolicy: UrlPolicy = allowSameOrigin ? 'same-origin-or-public' : fallbackPolicy;
+    const syntax = assertPublicUrlSyntax(current, {
+      policy: hopPolicy,
+      allowedOrigin: opts.allowedOrigin,
+      allowedOrigins: opts.allowedOrigins,
+      allowNonStandardLowPorts: opts.allowNonStandardLowPorts,
+      makeError: makeUrlError,
+    });
+    // Once a hop leaves allowedOrigin, later redirects can never pivot back into loopback.
+    allowSameOrigin = syntax.sameOrigin;
+    const activeProxy = syntax.sameOrigin ? undefined : envProxyForUrl(syntax.url, opts.env);
+    let targetUrl = syntax.url;
+    let ownedDispatcher: { close: () => Promise<void> } | undefined;
+    let dispatcher: unknown;
+
+    const preBodyController = new AbortController();
+    const preBodySignal = opts.signal
+      ? AbortSignal.any([opts.signal, preBodyController.signal])
+      : preBodyController.signal;
+    const preBodyTimer = idleMs > 0
+      ? setTimeout(() => {
+          preBodyController.abort(new SafeDownloadError(504, 'DOWNLOAD_TIMEOUT', 'Download timed out waiting for response headers.'));
+        }, idleMs)
+      : undefined;
+    preBodyTimer?.unref?.();
+
+    try {
+      if (activeProxy) {
+        // Keep hostname in proxy CONNECT so corporate proxies handle DNS and egress policy.
+        if (opts.proxyDispatcher) {
+          dispatcher = opts.proxyDispatcher;
+        } else if (!opts.request) {
+          const created = await createProxyDispatcher(activeProxy);
+          ownedDispatcher = created;
+          dispatcher = created;
+        }
+      } else if (!syntax.sameOrigin) {
+        const resolved = await raceAbort(resolveAndValidatePublicUrl(current, {
+          policy: hopPolicy,
+          allowedOrigin: opts.allowedOrigin,
+          allowedOrigins: opts.allowedOrigins,
+          allowNonStandardLowPorts: opts.allowNonStandardLowPorts,
+          makeError: makeUrlError,
+          resolve: opts.resolve,
+        }), preBodySignal);
+        targetUrl = resolved.url;
+        if (!opts.request && resolved.address && resolved.family) {
+          const created = await createPinnedDispatcher(resolved.address, resolved.family);
+          ownedDispatcher = created;
+          dispatcher = created;
+        }
+      }
+
+      const headers = buildHopHeaders(targetUrl, opts.headers, opts.authOrigin, opts.authHeaders);
+      let response: Response;
+      try {
+        response = await fetchImpl(targetUrl.href, {
+          method: 'GET',
+          headers,
+          redirect: 'manual',
+          signal: preBodySignal,
+          ...(dispatcher !== undefined ? { dispatcher } : {}),
+        });
+      } finally {
+        if (preBodyTimer) clearTimeout(preBodyTimer);
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        await cancelBodySafely(response);
+        if (!location || hop >= maxRedirects) {
+          throw new SafeDownloadError(
+            400,
+            hop >= maxRedirects ? 'TOO_MANY_REDIRECTS' : 'UNSAFE_URL',
+            hop >= maxRedirects ? 'Too many redirects while downloading media.' : 'Redirect response is missing a Location header.',
+          );
+        }
+        try {
+          current = new URL(location, targetUrl).href;
+        } catch {
+          throw makeUrlError('Redirect Location URL is malformed.');
+        }
+        continue;
+      }
+      if (!response.ok) {
+        const errBuf = await readStreamWithLimit(response.body, errorMaxBytes, idleMs, opts.signal, true);
+        throw new SafeDownloadError(
+          response.status,
+          'HTTP_ERROR',
+          `Download failed (HTTP ${response.status}).`,
+          errBuf.toString('utf8'),
+        );
+      }
+      const declared = parsedContentLength(response.headers);
+      if (declared !== undefined && declared > maxBytes) {
+        await cancelBodySafely(response);
+        throw new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Download exceeded the ${maxBytes} byte limit.`);
+      }
+      const buffer = await readStreamWithLimit(response.body, maxBytes, idleMs, opts.signal, false);
+      const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
+      return { buffer, mimeType, finalUrl: targetUrl.href, status: response.status, headers: response.headers };
+    } catch (error) {
+      if (preBodyController.signal.aborted && preBodyController.signal.reason instanceof SafeDownloadError) {
+        throw preBodyController.signal.reason;
+      }
+      throw error;
+    } finally {
+      if (preBodyTimer) clearTimeout(preBodyTimer);
+      await closeDispatcher(ownedDispatcher);
+    }
+  }
+  throw new SafeDownloadError(400, 'TOO_MANY_REDIRECTS', 'Too many redirects while downloading media.');
+}
