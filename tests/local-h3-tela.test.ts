@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -18,6 +19,8 @@ import {
   pickTelaCheckpointId,
   testLocalVideoConnection,
 } from '../server/providers/local-video.ts';
+import { SafeDownloadError } from '../server/providers/safe-download.ts';
+import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { createServer } from './fixtures/server.ts';
 
 const execFileAsync = promisify(execFile);
@@ -326,5 +329,169 @@ describe('Local MiniMax H3 BYO Tela Server Suite', () => {
     const telaSvc = docReport.services.find((s) => s.engine === 'tela');
     assert.equal(telaSvc?.running, true);
     assert.match(telaSvc?.detail || '', /v0\.5\.24/);
+  });
+
+  it('blocks private SSRF input/output URLs and strips Bearer headers on cross-origin Tela/SGLang downloads', async (t) => {
+    const secret = 'local-secret-token';
+    const { baseUrl: privateBase } = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('private-secret');
+    });
+    const { baseUrl: mediaBase } = await startMockServer((req, res) => {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      if (u.pathname === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (u.pathname === '/v1/videos' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'job-ssrf', status: 'completed', url: `${privateBase}/secret` }));
+        return;
+      }
+      if (u.pathname === '/v1/images/generations' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ url: 'https://cdn.example/out.png' }] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    // Reject private metadata input URL before submitting to Tela.
+    await assert.rejects(
+      generateLocalVideo({
+        baseUrl: mediaBase, apiKey: secret, notes: 'engine=tela', model: 'local/minimax-h3-fl2va',
+        prompt: 'test', image: 'http://100.100.100.200/meta.png', duration: 2, aspectRatio: '16:9', resolution: '720p',
+      }),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL',
+    );
+
+    // Reject cross-port loopback output URL returned by Tela.
+    await assert.rejects(
+      generateLocalVideo({
+        baseUrl: mediaBase, apiKey: secret, notes: 'engine=tela', model: 'local/minimax-h3-fl2va',
+        prompt: 'test', duration: 2, aspectRatio: '16:9', resolution: '720p',
+      }),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL',
+    );
+
+    // Reject cross-port loopback output URL returned by SGLang.
+    await assert.rejects(
+      generateLocalVideo({
+        baseUrl: mediaBase, apiKey: secret, notes: 'engine=sglang', model: 'sglang/h3',
+        prompt: 'test', duration: 2, aspectRatio: '16:9', resolution: '720p',
+      }),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL',
+    );
+
+    // Strip Authorization header when SGLang returns a cross-origin public image URL.
+    let sawAuth: string | null | undefined;
+    const origFetch = globalThis.fetch;
+    t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+    t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+      if (String(input) === 'https://cdn.example/out.png') {
+        sawAuth = new Headers(init?.headers).get('authorization');
+        return new Response(SYNTHETIC_PNG, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      return origFetch(input, init);
+    });
+    const imgRes = await generateLocalImage({
+      baseUrl: mediaBase, apiKey: secret, notes: 'engine=sglang', model: 'sglang/img',
+      prompt: 'cat', aspectRatio: '1:1', resolution: '720p',
+    });
+    assert.deepEqual(imgRes.outputs[0].buffer, SYNTHETIC_PNG);
+    assert.equal(sawAuth, null);
+
+    // HTTP 404 on remote input media preserves localDiagnostics('input', 404) & headerless fallback MIME.
+    const { baseUrl: inputBase } = await startMockServer((req, res) => {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      if (u.pathname === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (u.pathname === '/missing.png') {
+        res.writeHead(404).end('nope');
+        return;
+      }
+      if (u.pathname === '/headerless.png') {
+        res.writeHead(200);
+        res.end(SYNTHETIC_PNG);
+        return;
+      }
+      if (u.pathname === '/v1/videos' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { input_reference?: string };
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'ok',
+            status: 'completed',
+            data: [{ b64_json: Buffer.from(body.input_reference ?? '').toString('base64') }],
+          }));
+        });
+        return;
+      }
+      if (u.pathname === '/v1/images/generations' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ url: '/bad-ct.png' }] }));
+        return;
+      }
+      if (u.pathname === '/bad-ct.png') {
+        res.writeHead(200, { 'Content-Type': '; charset=utf-8' });
+        res.end(SYNTHETIC_PNG);
+        return;
+      }
+      if (u.pathname === '/prompt' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ prompt_id: 'comfy-1' }));
+        return;
+      }
+      if (u.pathname === '/history/comfy-1') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ comfy_1: {}, 'comfy-1': { status: { completed: true }, outputs: { '1': { images: [{ filename: 'out.png' }] } } } }));
+        return;
+      }
+      if (u.pathname === '/view') {
+        res.writeHead(302, { Location: `${privateBase}/secret` });
+        res.end();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await assert.rejects(
+      generateLocalVideo({
+        baseUrl: inputBase, apiKey: secret, notes: 'engine=tela', model: 'local/minimax-h3-fl2va',
+        prompt: 'test', image: `${inputBase}/missing.png`, duration: 2, aspectRatio: '16:9', resolution: '720p',
+      }),
+      (err: unknown) => {
+        const diag = localDiagnostics('tela', err, true);
+        assert.match(err instanceof Error ? err.message : '', /Failed to fetch input media \(404\)/);
+        assert.equal(diag.local_failure_source, 'input');
+        assert.equal(diag.http_status, 404);
+        return true;
+      },
+    );
+    const refRes = await generateLocalVideo({
+      baseUrl: inputBase, apiKey: secret, notes: 'engine=tela', model: 'local/minimax-h3-fl2va',
+      prompt: 'test', image: `${inputBase}/headerless.png`, duration: 2, aspectRatio: '16:9', resolution: '720p',
+    });
+    assert.ok(refRes.outputs[0].buffer.toString('utf8').startsWith('data:image/png;base64,'));
+    const badCtImg = await generateLocalImage({
+      baseUrl: inputBase, apiKey: secret, notes: 'engine=tela', model: 'local/minimax-h3-image',
+      prompt: 'cat', aspectRatio: '1:1', resolution: '720p',
+    });
+    assert.equal(badCtImg.outputs[0].mimeType, 'image/png');
+
+    // ComfyUI /view cross-port redirect must be blocked by SSRF guard.
+    await assert.rejects(
+      generateLocalImage({
+        baseUrl: inputBase, apiKey: secret, notes: 'engine=comfyui', model: 'local/minimax-h3-image',
+        prompt: 'cat', aspectRatio: '1:1', resolution: '720p',
+      }),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL',
+    );
   });
 });

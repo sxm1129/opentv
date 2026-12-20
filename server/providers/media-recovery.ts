@@ -1,4 +1,6 @@
+import { amrHeaders } from './amr-request.ts';
 import { amrFetch } from './link.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, safeDownload } from './safe-download.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { currentGeneration } from '../generation-tracking.ts';
 
@@ -84,24 +86,38 @@ export async function downloadVideoContent(
   onRetry?: () => void, attemptMs = 120_000,
   onHttpError?: (res: Response) => Promise<void>,
 ): Promise<Buffer> {
+  const origin = new URL(url).origin;
+  const authHeaders = { ...headers, ...amrHeaders(url) };
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(attemptMs);
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let status: number | undefined;
     try {
-      const res = await amrFetch(url, { headers, signal: combined });
-      status = res.status;
-      if (!res.ok) {
-        if (onHttpError) await onHttpError(res);
-        await res.body?.cancel().catch(() => {});
-        throw new Error(`OpenDesign video download HTTP ${status}`);
-      }
-      const bytes = Buffer.from(await res.arrayBuffer());
-      if (!bytes.length) throw new Error('OpenDesign video download empty');
-      return bytes;
+      const res = await safeDownload(url, {
+        policy: 'same-origin-or-public',
+        allowedOrigin: origin,
+        authOrigin: origin,
+        authHeaders,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+        idleMs: attemptMs,
+        maxRedirects: 5,
+        signal,
+      });
+      if (!res.buffer.length) throw new Error('OpenDesign video download empty');
+      return res.buffer;
     } catch (error) {
       signal?.throwIfAborted();
+      if (error instanceof SafeDownloadError) {
+        if (error.code === 'MEDIA_TOO_LARGE' || error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
+          throw error;
+        }
+        if (error.code === 'HTTP_ERROR') {
+          status = error.status;
+          if (onHttpError) await onHttpError(new Response(error.safeDetail, { status: error.status }));
+          if (attempt || (status >= 300 && status < 500)) {
+            throw new Error(`OpenDesign video download HTTP ${status}`);
+          }
+        }
+      }
       if (attempt || (status !== undefined && status >= 300 && status < 500)) throw error;
       onRetry?.();
       await delay(500, undefined, { signal });

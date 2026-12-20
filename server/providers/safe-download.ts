@@ -447,3 +447,45 @@ export async function safeDownloadMediaOutput(
   }
   throw new Error('Unsupported AtlasCloud media output format');
 }
+
+export async function safeDownloadMediaInput(
+  input: string,
+  options: {
+    policy?: UrlPolicy;
+    allowedOrigin?: string;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    maxBytes: number;
+    idleMs?: number;
+    fallbackMime: string;
+    resolve?: DnsResolver;
+    request?: SafeFetch;
+  },
+): Promise<{ buffer: Buffer; mimeType: string; isDataUrl: boolean; sourceUrl?: string }> {
+  const trimmed = input.trim();
+  const dataComma = /^data:/i.test(trimmed) ? trimmed.indexOf(',') : -1;
+  if (dataComma !== -1) {
+    const dataHeader = dataComma > 5 ? /^data:([^;,]+);base64$/i.exec(trimmed.slice(0, dataComma)) : null;
+    if (!dataHeader || dataComma + 1 >= trimmed.length) {
+      throw new Error('Invalid data URL for media input.');
+    }
+    return {
+      buffer: decodeBoundedBase64(trimmed.slice(dataComma + 1), options.maxBytes),
+      mimeType: dataHeader[1].trim().toLowerCase(),
+      isDataUrl: true,
+    };
+  }
+  const res = await safeDownload(trimmed, {
+    policy: options.policy ?? 'public-http-or-https',
+    allowedOrigin: options.allowedOrigin,
+    headers: options.headers,
+    maxBytes: options.maxBytes,
+    idleMs: options.idleMs ?? SAFE_DOWNLOAD_LIMITS.idleMs,
+    signal: options.signal,
+    resolve: options.resolve,
+    request: options.request,
+  });
+  const hasMime = Boolean(res.headers.get('content-type')?.split(';')[0]?.trim());
+  const mimeType = res.mimeType === 'application/octet-stream' && !hasMime ? options.fallbackMime : res.mimeType;
+  return { buffer: res.buffer, mimeType, isDataUrl: false, sourceUrl: trimmed };
+}

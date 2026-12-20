@@ -18,6 +18,7 @@ import { agentInvocation } from '../agents/invocation.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn } from '../child-processes.ts';
 import { API_ENV, desktopEnvironment, endpoints } from '../../shared/api-environment.ts';
 import { downloadVideoContent, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, NEEDS_RECONCILIATION, submitImageWithRecovery, videoPollState, type VideoPollState } from './media-recovery.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, readStreamWithLimit, safeDownloadMediaInput } from './safe-download.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { checkChargeAccount } from '../agents/charge.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -2450,30 +2451,24 @@ async function uploadOpenDesignReference(
 ): Promise<string> {
   let bytes: Buffer;
   let mimeType = 'image/png';
+  const mediaKind = slot.startsWith('video') ? 'video' : slot.startsWith('audio') ? 'audio' : 'image';
   if (Buffer.isBuffer(input)) {
     bytes = input;
-  } else if (/^data:([^;]+);base64,(.+)$/i.test(input)) {
-    const m = /^data:([^;]+);base64,(.+)$/i.exec(input)!;
-    mimeType = m[1];
-    bytes = Buffer.from(m[2], 'base64');
-  } else if (/^https?:\/\//i.test(input)) {
-    const fetched = await fetch(input, { signal });
-    if (!fetched.ok) throw new Error(`Failed to fetch reference image (${fetched.status})`);
-    mimeType = fetched.headers.get('content-type')?.split(';')[0] || 'image/png';
-    bytes = Buffer.from(await fetched.arrayBuffer());
+  } else if (/^\s*(?:data:|https?:\/\/)/i.test(input)) {
+    try {
+      const fallbackMime = mediaKind === 'video' ? 'video/mp4' : mediaKind === 'audio' ? 'audio/mpeg' : 'image/png';
+      const fetched = await safeDownloadMediaInput(input, { signal, maxBytes: SAFE_DOWNLOAD_LIMITS[mediaKind], fallbackMime });
+      mimeType = fetched.mimeType;
+      bytes = fetched.buffer;
+    } catch (error) {
+      if (error instanceof SafeDownloadError && error.code === 'HTTP_ERROR') throw new Error(`Failed to fetch reference image (${error.status})`);
+      throw error;
+    }
   } else {
     bytes = await readFile(input);
     mimeType = mimeTypeFromPath(input);
   }
-
-  const label = typeof input === 'string' && !/^(?:https?:|data:)/i.test(input)
-    ? path.basename(input)
-    : slot;
-  const mediaKind = slot.startsWith('video')
-    ? 'video'
-    : slot.startsWith('audio')
-      ? 'audio'
-      : 'image';
+  const label = typeof input === 'string' && !/^\s*(?:https?:|data:)/i.test(input) ? path.basename(input) : slot;
   await validateProviderMediaInput(bytes, mediaKind, { signal, label });
 
   const { initKey, commitKey } = deriveOpenDesignUploadKeys(taskKey?.trim() || randomUUID(), slot);
@@ -2508,6 +2503,7 @@ async function uploadOpenDesignReference(
     signal: signal ?? AbortSignal.timeout(60_000),
   });
   if (!putRes.ok) {
+    await putRes.body?.cancel().catch(() => {});
     throw new Error(`OpenDesign upload storage PUT failed (HTTP ${putRes.status})`);
   }
 
@@ -3134,7 +3130,7 @@ async function downloadVideo(taskUrl: string, auth: VideoAuth, signal?: AbortSig
     120_000,
     async (res) => {
       if (res.status === 401 || res.status === 402 || res.status === 429) {
-        const errText = await res.text().catch(() => '');
+        const errText = (await readStreamWithLimit(res.body, SAFE_DOWNLOAD_LIMITS.error, SAFE_DOWNLOAD_LIMITS.idleMs, signal, true).catch(() => Buffer.alloc(0))).toString('utf8');
         throw new OpenDesignMediaError('video', res.status, errText, auth.workspaceId);
       }
     },

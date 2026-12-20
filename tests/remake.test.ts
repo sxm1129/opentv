@@ -93,8 +93,9 @@ test('legacy remake records still round-trip in project archives without a sessi
 });
 
 test('URL validation rejects private, mixed DNS, mapped, link-local and non-HTTP destinations', async () => {
-  for (const host of ['localhost.', '127.1', '127.54.22.1', '0x7f000001', '10.4.5.6', '172.31.2.3',
-    '192.168.1.4', '169.254.169.254', '0.0.0.0', '[::]', '[::1]', '[::ffff:127.0.0.1]', '[fe80::1]', '[fc00::2]']) {
+  for (const host of ['localhost.', 'localhost..', 'foo.internal', '127.1', '127.54.22.1', '0x7f000001', '10.4.5.6',
+    '100.100.100.200', '172.31.2.3', '192.168.1.4', '198.18.0.1', '169.254.169.254', '0.0.0.0', '[::]', '[::1]',
+    '[::ffff:127.0.0.1]', '[64:ff9b::7f00:1]', '[2002:7f00:1::1]', '[fe80::1]', '[fc00::2]']) {
     await assert.rejects(resolvePublicUrl(`http://${host}/video.mp4`), /public HTTP/);
   }
   for (const url of ['ftp://example.com', 'file:///etc/passwd', 'https://localhost@8.8.8.8']) {
@@ -173,13 +174,16 @@ test('direct URLs stream media by MIME, reject private redirects and enforce siz
     const body = new PassThrough();
     respond(Object.assign(body, url.pathname === '/redirect' ? {
       statusCode: 302, headers: { location: 'https://127.0.0.1/secret.mp4' },
+    } : url.pathname === '/bad-location' ? {
+      statusCode: 302, headers: { location: 'http://[::1' },
     } : { statusCode: 200, headers: { 'content-type': 'video/mp4',
       'content-length': String(url.pathname === '/large' ? MAX_UPLOAD_BYTES + 1 : video.length) } }));
     body.end(video);
     return body;
   });
   await assert.rejects(downloadVideo('http://8.8.8.8/redirect', root), { code: 'UNSAFE_URL' });
-  assert.equal(calls, 1);
+  await assert.rejects(downloadVideo('http://8.8.8.8/bad-location', root), { status: 400, code: 'UNSAFE_URL' });
+  assert.equal(calls, 2);
   await assert.rejects(downloadVideo('http://8.8.8.8/large', root), { status: 413 });
   const file = await downloadVideo('http://8.8.8.8/download?token=private', root);
   assert.deepEqual(await readFile(file), video);

@@ -1,4 +1,5 @@
 import { localResponseError } from './local-diagnostics.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, decodeBoundedBase64, safeDownload } from './safe-download.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProviderConfig, ProviderTestResult } from '../../shared/types.ts';
 import { buildProviderConnectionFailure, extractSafeEndpointTarget } from '../../shared/provider-errors.ts';
@@ -35,6 +36,7 @@ export interface TelaVideoGenerationOptions {
     input: string | Buffer,
     fallbackName: string,
     signal?: AbortSignal,
+    allowedOrigin?: string,
   ) => Promise<TelaMediaInput>;
 }
 
@@ -53,6 +55,7 @@ export interface TelaImageGenerationOptions {
     input: string | Buffer,
     fallbackName: string,
     signal?: AbortSignal,
+    allowedOrigin?: string,
   ) => Promise<TelaMediaInput>;
 }
 
@@ -102,6 +105,41 @@ function buildHeaders(apiKey?: string, extra: Record<string, string> = {}): Reco
 function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+export async function downloadLocalMedia(
+  url: string,
+  opts: {
+    baseOrigin: string;
+    apiKey?: string;
+    signal?: AbortSignal;
+    maxBytes: number;
+    timeoutMs?: number;
+    fallbackMime: string;
+    errorMessage: (status: number) => string;
+  },
+): Promise<{ buffer: Buffer; mimeType: string; contentType: string | null; sourceUrl: string }> {
+  try {
+    const res = await safeDownload(url, {
+      policy: 'same-origin-or-public',
+      allowedOrigin: opts.baseOrigin,
+      headers: { 'User-Agent': 'OpenTV/1.0' },
+      authOrigin: opts.baseOrigin,
+      authHeaders: buildHeaders(opts.apiKey),
+      maxBytes: opts.maxBytes,
+      idleMs: opts.timeoutMs ?? SAFE_DOWNLOAD_LIMITS.idleMs,
+      signal: opts.signal,
+    });
+    const contentType = res.headers.get('content-type');
+    const hasMime = Boolean(contentType?.split(';')[0]?.trim());
+    const mimeType = res.mimeType === 'application/octet-stream' && !hasMime ? opts.fallbackMime : res.mimeType;
+    return { buffer: res.buffer, mimeType, contentType, sourceUrl: url };
+  } catch (error) {
+    if (error instanceof SafeDownloadError && error.code === 'HTTP_ERROR') {
+      throw localResponseError(error.status, opts.errorMessage(error.status), 'output');
+    }
+    throw error;
+  }
 }
 
 export function isTelaEndpointUrl(rawUrl?: string): boolean {
@@ -289,8 +327,9 @@ async function toDataUri(
   fallbackName: string,
   resolveMedia: TelaVideoGenerationOptions['resolveMedia'],
   signal?: AbortSignal,
+  allowedOrigin?: string,
 ): Promise<string> {
-  const resolved = await resolveMedia(input, fallbackName, signal);
+  const resolved = await resolveMedia(input, fallbackName, signal, allowedOrigin);
   return `data:${resolved.mimeType};base64,${resolved.buffer.toString('base64')}`;
 }
 
@@ -298,6 +337,7 @@ export async function generateViaTelaVideo(
   opts: TelaVideoGenerationOptions,
 ): Promise<TelaGenerationResult> {
   const { rootUrl, v1Url } = normalizeTelaEndpoints(opts.baseUrl);
+  const rootOrigin = new URL(rootUrl).origin;
   const videosUrl = `${v1Url}/videos`;
 
   const availableModels = await fetchTelaModelIds(v1Url, opts.apiKey, opts.signal);
@@ -315,16 +355,16 @@ export async function generateViaTelaVideo(
   };
 
   if (opts.image) {
-    payload.input_reference = await toDataUri(opts.image, 'first_frame.png', opts.resolveMedia, opts.signal);
+    payload.input_reference = await toDataUri(opts.image, 'first_frame.png', opts.resolveMedia, opts.signal, rootOrigin);
   }
   if (opts.lastImage) {
-    payload.last_frame = await toDataUri(opts.lastImage, 'last_frame.png', opts.resolveMedia, opts.signal);
+    payload.last_frame = await toDataUri(opts.lastImage, 'last_frame.png', opts.resolveMedia, opts.signal, rootOrigin);
   }
   if (opts.referenceImages?.length) {
     const refs: string[] = [];
     for (let i = 0; i < opts.referenceImages.length; i++) {
       refs.push(
-        await toDataUri(opts.referenceImages[i], `ref_${i + 1}.png`, opts.resolveMedia, opts.signal),
+        await toDataUri(opts.referenceImages[i], `ref_${i + 1}.png`, opts.resolveMedia, opts.signal, rootOrigin),
       );
     }
     payload.refs = refs;
@@ -353,19 +393,18 @@ export async function generateViaTelaVideo(
       const outs: TelaMediaOutput[] = [];
       for (const item of body.data) {
         if (item.b64_json) {
-          outs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'video/mp4' });
+          outs.push({ buffer: decodeBoundedBase64(item.b64_json, SAFE_DOWNLOAD_LIMITS.video), mimeType: 'video/mp4' });
         } else if (item.url) {
           const resolvedUrl = new URL(item.url, `${rootUrl}/`).toString();
-          const dl = await fetch(resolvedUrl, {
-            headers: buildHeaders(opts.apiKey),
-            signal: withTimeout(opts.signal, 120_000),
+          const dl = await downloadLocalMedia(resolvedUrl, {
+            baseOrigin: rootOrigin,
+            apiKey: opts.apiKey,
+            signal: opts.signal,
+            maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+            fallbackMime: 'video/mp4',
+            errorMessage: (status) => `Failed to download Tela video (${status})`,
           });
-          if (!dl.ok) throw localResponseError(dl.status, `Failed to download Tela video (${dl.status})`, 'output');
-          outs.push({
-            buffer: Buffer.from(await dl.arrayBuffer()),
-            mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: resolvedUrl,
-          });
+          outs.push({ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl });
         }
       }
       if (outs.length > 0) return outs;
@@ -373,18 +412,15 @@ export async function generateViaTelaVideo(
     const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
     if (singleUrl) {
       const resolvedUrl = new URL(singleUrl, `${rootUrl}/`).toString();
-      const dl = await fetch(resolvedUrl, {
-        headers: buildHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
+      const dl = await downloadLocalMedia(resolvedUrl, {
+        baseOrigin: rootOrigin,
+        apiKey: opts.apiKey,
+        signal: opts.signal,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+        fallbackMime: 'video/mp4',
+        errorMessage: (status) => `Failed to download Tela video (${status})`,
       });
-      if (!dl.ok) throw localResponseError(dl.status, `Failed to download Tela video (${dl.status})`, 'output');
-      return [
-        {
-          buffer: Buffer.from(await dl.arrayBuffer()),
-          mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-          sourceUrl: resolvedUrl,
-        },
-      ];
+      return [{ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl }];
     }
     return null;
   };
@@ -428,19 +464,17 @@ export async function generateViaTelaVideo(
         return { outputs: direct, predictionId: jobId };
       }
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
-      const contentRes = await fetch(contentUrl, {
-        method: 'GET',
-        headers: buildHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
+      const dl = await downloadLocalMedia(contentUrl, {
+        baseOrigin: rootOrigin,
+        apiKey: opts.apiKey,
+        signal: opts.signal,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+        fallbackMime: 'video/mp4',
+        errorMessage: (status) => `Tela video content download failed (HTTP ${status})`,
       });
-      if (!contentRes.ok) {
-        throw localResponseError(contentRes.status, `Tela video content download failed (HTTP ${contentRes.status})`, 'output');
-      }
-      const buffer = Buffer.from(await contentRes.arrayBuffer());
-      const mimeType = contentRes.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4';
       await cleanupJob(jobId);
       return {
-        outputs: [{ buffer, mimeType, sourceUrl: contentUrl }],
+        outputs: [{ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl }],
         predictionId: jobId,
       };
     }
@@ -472,6 +506,7 @@ export async function generateViaTelaImage(
   opts: TelaImageGenerationOptions,
 ): Promise<TelaGenerationResult> {
   const { rootUrl, v1Url } = normalizeTelaEndpoints(opts.baseUrl);
+  const rootOrigin = new URL(rootUrl).origin;
   const availableModels = await fetchTelaModelIds(v1Url, opts.apiKey, opts.signal);
   const resolvedModel = pickTelaCheckpointId(availableModels, opts.model, 'image');
 
@@ -489,7 +524,7 @@ export async function generateViaTelaImage(
     const refs: string[] = [];
     for (let i = 0; i < opts.referenceImages.length; i++) {
       refs.push(
-        await toDataUri(opts.referenceImages[i], `ref_${i + 1}.png`, opts.resolveMedia, opts.signal),
+        await toDataUri(opts.referenceImages[i], `ref_${i + 1}.png`, opts.resolveMedia, opts.signal, rootOrigin),
       );
     }
     payload.image = refs[0];
@@ -517,19 +552,19 @@ export async function generateViaTelaImage(
   const outputs: TelaMediaOutput[] = [];
   for (const item of json.data ?? []) {
     if (item.b64_json) {
-      outputs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'image/png' });
+      outputs.push({ buffer: decodeBoundedBase64(item.b64_json, SAFE_DOWNLOAD_LIMITS.image), mimeType: 'image/png' });
     } else if (item.url) {
       const dlUrl = new URL(item.url, `${rootUrl}/`).toString();
-      const dl = await fetch(dlUrl, {
-        headers: buildHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 60_000),
+      const dl = await downloadLocalMedia(dlUrl, {
+        baseOrigin: rootOrigin,
+        apiKey: opts.apiKey,
+        signal: opts.signal,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.image,
+        timeoutMs: 60_000,
+        fallbackMime: 'image/png',
+        errorMessage: (status) => `Failed to download Tela image (${status})`,
       });
-      if (!dl.ok) throw localResponseError(dl.status, `Failed to download Tela image (${dl.status})`, 'output');
-      outputs.push({
-        buffer: Buffer.from(await dl.arrayBuffer()),
-        mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png',
-        sourceUrl: dlUrl,
-      });
+      outputs.push({ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl });
     }
   }
   if (!outputs.length) {

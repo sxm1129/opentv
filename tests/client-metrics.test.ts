@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { it } from 'node:test';
 import { createOpenDesignTaskFailureError, OpenDesignMediaError } from '../server/providers/opendesign.ts';
 import { LinkError } from '../server/providers/link.ts';
@@ -29,6 +30,7 @@ it('scopes fresh AMR trace headers to account requests and keeps BYOK and redire
   const { generateCompatibleText } = await import('../server/providers/compatible.ts');
   const { downloadVideoContent } = await import('../server/providers/media-recovery.ts');
   const calls: Headers[] = [];
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
   t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit) => {
     calls.push(new Headers(init.headers));
     if (String(input).endsWith('/content')) {

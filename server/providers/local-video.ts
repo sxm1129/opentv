@@ -19,6 +19,7 @@ import {
 } from './h3-ncnn.ts';
 import {
   DEFAULT_TELA_URL,
+  downloadLocalMedia,
   generateViaTelaImage,
   generateViaTelaVideo,
   isTelaEndpointUrl,
@@ -26,6 +27,7 @@ import {
   testTelaConnection,
   validateHttpEndpointUrl,
 } from './h3-tela.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, decodeBoundedBase64, safeDownloadMediaInput } from './safe-download.ts';
 import { matchingComfyMime } from './comfy-output.ts';
 import { buildLocalVideoModels } from './local-video-models.ts';
 export { buildH3NcnnArgs, computeH3NcnnDimensions, hasH3NcnnWeights, resolveH3NcnnConfig };
@@ -349,31 +351,38 @@ async function resolveInputMedia(
   input: string | Buffer,
   fallbackName: string,
   signal?: AbortSignal,
+  allowedOrigin?: string,
 ): Promise<{ buffer: Buffer; filename: string; mimeType: string }> {
   if (Buffer.isBuffer(input)) {
     return { buffer: input, filename: fallbackName, mimeType: 'image/png' };
   }
   const trimmed = input.trim();
-  if (trimmed.startsWith('data:')) {
-    const match = /^data:([^;,]+);base64,(.+)$/i.exec(trimmed);
-    if (!match) throw new Error('Invalid data URL for local video input media');
-    const mimeType = match[1];
-    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
-    return {
-      buffer: Buffer.from(match[2], 'base64'),
-      filename: `${path.parse(fallbackName).name}.${ext}`,
-      mimeType,
-    };
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    const res = await fetch(trimmed, { signal: withTimeout(signal, 30_000) });
-    if (!res.ok) throw localResponseError(res.status, `Failed to fetch input media (${res.status}): ${trimmed}`, 'input');
-    const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
-    return {
-      buffer: Buffer.from(await res.arrayBuffer()),
-      filename: fallbackName,
-      mimeType,
-    };
+  if (/^(?:data:|https?:\/\/)/i.test(trimmed)) {
+    let fetched: { buffer: Buffer; mimeType: string; isDataUrl: boolean };
+    try {
+      fetched = await safeDownloadMediaInput(trimmed, {
+        policy: allowedOrigin ? 'same-origin-or-public' : 'public-http-or-https',
+        allowedOrigin,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.image,
+        idleMs: 30_000,
+        fallbackMime: 'image/png',
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof SafeDownloadError && error.code === 'HTTP_ERROR') {
+        throw localResponseError(error.status, `Failed to fetch input media (${error.status})`, 'input');
+      }
+      throw error;
+    }
+    if (fetched.isDataUrl) {
+      const ext = fetched.mimeType.includes('jpeg') || fetched.mimeType.includes('jpg')
+        ? 'jpg'
+        : fetched.mimeType.includes('webp')
+          ? 'webp'
+          : 'png';
+      return { buffer: fetched.buffer, filename: `${path.parse(fallbackName).name}.${ext}`, mimeType: fetched.mimeType };
+    }
+    return { buffer: fetched.buffer, filename: fallbackName, mimeType: fetched.mimeType };
   }
   // Local file path
   const buf = await readFile(trimmed).catch(localFileFailure('input'));
@@ -393,7 +402,7 @@ async function uploadComfyImage(
   fallbackName: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const resolved = await resolveInputMedia(media, fallbackName, signal);
+  const resolved = await resolveInputMedia(media, fallbackName, signal, new URL(baseUrl).origin);
   const form = new FormData();
   const uint8 = new Uint8Array(resolved.buffer);
   form.append('image', new Blob([uint8], { type: resolved.mimeType }), resolved.filename);
@@ -718,17 +727,16 @@ async function runComfyPromptAndDownload(opts: {
     let buffer: Buffer;
     let header: string | null;
     try {
-      const viewRes = await fetch(viewUrl, {
-        method: 'GET',
-        headers: buildAuthHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
+      const downloaded = await downloadLocalMedia(viewUrl, {
+        baseOrigin: new URL(opts.baseUrl).origin,
+        apiKey: opts.apiKey,
+        signal: opts.signal,
+        maxBytes: opts.preferImages ? SAFE_DOWNLOAD_LIMITS.image : SAFE_DOWNLOAD_LIMITS.video,
+        fallbackMime: 'application/octet-stream',
+        errorMessage: (status) => `Failed to download local output (HTTP ${status})`,
       });
-      if (!viewRes.ok) {
-        await viewRes.body?.cancel();
-        throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
-      }
-      header = viewRes.headers.get('content-type');
-      buffer = Buffer.from(await viewRes.arrayBuffer());
+      header = downloaded.contentType;
+      buffer = downloaded.buffer;
     } catch (error) {
       // A temporary preview can expire or disconnect independently of the result.
       opts.signal?.throwIfAborted();
@@ -754,6 +762,7 @@ async function runComfyPromptAndDownload(opts: {
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
   const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
+  const baseOrigin = new URL(baseUrl).origin;
   const videosUrl = baseUrl.endsWith('/v1') ? `${baseUrl}/videos` : `${baseUrl}/v1/videos`;
   const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution);
 
@@ -767,11 +776,11 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
   };
 
   if (opts.image) {
-    const resolved = await resolveInputMedia(opts.image, 'first_frame.png', opts.signal);
+    const resolved = await resolveInputMedia(opts.image, 'first_frame.png', opts.signal, baseOrigin);
     payload.input_reference = `data:${resolved.mimeType};base64,${resolved.buffer.toString('base64')}`;
   }
   if (opts.lastImage) {
-    const resolved = await resolveInputMedia(opts.lastImage, 'last_frame.png', opts.signal);
+    const resolved = await resolveInputMedia(opts.lastImage, 'last_frame.png', opts.signal, baseOrigin);
     payload.last_frame = `data:${resolved.mimeType};base64,${resolved.buffer.toString('base64')}`;
   }
 
@@ -805,19 +814,18 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
       const outs: LocalMediaOutput[] = [];
       for (const item of body.data) {
         if (item.b64_json) {
-          outs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'video/mp4' });
+          outs.push({ buffer: decodeBoundedBase64(item.b64_json, SAFE_DOWNLOAD_LIMITS.video), mimeType: 'video/mp4' });
         } else if (item.url) {
           const resolvedUrl = new URL(item.url, `${baseUrl}/`).toString();
-          const dl = await fetch(resolvedUrl, {
-            headers: buildAuthHeaders(opts.apiKey),
-            signal: withTimeout(opts.signal, 120_000),
+          const dl = await downloadLocalMedia(resolvedUrl, {
+            baseOrigin,
+            apiKey: opts.apiKey,
+            signal: opts.signal,
+            maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+            fallbackMime: 'video/mp4',
+            errorMessage: (status) => `Failed to download SGLang video (${status})`,
           });
-          if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-          outs.push({
-            buffer: Buffer.from(await dl.arrayBuffer()),
-            mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: resolvedUrl,
-          });
+          outs.push({ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl });
         }
       }
       if (outs.length > 0) return outs;
@@ -826,18 +834,15 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
     if (singleUrl) {
       const resolvedUrl = new URL(singleUrl, `${baseUrl}/`).toString();
-      const dl = await fetch(resolvedUrl, {
-        headers: buildAuthHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
+      const dl = await downloadLocalMedia(resolvedUrl, {
+        baseOrigin,
+        apiKey: opts.apiKey,
+        signal: opts.signal,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+        fallbackMime: 'video/mp4',
+        errorMessage: (status) => `Failed to download SGLang video (${status})`,
       });
-      if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-      return [
-        {
-          buffer: Buffer.from(await dl.arrayBuffer()),
-          mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-          sourceUrl: resolvedUrl,
-        },
-      ];
+      return [{ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl }];
     }
     return null;
   };
@@ -872,22 +877,16 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
       }
       // OpenAI Videos API fallback: GET /v1/videos/{id}/content
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
-      const contentRes = await fetch(contentUrl, {
-        method: 'GET',
-        headers: buildAuthHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
+      const dl = await downloadLocalMedia(contentUrl, {
+        baseOrigin,
+        apiKey: opts.apiKey,
+        signal: opts.signal,
+        maxBytes: SAFE_DOWNLOAD_LIMITS.video,
+        fallbackMime: 'video/mp4',
+        errorMessage: (status) => `SGLang video content download failed (HTTP ${status})`,
       });
-      if (!contentRes.ok) {
-        throw localResponseError(contentRes.status, `SGLang video content download failed (HTTP ${contentRes.status})`, 'output');
-      }
       return {
-        outputs: [
-          {
-            buffer: Buffer.from(await contentRes.arrayBuffer()),
-            mimeType: contentRes.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-            sourceUrl: contentUrl,
-          },
-        ],
+        outputs: [{ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl }],
         predictionId: jobId,
       };
     }
@@ -1141,19 +1140,19 @@ export async function generateLocalImage(
     const outputs: LocalMediaOutput[] = [];
     for (const item of json.data ?? []) {
       if (item.b64_json) {
-        outputs.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'image/png' });
+        outputs.push({ buffer: decodeBoundedBase64(item.b64_json, SAFE_DOWNLOAD_LIMITS.image), mimeType: 'image/png' });
       } else if (item.url) {
         const dlUrl = new URL(item.url, `${baseUrl}/`).toString();
-        const dl = await fetch(dlUrl, {
-          headers: buildAuthHeaders(opts.apiKey),
-          signal: withTimeout(opts.signal, 60_000),
+        const dl = await downloadLocalMedia(dlUrl, {
+          baseOrigin: new URL(baseUrl).origin,
+          apiKey: opts.apiKey,
+          signal: opts.signal,
+          maxBytes: SAFE_DOWNLOAD_LIMITS.image,
+          timeoutMs: 60_000,
+          fallbackMime: 'image/png',
+          errorMessage: (status) => `Failed to download local image (${status})`,
         });
-        if (!dl.ok) throw localResponseError(dl.status, `Failed to download local image (${dl.status})`, 'output');
-        outputs.push({
-          buffer: Buffer.from(await dl.arrayBuffer()),
-          mimeType: dl.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png',
-          sourceUrl: dlUrl,
-        });
+        outputs.push({ buffer: dl.buffer, mimeType: dl.mimeType, sourceUrl: dl.sourceUrl });
       }
     }
     if (!outputs.length) throw new Error('Local image endpoint returned no images');

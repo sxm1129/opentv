@@ -6,11 +6,12 @@ import { createWriteStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { BlockList, connect, isIP, type Socket } from 'node:net';
+import { connect, isIP, type Socket } from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
+import { resolveAndValidatePublicUrl, type DnsResolver } from '../net/public-ip.ts';
 
 const DOWNLOAD_IDLE_MS = 120_000;
 const DOWNLOAD_TOTAL_MS = 10 * 60_000;
@@ -61,43 +62,17 @@ export function checkSize(bytes: number) {
   if (bytes > MAX_UPLOAD_BYTES) throw new RemakeError(413, 'MEDIA_TOO_LARGE', 'The media limit is 500 MB.');
 }
 
-const blocked = new BlockList();
-for (const range of [
-  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
-  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
-  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/3',
-]) {
-  const [ip, bits] = range.split('/');
-  blocked.addSubnet(ip, Number(bits));
-}
-// Only globally routed IPv6 unicast, excluding transition and documentation ranges.
-const globalV6 = new BlockList();
-globalV6.addSubnet('2000::', 3, 'ipv6');
-blocked.addSubnet('2001::', 23, 'ipv6');
-blocked.addSubnet('2001:db8::', 32, 'ipv6');
-blocked.addSubnet('2002::', 16, 'ipv6');
-
 function unsafeUrl() {
   return new RemakeError(400, 'UNSAFE_URL', 'Provide a public HTTP or HTTPS video URL.');
 }
 
 export async function resolvePublicUrl(raw: string, resolve = lookup) {
-  let url: URL;
-  try { url = new URL(raw); } catch { throw unsafeUrl(); }
-  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
-      !host || /(^|\.)(localhost|local|internal)$/.test(host)) throw unsafeUrl();
-  // URL parses and bounds the port, and strips the protocol's default port.
-  const port = Number(url.port);
-  if (url.port && port !== 80 && port !== 443 && port < 1024) throw unsafeUrl();
-  const family = isIP(host);
-  const addresses = family ? [{ address: host, family }] :
-    await resolve(host, { all: true, order: 'ipv4first' }).catch(() => { throw unsafeUrl(); });
-  if (!addresses.length || addresses.some(({ address }) =>
-    isIP(address) === 4 ? blocked.check(address) :
-      isIP(address) !== 6 || !globalV6.check(address, 'ipv6') || blocked.check(address, 'ipv6')
-  )) throw unsafeUrl();
-  return { url, address: addresses[0].address };
+  const resolved = await resolveAndValidatePublicUrl(raw, {
+    policy: 'public-http-or-https',
+    makeError: unsafeUrl,
+    resolve: resolve as DnsResolver,
+  });
+  return { url: resolved.url, address: resolved.address! };
 }
 
 export async function videoLinkCapabilities() {
@@ -236,7 +211,11 @@ export async function downloadVideo(raw: string, dir: string, options?: {
       try {
         const status = response.statusCode ?? 0;
         if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
-          raw = new URL(response.headers.location, url).href;
+          try {
+            raw = new URL(response.headers.location, url).href;
+          } catch {
+            throw unsafeUrl();
+          }
           continue;
         }
         if ([401, 403, 451].includes(status)) throw new RemakeError(422, 'VIDEO_RESTRICTED', 'Access denied.');

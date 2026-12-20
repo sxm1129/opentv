@@ -6,6 +6,7 @@ import {
   downloadVideoContent, isActiveVideoTaskStatus, isUnconfirmedVideoTask, markPendingVideoOrder, mediaPollDelay, submitImageWithRecovery,
   UNCONFIRMED_VIDEO_TASK_POLLS, videoPollState,
 } from '../server/providers/media-recovery.ts';
+import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError, safeDownloadMediaInput } from '../server/providers/safe-download.ts';
 import { resolveUpstreamPollProgress } from '../server/providers/opendesign.ts';
 
 async function local(handler: RequestListener, run: (url: string) => Promise<void>) {
@@ -177,4 +178,74 @@ test('OPEND-7565: recovery records only a change in the unconfirmed state of a p
   await markPendingVideoOrder(live, { status: 'running' }, update);
   assert.equal(live.waitTimedOut, undefined);
   assert.deepEqual(writes, ['pending', 'pending']);
+});
+
+test('downloadVideoContent rejects oversized Content-Length immediately without retrying', async () => {
+  let calls = 0;
+  await local((_, res) => {
+    calls++;
+    res.writeHead(200, { 'content-length': String(SAFE_DOWNLOAD_LIMITS.video + 1) });
+    res.end('small');
+  }, async url => {
+    await assert.rejects(
+      downloadVideoContent(url, {}),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'MEDIA_TOO_LARGE' && err.status === 413,
+    );
+    assert.equal(calls, 1);
+  });
+});
+
+test('downloadVideoContent blocks private redirects, caps redirect hops, and bounds onHttpError text', async () => {
+  await local((req, res) => {
+    if (req.url?.startsWith('/loop')) {
+      const n = Number(req.url.split('=')[1] ?? '0');
+      res.writeHead(302, { location: `/loop=${n + 1}` }).end();
+      return;
+    }
+    if (req.url === '/big-err') {
+      res.writeHead(403, { 'content-type': 'text/plain' }).end('x'.repeat(SAFE_DOWNLOAD_LIMITS.error + 1024));
+      return;
+    }
+    res.writeHead(302, { location: 'http://100.100.100.200/latest/meta-data/' }).end();
+  }, async url => {
+    const base = new URL(url).origin;
+    await assert.rejects(
+      downloadVideoContent(url, {}),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'UNSAFE_URL',
+    );
+    await assert.rejects(
+      downloadVideoContent(`${base}/loop=0`, {}),
+      (err: unknown) => err instanceof SafeDownloadError && err.code === 'TOO_MANY_REDIRECTS',
+    );
+    let capturedErrLen = -1;
+    await assert.rejects(
+      downloadVideoContent(`${base}/big-err`, {}, undefined, undefined, 5_000, async (res) => {
+        capturedErrLen = (await res.text()).length;
+      }),
+      /HTTP 403/,
+    );
+    assert.equal(capturedErrLen, SAFE_DOWNLOAD_LIMITS.error);
+  });
+
+  // safeDownloadMediaInput preserves SafeDownloadError, restores fallbackMime, and avoids AtlasCloud copy.
+  await assert.rejects(
+    safeDownloadMediaInput('https://cdn.example/missing.png', {
+      maxBytes: SAFE_DOWNLOAD_LIMITS.image,
+      fallbackMime: 'image/png',
+      resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+      request: async () => new Response('missing', { status: 404 }),
+    }),
+    (err: unknown) => err instanceof SafeDownloadError && err.code === 'HTTP_ERROR' && err.status === 404,
+  );
+  const headerless = await safeDownloadMediaInput('https://cdn.example/frame.png', {
+    maxBytes: SAFE_DOWNLOAD_LIMITS.image,
+    fallbackMime: 'image/png',
+    resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    request: async () => new Response(Buffer.from('png'), { status: 200 }),
+  });
+  assert.equal(headerless.mimeType, 'image/png');
+  await assert.rejects(
+    safeDownloadMediaInput('data:text/plain,hello', { maxBytes: SAFE_DOWNLOAD_LIMITS.image, fallbackMime: 'image/png' }),
+    { message: 'Invalid data URL for media input.' },
+  );
 });
