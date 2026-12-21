@@ -159,14 +159,40 @@ export function aiapbotDefaultMediaModel(
   isAvailable: (model: ModelDescriptor) => boolean,
   matchesMode: (model: ModelDescriptor, modality: 'image' | 'video' | 'audio', mode: string) => boolean,
 ): ModelDescriptor | undefined {
-  if (preferred || !hasReadyAiapbotProvider(providers)) return undefined;
+  if (!hasReadyAiapbotProvider(providers)) return undefined;
+  const scoped = models.filter((item) => item.modality === modality && isAvailable(item));
+  const modeOk = (item: ModelDescriptor) => !normalizedMode || matchesMode(item, modality, normalizedMode);
+  if (preferred) {
+    const modeMatch = (item: ModelDescriptor, exact: boolean) => (exact ? item.id === preferred : Boolean(item.aliases?.includes(preferred))) && modeOk(item);
+    if (scoped.some((item) => item.providerKind !== 'aiapbot' && modeMatch(item, true))) return undefined;
+    const exactAiapbot = scoped.find((item) => item.providerKind === 'aiapbot' && modeMatch(item, true));
+    if (exactAiapbot) return exactAiapbot;
+    if (scoped.some((item) => item.providerKind !== 'aiapbot' && modeMatch(item, false))) return undefined;
+    const aliasAiapbot = scoped.find((item) => item.providerKind === 'aiapbot' && modeMatch(item, false));
+    if (aliasAiapbot) return aliasAiapbot;
+  }
   const defaultId = modality === 'image' ? AIAPBOT_DEFAULT_IMAGE_MODEL
     : modality === 'audio' ? AIAPBOT_DEFAULT_AUDIO_MODEL
-      : undefined;
-  if (!defaultId) return undefined;
-  const model = models.find((item) => item.providerKind === 'aiapbot' && item.id === defaultId && isAvailable(item));
-  if (!model) return undefined;
-  return !normalizedMode || matchesMode(model, modality, normalizedMode) ? model : undefined;
+      : defaultAiapbotVideoModelId(normalizedMode);
+  const direct = defaultId ? scoped.find((item) => item.providerKind === 'aiapbot' && item.id === defaultId && modeOk(item)) : undefined;
+  if (direct) return direct;
+  if (modality !== 'video') return undefined;
+  return scoped.find((item) => item.providerKind === 'aiapbot' && modeOk(item));
+}
+
+export function pickUnpinnedAiapbotModel(
+  models: readonly ModelDescriptor[],
+  providers: ReadonlyArray<Pick<ProviderConfig, 'kind' | 'enabled'> & { id?: string; hasApiKey?: boolean; apiKey?: string }>,
+  modality: AiapbotModality,
+  mode: string | undefined,
+  isAvailable: (model: ModelDescriptor) => boolean,
+  matchesMode: (model: ModelDescriptor, modality: 'image' | 'video' | 'audio', mode: string) => boolean,
+): ModelDescriptor | undefined {
+  if (!hasReadyAiapbotProvider(providers)) return undefined;
+  if (modality === 'text') {
+    return models.find((item) => item.modality === 'text' && item.providerKind === 'aiapbot' && item.id === AIAPBOT_DEFAULT_TEXT_MODEL && isAvailable(item));
+  }
+  return aiapbotDefaultMediaModel(models, providers, modality, undefined, (mode ?? '').trim().toLowerCase(), isAvailable, matchesMode);
 }
 
 export function canonicalAiapbotVideoMode(mode?: string): string {
@@ -180,9 +206,11 @@ export function canonicalAiapbotVideoMode(mode?: string): string {
 }
 
 export function defaultAiapbotVideoModelId(mode?: string): string | undefined {
-  const model = aiapbotManifestModel('lf/minimax-h3');
-  if (!model) return undefined;
-  return model.supportedModes.includes(canonicalAiapbotVideoMode(mode)) ? model.id : undefined;
+  const canonical = canonicalAiapbotVideoMode(mode);
+  const h3 = aiapbotManifestModel('lf/minimax-h3');
+  if (h3?.supportedModes.includes(canonical)) return h3.id;
+  const happywan = aiapbotManifestModel('lf/happywan');
+  return happywan?.supportedModes.includes(canonical) ? happywan.id : undefined;
 }
 
 export function mapAiapbotResolution(value: string | undefined, allowed?: readonly string[]): string | undefined {

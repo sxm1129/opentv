@@ -1,7 +1,7 @@
 import type {
   BillingSummary, BillingV1, HostInvokeResult, ModelCatalog, ModelInfo, ModelsV1, SessionAccount, SessionV1,
 } from '@opendesignai/contracts';
-import type { AccountStatus, ModelDescriptor, ModelModality, UserSettingsConfig } from '../../../shared/types.ts';
+import type { AccountStatus, ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 import { modelDefaults, modelKey } from './models.ts';
 
 type Result<T> = Promise<HostInvokeResult<T>>;
@@ -79,6 +79,7 @@ export function createStandaloneCapabilities(
   api: StandaloneApi,
   showPricing: (hookId?: string) => void,
   getDefaults: () => UserSettingsConfig['defaultModels'],
+  getProviders?: () => readonly ProviderConfig[],
 ): Capabilities {
   return {
     session: {
@@ -107,7 +108,7 @@ export function createStandaloneCapabilities(
         return {
           status: list.length ? 'ready' : 'empty',
           gateway: 'custom', warnings,
-          defaults: modelDefaults(list, getDefaults()),
+          defaults: modelDefaults(list, getDefaults(), getProviders?.()),
           models: list.map((descriptor) => ({
             id: modelKey(descriptor),
             provider: descriptor.providerId,

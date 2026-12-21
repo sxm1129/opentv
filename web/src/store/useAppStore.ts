@@ -1482,7 +1482,7 @@ function createAppStore(
             modal: safeHookId ? { kind: 'pricing', hookId: safeHookId } : { kind: 'pricing' },
           });
         },
-        () => store.getState().userSettings.defaultModels,
+        () => store.getState().userSettings.defaultModels, () => store.getState().providers,
       );
   const provided = host?.capabilities ?? standalone;
   const formatUserError = mountedBuild ? host?.formatUserError : standaloneError;
@@ -1518,7 +1518,7 @@ function createAppStore(
       modelsLoaded: false,
       modelsStatus: 'idle',
       models: local ? initialModels : [],
-      modelDefaults: local ? modelDefaults(initialModels, store.getState().userSettings.defaultModels) : {},
+      modelDefaults: local ? modelDefaults(initialModels, store.getState().userSettings.defaultModels, store.getState().providers) : {},
     });
     const listeners = [
       next.session.on?.('accountChanged', (account) => {
@@ -1831,7 +1831,7 @@ function createAppStore(
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
           return {
             health: healthR.status === 'fulfilled' ? healthR.value : state.health,
-            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels) : state.modelDefaults,
+            modelDefaults: state.standalone ? modelDefaults(state.models, nextSettings.defaultModels, providersR.status === 'fulfilled' ? providersR.value : state.providers) : state.modelDefaults,
             providers: providersR.status === 'fulfilled' ? providersR.value : state.providers,
             userSettings: nextSettings,
             defaultAspectRatio: nextSettings.defaultAspectRatio ?? state.defaultAspectRatio,
@@ -4029,7 +4029,7 @@ function createAppStore(
       const userSettings = settingsSnapshot(await api.getSettings(), version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels, get().providers) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });
@@ -4053,7 +4053,7 @@ function createAppStore(
       const userSettings = toggling ? saved : settingsSnapshot(saved, version);
       set({
         userSettings,
-        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels) : get().modelDefaults,
+        modelDefaults: get().standalone ? modelDefaults(get().models, userSettings.defaultModels, get().providers) : get().modelDefaults,
         defaultAspectRatio: userSettings.defaultAspectRatio ?? get().defaultAspectRatio,
         defaultResolution: userSettings.defaultResolution ?? get().defaultResolution,
       });

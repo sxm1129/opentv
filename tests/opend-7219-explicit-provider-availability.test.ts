@@ -1007,11 +1007,6 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
       };
 
       if (reqUrl === '/atlas/api/v1/models') return json({ data: [] });
-      if (reqUrl === '/atlas/output.png') {
-        res.writeHead(200, { 'Content-Type': 'image/png' });
-        res.end(redBallPng);
-        return;
-      }
       if (reqUrl === '/atlas/api/v1/model/generateImage' && req.method === 'POST') {
         atlasImageHits += 1;
         if (auth !== `Bearer ${validAtlasKey}`) {
@@ -1021,7 +1016,7 @@ describe('OPEND-7219 explicit BYOK provider availability & routing', () => {
           data: {
             id: `pred-${atlasImageHits}`,
             status: 'completed',
-            outputs: [`${mockApiUrl}/atlas/output.png`],
+            outputs: [`data:image/png;base64,${redBallPng.toString('base64')}`],
           },
         });
       }

@@ -122,7 +122,7 @@ export async function runNode(
           projectId: activeProjectId, canvasId: activeCanvasId, revision, forceSetup,
           nodeId,
           overrides,
-          providerName: providerId === 'volcengine-ark' ? 'Volcengine Ark' : setupProvider(requestedNode, providers),
+          providerName: providerId === 'volcengine-ark' ? 'Volcengine Ark' : providerId === 'aiapbot' ? 'Aiapbot' : setupProvider(requestedNode, providers),
           nodeType: targetNode?.type,
           nodeTitle:
             typeof targetNode?.data.title === 'string' && targetNode.data.title.trim()
@@ -147,7 +147,7 @@ export async function runNode(
       );
       const explicitLocalOrByokPrefix = Boolean(
         requestedNode.data.model &&
-          /^(?:fal:|wavespeed:|ark:|local\/|local-|minimax-h3-local)/i.test(requestedNode.data.model.trim()),
+          /^(?:fal:|wavespeed:|ark:|lf\/|local\/|local-|minimax-h3-local)/i.test(requestedNode.data.model.trim()),
       );
       isOpenDesignVideo =
         !explicitNonOpenDesignProvider &&

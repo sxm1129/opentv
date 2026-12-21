@@ -639,20 +639,17 @@ test('text, image, and speech clients use fixture rows only', async () => {
   );
 });
 
-test('new video node defaults to lf/minimax-h3 only when aiapbot is ready', () => {
+test('new video node defaults to lf/minimax-h3 only when aiapbot is ready and listed', () => {
   const ready = [provider({ id: 'aiapbot', kind: 'aiapbot', apiKey: KEY, baseUrl: AIAPBOT_BASE_URL })];
-  const picked = pickVideoNodeModel([], ready, false, undefined, 'image-to-video');
-  assert.equal(picked?.id, 'lf/minimax-h3');
-  assert.equal(picked?.providerId, 'aiapbot');
-  const saved = {
-    id: 'lf/happywan', name: 'HappyWan', displayName: 'HappyWan', providerId: 'aiapbot', providerKind: 'aiapbot' as const,
-    modality: 'video' as const, categories: ['TEXT-TO-VIDEO'], costTier: 'standard' as const,
-    supportedModes: ['text-to-video'], available: true,
-  };
-  assert.equal(pickVideoNodeModel([saved], ready, false, 'lf/happywan', 'text-to-video')?.id, 'lf/happywan');
-  assert.equal(pickVideoNodeModel([saved], ready, false, 'lf/happywan', 'image-to-video')?.id, 'lf/minimax-h3');
-  assert.equal(pickVideoNodeModel([], ready, false, undefined, 'video-extend')?.id, undefined);
-  assert.notEqual(pickVideoNodeModel([], [provider({ id: 'aiapbot', kind: 'aiapbot', enabled: true })], false, undefined, 'image-to-video')?.providerId, 'aiapbot');
+  const h3 = { id: 'lf/minimax-h3', name: 'MiniMax H3', displayName: 'MiniMax H3', providerId: 'aiapbot', providerKind: 'aiapbot' as const, modality: 'video' as const, categories: ['TEXT-TO-VIDEO', 'IMAGE-TO-VIDEO'], costTier: 'standard' as const, supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame'], available: true };
+  assert.equal(pickVideoNodeModel([], ready, false, undefined, 'image-to-video'), undefined);
+  assert.equal(pickVideoNodeModel([h3], ready, false, undefined, 'image-to-video')?.id, 'lf/minimax-h3');
+  const saved = { id: 'lf/happywan', name: 'HappyWan', displayName: 'HappyWan', providerId: 'aiapbot', providerKind: 'aiapbot' as const, modality: 'video' as const, categories: ['TEXT-TO-VIDEO'], costTier: 'standard' as const, supportedModes: ['text-to-video', 'reference-to-video'], available: true };
+  assert.equal(pickVideoNodeModel([h3, saved], ready, false, 'lf/happywan', 'text-to-video')?.id, 'lf/happywan');
+  assert.equal(pickVideoNodeModel([h3, saved], ready, false, 'lf/happywan', 'image-to-video')?.id, 'lf/minimax-h3');
+  assert.equal(pickVideoNodeModel([h3, saved], ready, false, undefined, 'reference-to-video')?.id, 'lf/happywan');
+  assert.equal(pickVideoNodeModel([h3, saved], ready, false, undefined, 'video-extend')?.id, undefined);
+  assert.notEqual(pickVideoNodeModel([h3], [provider({ id: 'aiapbot', kind: 'aiapbot', enabled: true })], false, undefined, 'image-to-video')?.providerId, 'aiapbot');
 });
 
 test('recovery polls the saved task and result downloads do not send the key', async () => {

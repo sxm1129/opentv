@@ -1,7 +1,7 @@
-import { AIAPBOT_DEFAULT_TEXT_MODEL, hasReadyAiapbotProvider } from '../../../shared/aiapbot-models.ts';
+import { AIAPBOT_DEFAULT_TEXT_MODEL, aiapbotDefaultMediaModel, hasReadyAiapbotProvider } from '../../../shared/aiapbot-models.ts';
 import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
-import { canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
+import { canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, modelMatchesMediaMode, selectMediaModel } from '../../../shared/model-capabilities.ts';
 import type { ModelCatalog } from '@opendesignai/contracts';
 import type { ModelDescriptor, ModelModality, ProviderConfig, UserSettingsConfig } from '../../../shared/types.ts';
 
@@ -83,8 +83,14 @@ export function defaultModelChoices(models: ModelDescriptor[], providers?: Provi
   return choices;
 }
 
-export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): ModelCatalog['defaults'] {
+export function modelDefaults(
+  models: ModelDescriptor[],
+  preferred: Defaults,
+  providers?: readonly ProviderConfig[],
+): ModelCatalog['defaults'] {
   const defaults: Record<string, string> = {};
+  const aiapbotReady = Boolean(providers && hasReadyAiapbotProvider(providers));
+  const atlasReady = Boolean(providers?.some((p) => p.kind === 'atlascloud' && p.enabled && (p.hasApiKey || p.apiKey?.trim())));
   for (const kind of ['text', 'image', 'video', 'audio'] as const) {
     const id = preferred?.[kind];
     const key = pinnedKey(kind, id);
@@ -98,9 +104,19 @@ export function modelDefaults(models: ModelDescriptor[], preferred: Defaults): M
     if (!selected) {
       const available = candidates.filter(isModelAvailable);
       const account = available.filter((m) => m.providerKind === 'opendesign-account');
-      selected = kind === 'text'
-        ? account.find((m) => m.isDefault) ?? account[0]
-        : selectMediaModel(account, [], true, kind, id);
+      const aiapbot = aiapbotReady
+        ? (kind === 'text'
+          ? available.find((m) => m.providerKind === 'aiapbot' && m.id === AIAPBOT_DEFAULT_TEXT_MODEL)
+          : aiapbotDefaultMediaModel(candidates, providers!, kind, undefined, '', isModelAvailable, modelMatchesMediaMode))
+        : undefined;
+      const atlas = atlasReady ? available.filter((m) => m.providerKind === 'atlascloud') : [];
+      selected = aiapbot
+        ?? (atlas.length
+          ? (kind === 'text' ? atlas.find((m) => m.isDefault) ?? atlas[0] : selectMediaModel(atlas, [...providers!], false, kind, id))
+          : undefined)
+        ?? (kind === 'text'
+          ? account.find((m) => m.isDefault) ?? account[0]
+          : selectMediaModel(account, [], true, kind, id));
       selected ??= available.find((m) => m.isDefault) ?? available[0];
     }
     if (selected) defaults[kind] = modelKey(selected);
@@ -120,9 +136,22 @@ export function selectTextModels(
   const text = models.filter((m) => m.modality === 'text' && (signedIn || m.providerKind !== 'opendesign-account'));
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
-  // Keep host/default pins and canvas bindings on their catalog keys. A pi
-  // session also needs the endpoint encoded in its single persisted modelId.
-  const rawPin = options.hostDefaults ? options.hostDefaults.text : pinnedKey('text', preferred);
+  const aiapbotReady = hasReadyAiapbotProvider(providers);
+  const aiapbotInScoped = aiapbotReady
+    ? scoped.some((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL && item.providerKind === 'aiapbot' && isModelAvailable(item))
+    : false;
+  const atlasInScoped = Boolean(atlas && scoped.some((item) => item.providerId === atlas.id && isModelAvailable(item)));
+  // Keep host/default pins and canvas bindings on their catalog keys. Mounted
+  // hostDefaults are automatic defaults, so an explicit user pin or ready
+  // Aiapbot/AtlasCloud default takes precedence over hostDefaults. A pi session
+  // also needs the endpoint encoded in its single persisted modelId.
+  const userPin = pinnedKey('text', preferred);
+  const uniquePref = !userPin && preferred
+    ? scoped.filter((m) => isModelAvailable(m) && (m.id === preferred || (options.agentSession && m.id === agentProviderModelId(m.providerId, preferred))))
+    : [];
+  const rawPin = options.hostDefaults
+    ? (userPin ?? (uniquePref.length === 1 ? modelKey(uniquePref[0]) : (!preferred && (aiapbotInScoped || atlasInScoped) ? undefined : options.hostDefaults.text)))
+    : userPin;
   const rows = options.agentSession ? scoped.map(m => {
     if (m.providerKind !== 'openai-compatible' && !(m.providerKind === 'atlascloud' && atlas)) return m;
     const name = providers.find(p => p.id === m.providerId)?.name ?? m.providerId;
@@ -148,11 +177,10 @@ export function selectTextModels(
   if (options.native !== false && !session && !choice && pin && !saved) {
     return agentSelection(textModels, pin, preferred ?? '');
   }
-  const aiapbotText = hasReadyAiapbotProvider(providers) ? available.find((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL && item.providerKind === 'aiapbot') : undefined;
+  const aiapbotText = aiapbotReady ? available.find((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL && item.providerKind === 'aiapbot') : undefined;
   const model = session ?? saved
     ?? (preview ? available.find(m => m.id === DEFAULT_MODEL_BY_MODALITY.text)
-      : atlas && available.find(m => m.providerId === atlas.id))
-    ?? (pin ? undefined : aiapbotText)
+      : (pin ? undefined : aiapbotText) ?? (atlas && available.find(m => m.providerId === atlas.id)))
     ?? account ?? available[0];
   return agentSelection(textModels, choice ?? (model === saved ? pin : undefined), model?.id ?? '');
 }

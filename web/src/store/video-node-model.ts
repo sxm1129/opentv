@@ -1,5 +1,5 @@
 import { defaultAiapbotVideoModelId, hasReadyAiapbotProvider } from '../../../shared/aiapbot-models.ts';
-import { selectMediaModel } from '../../../shared/model-capabilities.ts';
+import { isModelAvailable, selectMediaModel } from '../../../shared/model-capabilities.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../../shared/types.ts';
 
 function preferredVideoModel(models: ModelDescriptor[], preferred: string | undefined, mode: string): ModelDescriptor | undefined {
@@ -23,20 +23,12 @@ export function pickVideoNodeModel(
 ): ModelDescriptor | undefined {
   const saved = preferredVideoModel(models, preferred, mode);
   if (saved) return saved;
-  const aiapbotDefault = hasReadyAiapbotProvider(providers) ? defaultAiapbotVideoModelId(mode) : undefined;
-  if (!aiapbotDefault) return selectMediaModel(models, [...providers], signedIn, 'video', preferred, mode);
-  return models.find((model) => model.id === aiapbotDefault && model.providerKind === 'aiapbot') ?? {
-    id: aiapbotDefault,
-    name: 'MiniMax H3',
-    displayName: 'MiniMax H3',
-    providerId: 'aiapbot',
-    providerKind: 'aiapbot',
-    modality: 'video',
-    categories: ['TEXT-TO-VIDEO', 'IMAGE-TO-VIDEO', 'FIRST-LAST-FRAME'],
-    costTier: 'standard',
-    supportedModes: ['text-to-video', 'image-to-video', 'first-last-frame'],
-    supportsFirstLastFrame: true,
-    supportsReferenceImages: false,
-    available: true,
-  };
+  const aiapbotReady = hasReadyAiapbotProvider(providers);
+  const aiapbotDefault = aiapbotReady ? defaultAiapbotVideoModelId(mode) : undefined;
+  const catalogAiapbot = aiapbotDefault
+    ? models.find((model) => model.id === aiapbotDefault && model.providerKind === 'aiapbot' && isModelAvailable(model))
+    : undefined;
+  if (catalogAiapbot) return catalogAiapbot;
+  const pool = aiapbotReady ? models : models.filter((model) => model.providerKind !== 'aiapbot');
+  return selectMediaModel(pool, [...providers], signedIn, 'video', preferred, mode);
 }

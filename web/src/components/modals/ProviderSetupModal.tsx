@@ -10,10 +10,11 @@ import type {
   MentionItem,
   NodeType,
 } from '@shared/types';
+import { aiapbotProviderReady } from '@shared/aiapbot-models';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
-import { resolveAgentSend, setupModelId, setupSession, type SetupDraft, type SetupLocation } from '../../store/agentSend';
+import { resolveAgentSend, setupModelId, setupSession, watchHomeSetup, type SetupDraft, type SetupLocation } from '../../store/agentSend';
 import type { AgentTurnInput } from '../../api/client';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -79,6 +80,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const waitingOAuth = useAppStore(s => s.loginPolling);
   const canLogin = useAppStore(s => s.canLogin);
   const providers = useAppStore((s) => s.providers);
+  const models = useAppStore((s) => s.models);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeModal = useAppStore((s) => s.closeModal);
@@ -177,9 +179,12 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       (signInInitiated && !signingIn && accountStatus?.checkedAt !== initialCheckedAt));
   const providerName = pendingAction && 'providerName' in pendingAction ? pendingAction.providerName : undefined;
   const ark = providerName === 'Volcengine Ark';
-  const isSignedIn = !ark && (!forceSetup || reauthenticated) && openDesignReady;
-  const byokReady = pendingAction?.kind === 'agent-message' && providers.length > 0 && !!accountStatus &&
-    !needsProviderSetupForAgent(pendingAction.agentId, accountStatus, providers, true);
+  const keyOnlyProvider = ark || providerName === 'Aiapbot';
+  const isSignedIn = !keyOnlyProvider && (!forceSetup || reauthenticated) && openDesignReady;
+  const aiapbotCatalogPending = !!replay && providers.some(aiapbotProviderReady) && (loadingModels || failedModels);
+  const byokReady = (pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch') &&
+    providers.length > 0 && !!accountStatus &&
+    (aiapbotCatalogPending || !needsProviderSetupForAgent(pendingAction.agentId, accountStatus, providers, true, models));
   const ready = isSignedIn || byokReady;
   const showLocalH3Shortcut =
     !pendingAction ||
@@ -253,7 +258,11 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         return;
       }
       const expected = setupSession(state, destination);
-      const draft = { ...pendingAction.draft, canvasId, modelId, agentId: pendingAction.agentId };
+      const explicitSettings = pendingAction.draft.explicitSettings;
+      const sanitizedDraft = home && explicitSettings?.modelId && explicitSettings.modelId !== modelId
+        ? { ...pendingAction.draft, explicitSettings: { ...explicitSettings, modelId: undefined } }
+        : pendingAction.draft;
+      const draft = { ...sanitizedDraft, canvasId, modelId, agentId: pendingAction.agentId };
       const target = await resolveAgentSend(projectId, canvasId, expected, draft, {
         implicitModelId: modelId, launchAgentId: home ? pendingAction.agentId : undefined,
         resumeRevision: home ? undefined : pendingAction.revision,
@@ -361,7 +370,10 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   return (
     <ModalDialog
       onDismiss={dismissWithTracking}
-      onSettingsShortcut={openSettings}
+      onSettingsShortcut={() => {
+        if (pendingAction?.kind === 'home-launch') watchHomeSetup(useAppStore.getState().modal);
+        openSettings();
+      }}
       className="otv-modal otv-setup-modal"
       testId="provider-setup-modal"
       busy={resuming}
@@ -451,7 +463,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
           ) : (
             <>
               {/* Primary Path: OpenDesign Account (flat on modal surface, no nested box) */}
-              {!ark && <div
+              {!keyOnlyProvider && <div
                 className="otv-setup-primary"
                 data-testid="provider-setup-opendesign-card"
               >
@@ -487,7 +499,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
               </div>}
 
               {/* Secondary Paths */}
-              {!ark && <div className="otv-setup-divider" role="separator">
+              {!keyOnlyProvider && <div className="otv-setup-divider" role="separator">
                 <span>{isZh ? '或其他方法' : 'Or use another option'}</span>
               </div>}
 
@@ -514,7 +526,8 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                         entry_id: entryId,
                         ...(setupWorkId ? { work_id: setupWorkId } : {}),
                       });
-                      if (pendingAction?.kind !== 'agent-message') closeModal();
+                      if (pendingAction?.kind === 'home-launch') watchHomeSetup(useAppStore.getState().modal);
+                      else if (pendingAction?.kind !== 'agent-message') closeModal();
                       openSettings('providers');
                     }}
                     data-testid="provider-setup-byok-btn"
@@ -523,7 +536,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   </Button>
                 </div>
 
-                {!ark && showLocalH3Shortcut && (
+                {!keyOnlyProvider && showLocalH3Shortcut && (
                   <div className="otv-setup-alt-row">
                     <div className="otv-setup-alt-info">
                       <span className="otv-setup-alt-title">

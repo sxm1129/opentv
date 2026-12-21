@@ -14,6 +14,8 @@ import {
   normalizeImageMode,
   normalizeVideoMode,
 } from '../../../../shared/node-validation.ts';
+import { hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts';
+import { modeSelectionCopy } from '../../i18n/mode-selection.ts';
 import type {
   AccountStatus,
   CanvasDocument,
@@ -144,26 +146,8 @@ export function countNodeMediaInputs(
   return { imageCount, videoCount, audioCount };
 }
 
-const GENERATION_MODE_LABELS: Record<string, { zh: string; en: string }> = {
-  'text-to-video': { zh: '文生视频', en: 'Text to Video' },
-  'image-to-video': { zh: '首帧生视频', en: 'First Frame' },
-  'first-last-frame': { zh: '首尾帧', en: 'First & Last' },
-  'reference-to-video': { zh: '全能参考', en: 'Reference' },
-  'video-to-video': { zh: '视频编辑', en: 'Video Edit' },
-  'video-extend': { zh: '视频续写', en: 'Extend' },
-  lipsync: { zh: '唇形同步', en: 'Lip-Sync' },
-  upscale: { zh: '高清放大', en: 'Upscale' },
-  'text-to-image': { zh: '文生图', en: 'Text to Image' },
-  'image-to-image': { zh: '参考编辑', en: 'Image Edit' },
-  'text-to-speech': { zh: '语音配音', en: 'Voiceover' },
-  'text-to-sfx': { zh: '场景音效', en: 'SFX' },
-  'text-to-music': { zh: '背景音乐', en: 'BGM' },
-};
-
 export function getGenerationModeLabel(modeId: string, isZh: boolean): string {
-  const entry = GENERATION_MODE_LABELS[modeId];
-  if (entry) return isZh ? entry.zh : entry.en;
-  return modeId;
+  return modeSelectionCopy(isZh).labels[modeId] ?? modeId;
 }
 
 export interface VideoModelSelectionPlan {
@@ -275,55 +259,32 @@ export function resolveVideoModelSelectionPlan({
     ) ??
     (model.supportedModes?.[0] ? normalizeVideoMode(model.supportedModes[0]) : currentMode);
 
-  const currentLabel = getGenerationModeLabel(currentMode, isZh);
-  const targetLabel = getGenerationModeLabel(targetMode, isZh);
-  const switchActionLabel = isZh ? `切为${targetLabel}` : `Use ${targetLabel}`;
+  const copy = modeSelectionCopy(isZh);
+  const currentLabel = copy.labels[currentMode] ?? currentMode;
+  const targetLabel = copy.labels[targetMode] ?? targetMode;
+  const switchActionLabel = copy.switchAction(targetLabel);
 
   let incompatibilityNote: string;
   let toastMessage: string;
 
   if (targetMode === 'image-to-video' && media.imageCount === 1) {
-    incompatibilityNote = isZh
-      ? `不支持${currentLabel}，可将当前图片用作首帧`
-      : `${currentLabel} unsupported; uses current image as first frame`;
-    toastMessage = isZh
-      ? `已切换至 ${model.displayName} 并改为「${targetLabel}」，当前图片已作为首帧`
-      : `Switched to ${model.displayName} (${targetLabel}); current image is now the first frame`;
+    incompatibilityNote = copy.i2vSingleNote(currentLabel);
+    toastMessage = copy.i2vSingleToast(model.displayName, targetLabel);
   } else if (targetMode === 'image-to-video' && media.imageCount >= 2) {
-    incompatibilityNote = isZh
-      ? `不支持${currentLabel}，仅支持单张首帧`
-      : `${currentLabel} unsupported; supports a single first frame`;
-    toastMessage = isZh
-      ? `已切换至 ${model.displayName} 并改为「${targetLabel}」，首张图片已作为首帧`
-      : `Switched to ${model.displayName} (${targetLabel}); first image assigned as first frame`;
+    incompatibilityNote = copy.i2vMultiNote(currentLabel);
+    toastMessage = copy.i2vMultiToast(model.displayName, targetLabel);
   } else if (targetMode === 'first-last-frame' && media.imageCount >= 2) {
-    incompatibilityNote = isZh
-      ? `不支持${currentLabel}，可将当前图片用作首尾帧`
-      : `${currentLabel} unsupported; uses current images as first & last frames`;
-    toastMessage = isZh
-      ? `已切换至 ${model.displayName} 并改为「${targetLabel}」，已按顺序分配首尾帧`
-      : `Switched to ${model.displayName} (${targetLabel}); images assigned in order`;
+    incompatibilityNote = copy.flfMultiNote(currentLabel);
+    toastMessage = copy.flfMultiToast(model.displayName, targetLabel);
   } else if (targetMode === 'first-last-frame' && media.imageCount === 1) {
-    incompatibilityNote = isZh
-      ? `不支持${currentLabel}，当前图片作首帧（需补尾帧）`
-      : `${currentLabel} unsupported; sets current image as first frame (add last frame)`;
-    toastMessage = isZh
-      ? `已切换至 ${model.displayName} 并改为「${targetLabel}」，当前图片已作为首帧`
-      : `Switched to ${model.displayName} (${targetLabel}); current image set as first frame`;
+    incompatibilityNote = copy.flfSingleNote(currentLabel);
+    toastMessage = copy.flfSingleToast(model.displayName, targetLabel);
   } else if (targetMode === 'text-to-video' && (media.imageCount > 0 || media.videoCount > 0)) {
-    incompatibilityNote = isZh
-      ? `不支持${currentLabel}，切为文生视频后将不使用当前素材`
-      : `${currentLabel} unsupported; Text to Video ignores current media`;
-    toastMessage = isZh
-      ? `已切换至 ${model.displayName} 并改为「${targetLabel}」，当前素材不会参与生成`
-      : `Switched to ${model.displayName} (${targetLabel}); connected media will not be used`;
+    incompatibilityNote = copy.t2vIgnoreNote(currentLabel);
+    toastMessage = copy.t2vIgnoreToast(model.displayName, targetLabel);
   } else {
-    incompatibilityNote = isZh
-      ? `不支持${currentLabel}，需切换为${targetLabel}`
-      : `${currentLabel} unsupported; requires ${targetLabel}`;
-    toastMessage = isZh
-      ? `已切换至 ${model.displayName} 并改为「${targetLabel}」`
-      : `Switched to ${model.displayName} (${targetLabel})`;
+    incompatibilityNote = copy.genericNote(currentLabel, targetLabel);
+    toastMessage = copy.genericToast(model.displayName, targetLabel);
   }
 
   return {
@@ -372,16 +333,12 @@ export function buildModeSwitchAutoModelToast({
   );
   const prevName = previousModel?.displayName ?? previousModelId;
   const nextName = nextModel?.displayName ?? nextModelId;
-  const modeLabel = getGenerationModeLabel(normalizedMode, isZh);
-
+  const copy = modeSelectionCopy(isZh);
+  const modeLabel = copy.labels[normalizedMode] ?? normalizedMode;
   if (previousModel && modelSupportsMode(previousModel, nodeType, normalizedMode)) {
-    return isZh
-      ? `已切换到「${modeLabel}」并匹配可用模型 ${nextName}`
-      : `Switched to ${modeLabel} with ${nextName}`;
+    return copy.autoMatchedToast(modeLabel, nextName);
   }
-  return isZh
-    ? `「${prevName}」不支持${modeLabel}，已自动切换至 ${nextName}`
-    : `"${prevName}" does not support ${modeLabel}; switched to ${nextName}`;
+  return copy.autoFallbackToast(prevName, modeLabel, nextName);
 }
 
 export function resolveNodeModeSwitchPatch({
@@ -450,12 +407,13 @@ export function resolveNodeModeSwitchPatch({
     const currentModel = findCurrentModelForNode(modality, nodeData, models);
     const modalityModels = models.filter((m) => m.modality === modality);
     const atlasHasKey = hasAtlasCloudApiKey(providers);
+    const aiapbotReady = hasReadyAiapbotProvider(providers);
     const odEnabled = Boolean(
       accountStatus?.signedIn &&
         providers.some((p) => p.kind === 'opendesign-account' && p.enabled),
     );
     const preferOpenDesign =
-      odEnabled && (!atlasHasKey || currentModel?.providerKind === 'opendesign-account');
+      odEnabled && ((!atlasHasKey && !aiapbotReady) || currentModel?.providerKind === 'opendesign-account');
 
     let targetModel =
       currentModel &&

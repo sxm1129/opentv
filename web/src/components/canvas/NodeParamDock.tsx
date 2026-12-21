@@ -1264,17 +1264,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       if (strictVideoMode && m.modality === 'video' && !modelSupportsMode(m, 'video', strictVideoMode)) return false;
       return !q || matchesDockSearch(m, q);
     });
+    const aiapbotReady = providers.some((p) => (p.kind === 'aiapbot' || p.id === 'aiapbot') && p.enabled && (p.hasApiKey || p.apiKey?.trim()));
+    const rank = (m: ModelDescriptor) =>
+      m.providerKind === 'aiapbot' && aiapbotReady ? 0
+        : m.providerKind === 'atlascloud' && atlasHasApiKey ? 1
+          : m.providerKind === 'opendesign-account' && accountStatus?.signedIn ? 2 : 3;
     return [...list].sort((a, b) => {
       const availDiff = Number(!isModelAvailable(a)) - Number(!isModelAvailable(b));
       if (availDiff !== 0) return availDiff;
-      if (accountStatus?.signedIn && !atlasHasApiKey) {
-        const aOd = a.providerKind === 'opendesign-account' ? 0 : 1;
-        const bOd = b.providerKind === 'opendesign-account' ? 0 : 1;
-        return aOd - bOd;
-      }
-      return 0;
+      return rank(a) - rank(b);
     });
-  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, strictVideoMode]);
+  }, [models, textModels, modelTab, modelSearch, accountStatus?.signedIn, atlasHasApiKey, providers, strictVideoMode]);
   const { compatibleModels, incompatibleModels } = useMemo(() => {
     if (node.type !== 'video' || modelTab !== 'video' || !activeVideoMode || strictVideoMode) {
       return {

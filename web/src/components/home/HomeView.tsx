@@ -32,7 +32,7 @@ import {
   partitionHomeImportFiles,
 } from '@shared/asset-drop';
 import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/tracking-config';
-import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
+import { aiapbotProviderReady } from '@shared/aiapbot-models'; import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
@@ -552,7 +552,7 @@ export function HomeView() {
       permissionMode: effectivePermissionMode,
       reasoning: effectiveReasoning,
     };
-    if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
+    if (!(providers.some(aiapbotProviderReady) && useAppStore.getState().modelsStatus !== 'ready') && needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped, useAppStore.getState().models)) {
       useAppStore.setState({
         modal: {
           kind: 'provider-setup',

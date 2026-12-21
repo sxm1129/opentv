@@ -101,7 +101,7 @@ import {
   testCompatibleConnection,
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
-import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl } from '../../shared/aiapbot-models.ts';
+import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl, pickUnpinnedAiapbotModel } from '../../shared/aiapbot-models.ts';
 import { aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts'; import { recoverAiapbotImage } from './aiapbot-images.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts'; import { READER } from '../remake/episode-video.ts'; import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts'; import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
@@ -1730,6 +1730,9 @@ export class ProviderService {
       }
     }
     const aiapbotPick = await selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: context?.mode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
+    const unpinnedAiapbot = !localOnly && !rawId && !explicitProviderId && !context?.requireTextModel ? pickProvider('aiapbot', 'aiapbot') : undefined;
+    // fail-open: Aiapbot catalog error falls through to AtlasCloud/OpenDesign resolution.
+    if (unpinnedAiapbot?.apiKey?.trim()) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([unpinnedAiapbot], { modality: fallbackModality }).catch(() => []), [unpinnedAiapbot], fallbackModality, context?.mode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked, provider: unpinnedAiapbot }; }
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
@@ -2416,7 +2419,7 @@ export class ProviderService {
     };
 
     const localModel = routedH3Model(providers, rawModel, rawProviderId);
-    const media = !localModel && modality !== 'text' && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
+    const media = !localModel && modality !== 'text' && !(!rawProviderId && /^lf\//i.test(rawModel)) && mediaRequest(providers, modality, rawModel, rawProviderId || undefined);
     if (media && input.graphMedia) {
       if (!media.model && modality === 'audio') {
         media.model = enabled.find(provider => provider.id === media.providerId)?.defaultAudioModel?.trim() ?? '';
@@ -2495,9 +2498,9 @@ export class ProviderService {
       // Preserve stored aliases except where the canvas needs Ref2VA's required input mode.
       return { model: localModel?.id.endsWith('-ref2va') ? localModel.id : rawModel, providerId: localProviderId };
     }
-    if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:')) {
-      const kind = rawModel.startsWith('fal:') ? 'fal' : 'wavespeed';
-      const selected = providers.find(provider => provider.id === rawProviderId && provider.kind === kind);
+    if (rawModel.startsWith('fal:') || rawModel.startsWith('wavespeed:') || /^lf\//i.test(rawModel)) {
+      const kind = rawModel.startsWith('fal:') ? 'fal' : rawModel.startsWith('wavespeed:') ? 'wavespeed' : 'aiapbot';
+      const selected = providers.find(p => p.id === rawProviderId && p.kind === kind) ?? (kind === 'aiapbot' ? providers.find(p => p.kind === 'aiapbot') : undefined);
       return { model: rawModel, providerId: selected?.id ?? kind };
     }
 
@@ -2515,19 +2518,12 @@ export class ProviderService {
       }
     }
 
-    // When AtlasCloud BYOK key is configured, preserve any explicit model/provider untouched
-    // (dropping stale opendesign-account providerId when switching back to a non-opendesign model).
+    const readyAiapbot = !rawModel && !rawProviderId ? enabled.find((p) => p.kind === 'aiapbot' && isByokProviderReady(p)) : undefined;
+    // fail-open: catalog fetch error falls through to normal binding resolution without blocking.
+    if (readyAiapbot) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([readyAiapbot], { modality }).catch(() => []), [readyAiapbot], modality, input.mode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked.id, providerId: picked.providerId }; }
     if (atlasHasKey) {
-      const safeProviderId =
-        rawProviderId && rawProviderId !== 'opendesign-account'
-          ? rawProviderId
-          : rawModel
-            ? atlas?.id
-            : undefined;
-      return {
-        ...(rawModel ? { model: rawModel } : {}),
-        ...(safeProviderId ? { providerId: safeProviderId } : {}),
-      };
+      const safeProviderId = rawProviderId && rawProviderId !== 'opendesign-account' ? rawProviderId : rawModel ? atlas?.id : undefined;
+      return { ...(rawModel ? { model: rawModel } : {}), ...(safeProviderId ? { providerId: safeProviderId } : {}) };
     }
 
     // Preserve models explicitly served by another ready BYOK provider (e.g. OpenAI-compatible or local-video).

@@ -103,6 +103,7 @@ export function useDockCostLabel({
   const online = useMediaEstimate(node, media && cloud && !blocked && catalogReady && !lite ? model : undefined, canvas);
   const text = tvMembership[useAppStore(s => s.locale)];
   if (blocked || node.type === 'editor') return '';
+  if (model?.providerKind === 'aiapbot' || (!model && /^lf\//i.test(modelId ?? ''))) return '';
   if (isLocalCodingAgentModel(modelId, model?.providerId)) return '';
   const audio = node.type === 'audio';
   if (audio && (!promptLength || !model || !canQuoteAudioModel(node.data, model, models))) return '';

@@ -127,7 +127,7 @@ export function setupProvider(node: CanvasNode | undefined, providers: readonly 
   const prefix = model.split('/')[0];
   const providerId = node.data.providerId?.trim() || (model.includes('/') && isArkProvider(prefix, '') ? prefix : undefined);
   if (missingArkKey(providers, node.type, model, providerId)) return 'Volcengine Ark';
-  if ((providerId === 'aiapbot' || model.startsWith('lf/')) && !providers.some((provider) => aiapbotProviderReady(provider))) {
+  if ((providerId === 'aiapbot' || /^lf\//i.test(model)) && !providers.some((provider) => aiapbotProviderReady(provider))) {
     return 'Aiapbot';
   }
   if (model.startsWith('fal:')) return 'fal.ai';
@@ -142,7 +142,9 @@ function isCoveredByRemoteProviderForNode(
   models?: readonly ModelDescriptor[],
 ): boolean {
   const signedIn = isOpenDesignAccountEnabled(accountStatus, providers);
-  if (setupProvider(node, providers) === 'Volcengine Ark') {
+  const required = setupProvider(node, providers);
+  if (required === 'Aiapbot') return false;
+  if (required === 'Volcengine Ark') {
     const { model, providerId } = node.data;
     const useAccount = signedIn && !providerId && !providers.some(provider => provider.kind === 'atlascloud' && isRemoteByokReady(provider));
     return Boolean(models?.some(entry => entry.modality === node.type && entry.available !== false &&
@@ -221,6 +223,7 @@ export function needsProviderSetupForAgent(
   accountStatus: AccountStatus | null | undefined,
   providers: readonly ProviderConfig[],
   bootstrapped: boolean,
+  models?: readonly ModelDescriptor[],
 ): boolean {
   if (!bootstrapped) return false;
   if (providers.length === 0 || !accountStatus) return false;
@@ -232,5 +235,5 @@ export function needsProviderSetupForAgent(
     normalized === 'native';
   if (!isBuiltInAgent) return false;
   if (isOpenDesignAccountEnabled(accountStatus, providers)) return false;
-  return !providers.some((provider) => providerCoversNodeType('text', provider));
+  return !providers.some((provider) => providerCoversNodeType('text', provider, undefined, models));
 }

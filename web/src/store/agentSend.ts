@@ -1,12 +1,13 @@
 import type { StoreApi } from 'zustand';
 import { defaultAgentId, selectCliModels } from '@shared/agent-selection';
 import { resolveLegacyCanvasId, sessionBelongsToCanvas, summarizeAgentSession } from '@shared/agent-utils';
+import { aiapbotProviderReady } from '@shared/aiapbot-models';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AgentSession } from '@shared/types';
 import type { ProviderSetupPendingAction } from '../components/modals/ProviderSetupModal';
 import { api, ApiError } from '../api/client';
 import { selectTextModels } from '../platform/models';
-import { needsProviderSetupForAgent } from '../utils/providerReadiness';
+import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../utils/providerReadiness';
 import { formatUserError } from '../utils/errorDisplay';
 import { getTranslations } from '../i18n';
 import { agentDraftKey, agentDraftScope, canvasKey, currentAgentContext, linkBilling, showsBillingCard, sortTasksDesc, upsertSessionInList, type AppState } from './useAppStore';
@@ -29,7 +30,12 @@ function agentDestination(state: AppState, session?: AgentSession, implicitModel
   const defaults = userSettings.defaultAgent;
   const agentId = session?.agentId ?? launchAgentId ?? defaultAgentId(defaults?.agentId);
   const bound = session?.modelId && session.modelId !== 'default' ? session.modelId : undefined;
-  if (needsProviderSetupForAgent(agentId, accountStatus, providers, state.bootstrapped)) {
+  const normalizedAgent = (agentId ?? '').trim().toLowerCase();
+  const isBuiltInAgent = !normalizedAgent || normalizedAgent === 'opentv-native' || normalizedAgent === 'builtin' || normalizedAgent === 'native';
+  if (isBuiltInAgent && !isOpenDesignAccountEnabled(accountStatus, providers) && providers.some(aiapbotProviderReady) && state.modelsStatus !== 'ready') {
+    return { agentId, modelId: undefined };
+  }
+  if (needsProviderSetupForAgent(agentId, accountStatus, providers, state.bootstrapped, state.models)) {
     return { setup: true, agentId, modelId: bound } as const;
   }
 
@@ -418,6 +424,25 @@ function openAgentSetup(
     if (previous.route === 'settings' && state.route === 'workspace' &&
         state.activeProjectId === pendingAction.projectId && state.activeCanvasId === pendingAction.canvasId) {
       store.setState({ modal });
+      return;
+    }
+    cleanup();
+  });
+  function cleanup() {
+    unsubscribe();
+    signal.removeEventListener('abort', cleanup);
+  }
+  signal.addEventListener('abort', cleanup, { once: true });
+}
+
+export function watchHomeSetup(modal: AppState['modal']) {
+  if (!modal || modal.kind !== 'provider-setup' || modal.pendingAction?.kind !== 'home-launch') return;
+  const { store, setupSignal: signal } = currentAgentContext();
+  const unsubscribe = store.subscribe((state, previous) => {
+    if (state.modal === modal || state.route === 'settings') return;
+    if (previous.route === 'settings' && state.route === 'home') {
+      store.setState({ modal });
+      cleanup();
       return;
     }
     cleanup();

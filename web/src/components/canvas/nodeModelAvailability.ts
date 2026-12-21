@@ -4,7 +4,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
-import { compatibleImageSpec } from '../../../../shared/ark-image.ts';
+import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts';
 import {
   compatibleMediaFallback,
   isArkMediaModel,
@@ -25,13 +25,7 @@ import {
   parseLocalCodingAgentId,
 } from '../../../../shared/local-agent-models.ts';
 import { findCuratedModel, resolveModelAlias } from '../../../../shared/model-presets.ts';
-import {
-  connectedImageAssets,
-  normalizeAudioMode,
-  normalizeImageMode,
-  normalizeVideoMode,
-  resolveCanvasVideoMode,
-} from '../../../../shared/node-validation.ts';
+import { connectedImageAssets, normalizeAudioMode, normalizeImageMode, normalizeVideoMode, resolveCanvasVideoMode } from '../../../../shared/node-validation.ts';
 import type {
   AccountStatus,
   CanvasDocument,
@@ -145,8 +139,11 @@ export function nodeUsesOpenDesignAccount(
 ): boolean {
   if (!accountStatus?.signedIn) return false;
   if (!providers.some((p) => p.kind === 'opendesign-account' && p.enabled)) return false;
+  if (node.data.providerId === 'aiapbot' || /^lf\//i.test(node.data.model ?? '')) return false;
+  if (node.data.providerId === 'opendesign-account' || node.data.model?.startsWith('opendesign:')) return Boolean(accountModality(node.type, node.data));
   const atlasHasApiKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
-  if (atlasHasApiKey && !node.data.model?.startsWith('opendesign:')) return false;
+  const aiapbotCovers = hasReadyAiapbotProvider(providers) && !(node.type === 'video' && canonicalAiapbotVideoMode(node.data.mode) === 'video-extend');
+  if (atlasHasApiKey || aiapbotCovers) return false;
   return Boolean(accountModality(node.type, node.data));
 }
 
@@ -289,7 +286,7 @@ function resolveProviderDisplayName(
     return rawName;
   }
   if (rawName) return rawName;
-  if (providerId === 'atlascloud') return 'AtlasCloud';
+  if (providerId === 'aiapbot' || providerId === 'atlascloud') return providerId === 'aiapbot' ? 'Aiapbot' : 'AtlasCloud';
   if (providerId === 'fal') return 'fal.ai';
   if (providerId === 'wavespeed') return 'WaveSpeedAI';
   if (providerId === 'openai') return 'OpenAI';
@@ -338,6 +335,7 @@ function resolveExplicitByokTarget(params: {
   if (!rawProviderId && currentModelUsesConfiguredByok) {
     return undefined;
   }
+  if (!rawProviderId && /^lf\//i.test(effectiveModel)) { const p = providers.find((x) => x.kind === 'aiapbot' || x.id === 'aiapbot'); return { providerId: p?.id ?? 'aiapbot', provider: p, kind: 'aiapbot', strictProvider: true }; }
   if (!rawProviderId && nodeModality !== 'text' && effectiveModel.includes('/')) {
     const prefix = effectiveModel.slice(0, effectiveModel.indexOf('/'));
     if (isArkProvider(prefix, '')) {
@@ -495,11 +493,11 @@ export function resolveMappedOpenDesignModel(params: {
   if (!providers.some((p) => p.kind === 'opendesign-account' && p.enabled)) return undefined;
   const atlasHasApiKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   if (atlasHasApiKey) return undefined;
-  if (currentModel?.providerKind === 'openai-compatible') return undefined;
+  if (currentModel?.providerKind === 'openai-compatible' || currentModel?.providerKind === 'aiapbot') return undefined;
   if (
     isLocalVideoModelId(modelId) ||
     isLocalCodingAgentModel(modelId, node.data.providerId) ||
-    /^(?:fal:|wavespeed:)/i.test(modelId) ||
+    /^(?:fal:|wavespeed:|lf\/)/i.test(modelId) ||
     (node.data.providerId && !['atlascloud', 'opendesign-account'].includes(node.data.providerId)) ||
     (node.data.providerId === 'atlascloud' &&
       !modelId.startsWith('opendesign:') &&
@@ -694,9 +692,8 @@ export function evaluateNodeModelAvailability(
     providers,
     currentModelUsesConfiguredByok,
   });
-  const skipOpenDesignModalityForByok =
-    !node.data.model?.startsWith('opendesign:') &&
-    (currentModelUsesConfiguredByok || hasConfiguredCompatibleText || Boolean(explicitByok));
+  const aiapbotSkipOd = hasReadyAiapbotProvider(providers) && node.data.providerId !== 'opendesign-account' && !(node.type === 'video' && canonicalAiapbotVideoMode(node.data.mode) === 'video-extend') && models.some((m) => m.providerKind === 'aiapbot' && m.modality === nodeModality && isModelAvailable(m) && byokModelMatchesNodeMode(m, node, nodeModality));
+  const skipOpenDesignModalityForByok = !node.data.model?.startsWith('opendesign:') && (currentModelUsesConfiguredByok || hasConfiguredCompatibleText || Boolean(explicitByok) || aiapbotSkipOd);
   if (
     odEnabled &&
     catalogState === 'ready' &&
@@ -836,7 +833,7 @@ export function evaluateNodeModelAvailability(
       currentModel.providerKind !== 'opendesign-account' &&
       currentModel.providerKind !== 'local-video' &&
       (['atlascloud', 'fal', 'wavespeed'].includes(currentModel.providerKind) ||
-        (currentModel.providerKind === 'openai-compatible' &&
+        ((currentModel.providerKind === 'openai-compatible' || currentModel.providerKind === 'aiapbot') &&
           (!currentModelDisabledReason || /API key/i.test(currentModelDisabledReason)) &&
           (!isByokProviderConfigured(currentModelProvider) ||
             /API key is missing/i.test(currentModelDisabledReason)))),
