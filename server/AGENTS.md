@@ -52,3 +52,27 @@ home leaves data in the developer's own tools.
   the catalog.
 - Changes to the sidecar's static imports count against the desktop budgets in
   [desktop/AGENTS.md](../desktop/AGENTS.md). Load heavy providers lazily.
+
+## Order recovery and monolith budgets
+
+- Check `wc -l` before editing files near `od-harness` size caps (`workflows/executor.ts`,
+  `index.ts`, `projects/store.ts`, `providers/store.ts`, `providers/aiapbot.ts`,
+  `../shared/types.ts`). Extract cohesive helpers into sibling modules instead
+  of packing logic onto dense single lines.
+- For recoverable provider orders (`../shared/image-order.ts`,
+  [workflows/image-orders.ts](workflows/image-orders.ts),
+  [workflows/executor.ts](workflows/executor.ts)):
+  - Adopt the active `.pending` receipt owner (`jobId`, `completionDigest`)
+    with `replaceOwner` across both `pending` and `succeeded` orders without
+    downgrading `succeeded` back to `pending`.
+  - Clear or finalize `.pending` via `clearIfPending` / `finishRecovered` on
+    terminal `failed` and `saved` exits, and keep take IDs deterministic
+    (`take-${order.id}`) so recovery is idempotent.
+  - Verify `accountHash` before resuming or recovering persisted orders, and
+    never send provider credentials on third-party result downloads.
+- In local API tests, import `createServer` from [index.ts](index.ts), send
+  loopback `Host: 127.0.0.1:<port>` and matching `Origin: http://127.0.0.1:<port>`
+  (omitting `:<port>` only when listening on port `80`, or omitting `Origin`
+  and `Referer` when `Sec-Fetch-Site` is not `cross-site`/`same-site`) so `guardApiRequests` accepts requests, and
+  import `exportProjectZip` / `importProjectZip` from
+  [projects/archive.ts](projects/archive.ts) for archive checks.
