@@ -25,6 +25,14 @@ export interface WorkflowActionContext {
   workspaceFailure: (code: string | undefined, message: string) => string | undefined;
 }
 
+function byokErrorMessage(code: string | undefined, locale: Parameters<typeof getTranslations>[0]): string | undefined {
+  if (code === 'byok_auth_failed') return getTranslations(locale).settings.byokAuthFailed;
+  if (code === 'byok_insufficient_balance') return getTranslations(locale).settings.byokInsufficientBalance;
+  if (code === 'byok_forbidden') return getTranslations(locale).settings.byokForbidden;
+  if (code === 'provider_billing_open') return getTranslations(locale).settings.providerBillingOpen;
+  return undefined;
+}
+
 export async function runNode(
   ctx: WorkflowActionContext,
   nodeId: string,
@@ -252,7 +260,7 @@ export async function runNode(
     if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
     const errorCode = classifyNodeError(err);
     const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-    const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
+    const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') ?? byokErrorMessage(limitCode, locale) : undefined;
     const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
     if (err instanceof JobCancelledError) {
       if (canUpdate) {
@@ -307,6 +315,12 @@ export async function runNode(
         promptForProvider(revision, true, detail.providerId);
       }
       get().pushToast(workspaceError ?? msg, 'warning');
+      return;
+    }
+    if (detail?.code === 'provider_billing_open' || errorCode === 'provider_billing_open') {
+      const billingMsg = getTranslations(locale).settings.providerBillingOpen;
+      if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: billingMsg, errorCode: 'provider_billing_open' }, false);
+      get().pushToast(billingMsg, 'warning');
       return;
     }
     if (err instanceof ApiError && err.status === 409) {
@@ -530,7 +544,7 @@ export async function runWorkflow(
     if (res.job?.status === 'error' && res.job.error) {
       const jobErrorCode = classifyNodeError(res.job.error);
       const friendly = jobErrorCode
-        ? mediaLimitMessage(jobErrorCode, locale === 'zh-CN')
+        ? mediaLimitMessage(jobErrorCode, locale === 'zh-CN') ?? byokErrorMessage(jobErrorCode, locale)
         : undefined;
       get().pushToast(friendly ?? res.job.error, 'error');
     }
@@ -541,7 +555,7 @@ export async function runWorkflow(
     if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
     const errorCode = classifyNodeError(err);
     const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
-    const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') : undefined;
+    const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') ?? byokErrorMessage(limitCode, locale) : undefined;
     const msg = limit ?? (err instanceof Error ? err.message : 'Workflow failed');
     const detail =
       err instanceof ApiError && typeof err.body === 'object' && err.body !== null
@@ -558,6 +572,11 @@ export async function runWorkflow(
     if (workspaceError) {
       rollbackClearedErrors();
       return get().pushToast(workspaceError, 'warning');
+    }
+    if (detail?.code === 'provider_billing_open' || errorCode === 'provider_billing_open') {
+      rollbackClearedErrors();
+      get().pushToast(getTranslations(locale).settings.providerBillingOpen, 'warning');
+      return;
     }
     if (err instanceof ApiError && err.status === 409) {
       rollbackClearedErrors();

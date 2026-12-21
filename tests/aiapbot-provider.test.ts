@@ -50,7 +50,7 @@ const KEY = 'super-secret-key';
 const PROMPT = 'do not log this prompt';
 const pixelPng = VALID_PNG_BUFFER.toString('base64');
 const completedImage = { status: 'succeeded', data: [{ b64_json: pixelPng }] };
-const PRICE = `¥0.385/${String.fromCharCode(0x79d2)} \u00b7 ${String.fromCharCode(0x4ee5)} Portal ${String.fromCharCode(0x4e3a, 0x51c6)}`;
+const PRICE = '¥0.385/s · See Portal';
 
 const FIXTURE: readonly AiapbotManifestModel[] = [
   ...AIAPBOT_PRODUCTION_MODELS,

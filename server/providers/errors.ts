@@ -76,6 +76,14 @@ export function providerHttpError(init: {
   return new ProviderRequestError({ ...init, code });
 }
 
+export function byokRejectionState(error: unknown, hasVideoOrder: boolean): { rejected: boolean; code?: ByokErrorCode } {
+  if (!(error instanceof ProviderRequestError)) return { rejected: false };
+  const preAcceptStatus = error.status === 400 || error.status === 429
+    || error.code === 'byok_auth_failed' || error.code === 'byok_insufficient_balance' || error.code === 'byok_forbidden';
+  const rejected = !error.taskId && !hasVideoOrder && error.code !== 'provider_billing_open' && preAcceptStatus;
+  return { rejected, code: error.code };
+}
+
 export class VideoRecoveryAccessError extends Error {
   readonly status: 401 | 403;
 

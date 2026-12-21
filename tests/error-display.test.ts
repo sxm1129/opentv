@@ -5,6 +5,8 @@ import {
   OpenDesignMediaError,
   createOpenDesignTaskFailureError,
 } from '../server/providers/opendesign.ts';
+import { ProviderRequestError } from '../server/providers/errors.ts';
+import { mutationMessage, toolFailure } from '../server/mcp/tool-failure.ts';
 import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import {
   extractRequiredCredits,
@@ -111,8 +113,9 @@ describe('formatUserError', () => {
     );
     assert.equal(
       formatUserError('OpenDesign media generation timed out', 'zh-CN'),
-      '生成超时，请点击重试（未生成结果不会扣费）',
+      '生成超时；若任务已被受理，请先确认原任务状态后再重试。',
     );
+    assert.ok(!/not charged|未扣费/i.test(formatUserError('OpenDesign media generation timed out', 'en-US')));
     assert.equal(
       formatUserError('OpenDesign did not return task_id', 'zh-CN'),
       '模型本次未返回有效素材，请调整提示词或稍后重试',
@@ -323,4 +326,75 @@ it('distinguishes empty Sculta output from a mismatched format', () => {
       assert.equal(formatUserError(localized, locale, { context: 'toast' }), localized);
     }
   }
+});
+
+describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projection', () => {
+  it('classifies BYOK and billing-open errors without collapsing to OpenDesign CTAs', () => {
+    assert.equal(classifyNodeError({ status: 401, body: { code: 'byok_auth_failed', providerId: 'aiapbot' } }), 'byok_auth_failed');
+    assert.equal(classifyNodeError({ status: 402, body: { code: 'byok_insufficient_balance', providerId: 'atlascloud' } }), 'byok_insufficient_balance');
+    assert.equal(classifyNodeError({ status: 403, body: { code: 'byok_forbidden', providerId: 'fal' } }), 'byok_forbidden');
+    assert.equal(classifyNodeError({ status: 409, body: { code: 'provider_billing_open', providerId: 'aiapbot', taskId: 't-1' } }), 'provider_billing_open');
+    assert.equal(classifyNodeError({ status: 402, body: { providerKind: 'wavespeed' } }), 'byok_insufficient_balance');
+    assert.equal(classifyNodeError(new Error('WaveSpeed submit error (402): low balance')), 'byok_insufficient_balance');
+    assert.equal(classifyNodeError(new Error('Aiapbot request failed (HTTP 402): Top up in the MaaS Portal')), 'byok_insufficient_balance');
+    assert.equal(classifyNodeError(new Error('Aiapbot video task v1 is still billing.')), undefined);
+    assert.equal(classifyNodeError(new Error('OpenAI HTTP 401: invalid api key')), 'byok_auth_failed');
+    assert.equal(classifyNodeError(new Error('Anthropic HTTP 402: insufficient balance')), 'byok_insufficient_balance');
+    assert.equal(classifyNodeError({ status: 401, body: { providerKind: 'local-video', providerId: 'local-minimax-h3' } }), undefined);
+  });
+
+  it('formats Aiapbot, WaveSpeed (402), and structured BYOK/billing-open codes without OpenDesign copy', () => {
+    assert.equal(
+      formatUserError('WaveSpeed submit error (402): low balance', 'zh-CN'),
+      'WaveSpeed 账户余额不足，请前往对应平台充值或切换其他模型',
+    );
+    assert.equal(
+      formatUserError('Aiapbot request failed (HTTP 402): Top up in the MaaS Portal', 'en-US'),
+      'Insufficient balance on Aiapbot. Top up there or switch models.',
+    );
+    for (const code of ['byok_auth_failed', 'byok_insufficient_balance', 'byok_forbidden', 'provider_billing_open'] as const) {
+      const zh = formatUserError('raw', 'zh-CN', { errorCode: code });
+      const en = formatUserError('raw', 'en-US', { errorCode: code });
+      assert.ok(zh && en);
+      assert.ok(!/opendesign/i.test(zh) && !/opendesign/i.test(en));
+    }
+    assert.equal(
+      formatUserError('Aiapbot request failed (HTTP 401): Token expired', 'zh-CN'),
+      'Aiapbot API Key 无效或无权限，请在「设置 → 模型服务」核对',
+    );
+    assert.equal(
+      formatUserError('AtlasCloud chat failed (HTTP 403): plan required', 'en-US'),
+      'Invalid or unauthorized AtlasCloud API key. Check Settings → Model Providers.',
+    );
+    assert.equal(
+      formatUserError('Aiapbot video task v1 is still billing. Retry resumes this order and does not place a new one.', 'en-US'),
+      getTranslations('en-US').settings.providerBillingOpen,
+    );
+    const enDict = getTranslations('en-US');
+    const zhDict = getTranslations('zh-CN');
+    assert.equal('aiapbotH3Price' in enDict.settings, false);
+    assert.equal(enDict.settings.seePortal, 'See Portal');
+    assert.equal(zhDict.settings.seePortal, '以 Portal 为准');
+    assert.ok(enDict.settings.configureKey);
+  });
+
+  it('projects ProviderRequestError safely in MCP mutationMessage and toolFailure', () => {
+    const authErr = new ProviderRequestError({
+      status: 401, code: 'byok_auth_failed', providerId: 'aiapbot', providerKind: 'aiapbot', message: 'raw sk-secret',
+    });
+    const msg = mutationMessage(authErr, 'check_state', false);
+    assert.equal(msg, 'Provider aiapbot authentication failed (HTTP 401). Check Model Providers.');
+    const res = toolFailure(authErr, msg, { retryable: false });
+    assert.equal(res.isError, true);
+    assert.deepEqual(res.structuredContent, {
+      retryable: false, error: msg, code: 'byok_auth_failed', providerId: 'aiapbot', providerKind: 'aiapbot', status: 401,
+    });
+
+    const openErr = new ProviderRequestError({
+      status: 409, code: 'provider_billing_open', providerId: 'aiapbot', providerKind: 'aiapbot', taskId: 'vid-9', message: 'billing',
+    });
+    const openMsg = mutationMessage(openErr, 'check_state', false);
+    assert.match(openMsg, /vid-9/);
+    assert.equal(toolFailure(openErr, openMsg, {}).structuredContent?.taskId, 'vid-9');
+  });
 });

@@ -123,14 +123,21 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
   const isUploading = data.uploadState === 'uploading';
   const isError = data.status === 'error';
   const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
+  const isByokError =
+    data.errorCode === 'byok_auth_failed' ||
+    data.errorCode === 'byok_insufficient_balance' ||
+    data.errorCode === 'byok_forbidden';
+  const isBillingOpen = data.errorCode === 'provider_billing_open';
   const errorHookId =
-    data.errorCode === 'insufficient_balance'
-      ? 'node_402_topup'
-      : data.errorCode === 'tier_limit_exceeded'
-        ? 'node_403_upgrade'
-        : data.errorCode === 'auth_expired'
-          ? 'session_expired_401'
-          : null;
+    isByokError || isBillingOpen
+      ? null
+      : data.errorCode === 'insufficient_balance'
+        ? 'node_402_topup'
+        : data.errorCode === 'tier_limit_exceeded'
+          ? 'node_403_upgrade'
+          : data.errorCode === 'auth_expired'
+            ? 'session_expired_401'
+            : null;
   const [errorEntryId, setErrorEntryId] = useState<string>(() => createTrackingEntryId());
   useElementViewed(
     Boolean(isError && errorHookId) && (pricingEnabled || data.errorCode === 'auth_expired'),
@@ -489,7 +496,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                   context: 'node',
                 });
         return (
-        <div role="alert" className="otv-node-error-strip nodrag" title={errorMessage || errorSummary}>
+        <div role="alert" className="otv-node-error-strip nodrag" title={isByokError || isBillingOpen ? displayError : errorMessage || errorSummary}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-6)', minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--od-space-6)' }}>
               <RiErrorWarningLine size={12} className="otv-node-error-icon" />
@@ -518,7 +525,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             )}
             {(data.errorCode === 'insufficient_balance' ||
               showTierUpgrade ||
-              data.errorCode === 'auth_expired') && (
+              data.errorCode === 'auth_expired' ||
+              isByokError) && (
               <div
                 style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
                 data-testid={`node-error-cta-${data.errorCode}`}
@@ -587,7 +595,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                       openSettings('providers');
                     }}
                   >
-                    <span>{isZh ? '配置密钥' : 'Use Own Key'}</span>
+                    <span>{t.settings.configureKey}</span>
                   </Button>
                 )}
               </div>

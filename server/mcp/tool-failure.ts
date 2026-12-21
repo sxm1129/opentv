@@ -4,7 +4,7 @@ import { CANVAS_REVISION_PATTERN, CanvasRevisionConflictError } from '../project
 import { NodeValidationError } from '../workflows/executor.ts';
 import type { McpToolResultPayload } from './tools.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
-import { MissingProviderCredentialsError } from '../providers/errors.ts';
+import { MissingProviderCredentialsError, ProviderRequestError } from '../providers/errors.ts';
 
 const checkJob = 'Check the job and provider status before submitting again. Do not retry automatically.';
 const cancelled = 'Stopped locally. Charges may still apply. ' + checkJob;
@@ -24,6 +24,17 @@ export function mutationMessage(error: unknown, action: McpRetryAction, importin
   if (error instanceof MissingProviderCredentialsError) {
     const provider = /^(fal|AtlasCloud|WaveSpeed) API key is missing\b/.exec(raw)?.[1];
     return (provider ? provider + ' API key is missing.' : 'Provider credentials are missing.') + ' Check Model Providers.';
+  }
+  if (error instanceof ProviderRequestError && error.code) {
+    if (error.code === 'provider_billing_open') {
+      return `Provider task ${error.taskId ? `${error.taskId} ` : ''}may still be billing. ${checkJob}`;
+    }
+    const reason = error.code === 'byok_auth_failed'
+      ? 'authentication failed'
+      : error.code === 'byok_insufficient_balance'
+        ? 'balance is insufficient'
+        : 'access was denied';
+    return `Provider ${error.providerId} ${reason} (HTTP ${error.status}). Check Model Providers.`;
   }
   if (error instanceof ModelUnavailableError) {
     const models = ['opendesign:happywan-lite', 'opendesign:nano-banana-3-lite', 'opendesign:nano-banana-2-lite']
@@ -76,6 +87,22 @@ export function toolFailure(error: unknown, message: string, retry: Record<strin
     return {
       isError: true,
       content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+      structuredContent: payload,
+    };
+  }
+  if (error instanceof ProviderRequestError && error.code) {
+    const payload = {
+      ...retry,
+      error: message,
+      code: error.code,
+      providerId: error.providerId,
+      providerKind: error.providerKind,
+      status: error.status,
+      ...(error.taskId ? { taskId: error.taskId } : {}),
+    };
+    return {
+      isError: true,
+      content: [{ type: 'text', text: message }],
       structuredContent: payload,
     };
   }

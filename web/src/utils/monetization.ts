@@ -2,6 +2,16 @@ import type { CanvasNodeData, ProjectMetadata, ProviderConfig } from '../../../s
 
 export type NodeMonetizationErrorCode = NonNullable<CanvasNodeData['errorCode']>;
 
+const BYOK_ERROR_CODES = new Set<NodeMonetizationErrorCode>([
+  'byok_auth_failed',
+  'byok_insufficient_balance',
+  'byok_forbidden',
+  'provider_billing_open',
+]);
+
+const BYOK_MESSAGE_RE =
+  /\b(?:aiapbot|maas\s+portal|atlas\s*cloud|atlascloud|wavespeed|volcengine|ark|fal\.ai|openai|anthropic)\b|\bfal\s+(?:image|video|audio|api|http|request|submit|did\s+not|returned|generation|completed|status|result)\b|\bcompatible\s+(?:chat|image|video|tts|audio|text|api|provider|http)\b/i;
+
 export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | undefined {
   if (error && typeof error === 'object') {
     const status = (error as { status?: unknown }).status;
@@ -11,15 +21,26 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
     }
     if (typeof status === 'number' && status >= 500) return undefined;
     const body = (error as { body?: Record<string, unknown> }).body;
-    if (body?.code === 'link_forbidden') return undefined;
+    const bodyCode = typeof body?.code === 'string' ? body.code : undefined;
+    if (bodyCode === 'link_forbidden') return undefined;
+    if (bodyCode && BYOK_ERROR_CODES.has(bodyCode as NodeMonetizationErrorCode)) {
+      return bodyCode as NodeMonetizationErrorCode;
+    }
     const billingCode = (body?.billing as { code?: unknown } | undefined)?.code;
     if (billingCode === 'insufficient_balance') return 'insufficient_balance';
     if (billingCode === 'tier_limit_exceeded') return 'tier_limit_exceeded';
     if (body?.authExpired === true) return 'auth_expired';
 
-    if (status === 402) return 'insufficient_balance';
-    if (status === 403) return 'tier_limit_exceeded';
-    if (status === 401) return 'auth_expired';
+    const providerKind = typeof body?.providerKind === 'string' ? body.providerKind : undefined;
+    const providerId = typeof body?.providerId === 'string' ? body.providerId : undefined;
+    if (providerKind === 'local-video') return undefined;
+    const isByok = Boolean(
+      (providerKind && providerKind !== 'opendesign-account') ||
+        (providerId && providerId !== 'opendesign-account'),
+    );
+    if (status === 402) return isByok ? 'byok_insufficient_balance' : 'insufficient_balance';
+    if (status === 403) return isByok ? 'byok_forbidden' : 'tier_limit_exceeded';
+    if (status === 401) return isByok ? 'byok_auth_failed' : 'auth_expired';
   }
 
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
@@ -35,14 +56,15 @@ export function classifyNodeError(error: unknown): NodeMonetizationErrorCode | u
     if (limitMatch[2]) return 'tier_limit_exceeded';
     return 'rate_limited';
   }
-  if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(message)) {
-    return 'insufficient_balance';
+  const isByokMessage = BYOK_MESSAGE_RE.test(message);
+  if (/\bHTTP\s*402\b|\berror\s*\(\s*402\s*\)|insufficient[_\s]*(balance|credits?)/i.test(message)) {
+    return isByokMessage ? 'byok_insufficient_balance' : 'insufficient_balance';
   }
-  if (/\bHTTP\s*403\b|tier[_\s]*limit[_\s]*exceeded/i.test(message)) {
-    return 'tier_limit_exceeded';
+  if (/\bHTTP\s*403\b|\berror\s*\(\s*403\s*\)|tier[_\s]*limit[_\s]*exceeded/i.test(message)) {
+    return isByokMessage ? 'byok_forbidden' : 'tier_limit_exceeded';
   }
-  if (/\bHTTP\s*401\b|session[_\s]*expired|sign in to opendesign again/i.test(message)) {
-    return 'auth_expired';
+  if (/\bHTTP\s*401\b|\berror\s*\(\s*401\s*\)|session[_\s]*expired|sign in to opendesign again/i.test(message)) {
+    return isByokMessage ? 'byok_auth_failed' : 'auth_expired';
   }
   return undefined;
 }

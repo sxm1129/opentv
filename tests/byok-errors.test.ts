@@ -1,14 +1,21 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AIAPBOT_BASE_URL } from '../shared/aiapbot-models.ts';
+import type { CanvasNode } from '../shared/types.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { ProjectStore } from '../server/projects/store.ts';
 import { AiapbotPortalError, AiapbotRequestError, generateAiapbotImage, generateAiapbotSpeech, generateAiapbotVideo, listAiapbotModels } from '../server/providers/aiapbot.ts';
 import { fetchAtlasCloudModels, generateAtlasAudio, generateAtlasImage, generateAtlasText, generateAtlasVideo } from '../server/providers/atlascloud.ts';
 import { generateArkVideo, generateCompatibleImage, generateCompatibleSpeech, generateCompatibleText } from '../server/providers/compatible.ts';
 import { ProviderRequestError, VideoPendingError, redactProviderDetail } from '../server/providers/errors.ts';
 import { generateFalMedia } from '../server/providers/fal.ts';
 import { generateWaveSpeedMedia } from '../server/providers/wavespeed.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
+import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
 
 const SECRET_KEY = 'sk-byok-secret-test-value-999';
@@ -243,7 +250,7 @@ test('AtlasCloud, Compatible, Ark, Fal, and WaveSpeed classify BYOK 401/402/403 
     );
   });
 
-  // Fal submit 401, status poll 402, and result fetch 402.
+  // Fal submit 401, status poll 402, result fetch 402, and poll 402 without request_id.
   fetchMock.mock.mockImplementation(async () => new Response(`denied ${SECRET_KEY}`, { status: 401 }));
   await assert.rejects(
     () => generateFalMedia({ apiKey: SECRET_KEY, model: 'fal:flux', modality: 'image', prompt: 'cat', baseUrl: 'https://fal.example.invalid' }),
@@ -267,6 +274,15 @@ test('AtlasCloud, Compatible, Ark, Fal, and WaveSpeed classify BYOK 401/402/403 
   await assert.rejects(
     () => generateFalMedia({ apiKey: SECRET_KEY, model: 'fal:flux', modality: 'image', prompt: 'cat', baseUrl: 'https://fal.example.invalid' }),
     (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === 'fal-req-2',
+  );
+  fetchMock.mock.mockImplementation(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/s')) return new Response('top up', { status: 402 });
+    return Response.json({ status_url: 'https://fal.example.invalid/s', response_url: 'https://fal.example.invalid/r' });
+  });
+  await assert.rejects(
+    () => generateFalMedia({ apiKey: SECRET_KEY, model: 'fal:flux', modality: 'image', prompt: 'cat', baseUrl: 'https://fal.example.invalid' }),
+    (err: unknown) => err instanceof ProviderRequestError && err.code === 'provider_billing_open' && err.taskId === undefined,
   );
 
   // WaveSpeed HTTP 200 string envelope code '402', non-BYOK code 400, and poll 402.
@@ -313,4 +329,99 @@ test('AtlasCloud, Compatible, Ark, Fal, and WaveSpeed classify BYOK 401/402/403 
   assert.equal(classifyTrackingError({ status: 403, code: 'byok_forbidden', message: 'input_policy' }), 'input_policy_rejected');
   assert.equal(classifyTrackingError({ status: 402, code: 'provider_billing_open' }), 'billing_open');
   assert.equal(classifyTrackingError({ status: 409, code: 'provider_billing_open' }), 'billing_open');
+});
+
+test('WorkflowExecutor releases pending receipt only on pre-accept BYOK rejection and persists errorCode', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-byok-exec-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new ProjectStore(dir);
+  const { project, canvas } = await store.createProject({ name: 'ByokExec' });
+  const imgPre: CanvasNode = {
+    id: 'img-pre', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: 'Pre', status: 'idle', prompt: 'draw', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro' },
+  };
+  const imgPost: CanvasNode = {
+    id: 'img-post', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: 'Post', status: 'idle', prompt: 'draw', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro' },
+  };
+  const vidOrder: CanvasNode = {
+    id: 'vid-order', type: 'video', position: { x: 0, y: 0 },
+    data: { nodeType: 'video', label: 'Vid', status: 'idle', prompt: 'pan', providerId: 'aiapbot', model: 'lf/happywan' },
+  };
+  const img400: CanvasNode = {
+    id: 'img-400', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: '400', status: 'idle', prompt: 'draw', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro' },
+  };
+  const img429: CanvasNode = {
+    id: 'img-429', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: '429', status: 'idle', prompt: 'draw', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro' },
+  };
+  const img400Task: CanvasNode = {
+    id: 'img-400-task', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: '400T', status: 'idle', prompt: 'draw', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro' },
+  };
+  const imgBatch: CanvasNode = {
+    id: 'img-batch', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: 'Batch', status: 'idle', prompt: 'draw', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro', batchCount: 2 },
+  };
+  await store.updateCanvas(project.id, canvas.id, { nodes: [imgPre, imgPost, vidOrder, img400, img429, img400Task, imgBatch], edges: [] });
+
+  let mode: 'pre' | 'post' | '400' | '429' | '400-task' | 'batch' = 'pre';
+  let batchCalls = 0;
+  const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082', 'hex');
+  const gateway: ProviderGatewayLike = {
+    generateText: async () => { throw new Error('unused'); },
+    generateImage: async (input) => {
+      await input.beforeDispatch?.();
+      if (mode === 'batch') {
+        if (++batchCalls === 1) return { outputs: [{ buffer: pngBytes, mimeType: 'image/png' }], model: 'lf/minimax-h3-image-pro', providerId: 'aiapbot' };
+        throw new ProviderRequestError({ status: 402, code: 'byok_insufficient_balance', providerId: 'aiapbot', providerKind: 'aiapbot', message: 'low balance' });
+      }
+      if (mode === '400') throw new AiapbotRequestError(400, 'bad param');
+      if (mode === '429') throw new AiapbotRequestError(429, 'rate limited');
+      if (mode === '400-task') throw new AiapbotRequestError(400, 'bad poll', { taskId: 'img-task-400' });
+      if (mode === 'pre') {
+        throw new ProviderRequestError({ status: 401, code: 'byok_auth_failed', providerId: 'aiapbot', providerKind: 'aiapbot', message: 'auth failed' });
+      }
+      throw new ProviderRequestError({ status: 402, code: 'provider_billing_open', providerId: 'aiapbot', providerKind: 'aiapbot', taskId: 'img-open-1', message: 'still open' });
+    },
+    generateVideo: async (input) => {
+      await input.beforeDispatch?.();
+      await input.onReceipt?.({
+        taskId: 'vid-order-1', taskUrl: `${AIAPBOT_BASE_URL}/videos/vid-order-1`, status: 'pending', modelId: 'lf/happywan', providerId: 'aiapbot', accountHash: 'test-account',
+      });
+      throw new ProviderRequestError({ status: 401, code: 'byok_auth_failed', providerId: 'aiapbot', providerKind: 'aiapbot', message: 'auth failed' });
+    },
+    generateAudio: async () => { throw new Error('unused'); },
+  };
+  const executor = new WorkflowExecutor(store, gateway);
+
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-pre', { guarded: true }), ProviderRequestError);
+  assert.equal(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-pre').pendingJob(), undefined);
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'img-pre')?.data.errorCode, 'byok_auth_failed');
+
+  mode = '400';
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-400', { guarded: true }), AiapbotRequestError);
+  assert.equal(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-400').pendingJob(), undefined);
+
+  mode = '429';
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-429', { guarded: true }), AiapbotRequestError);
+  assert.equal(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-429').pendingJob(), undefined);
+
+  mode = '400-task';
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-400-task', { guarded: true }), AiapbotRequestError);
+  assert.ok(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-400-task').pendingJob());
+
+  mode = 'batch';
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-batch', { guarded: true }), ProviderRequestError);
+  assert.ok(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-batch').pendingJob());
+
+  mode = 'post';
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-post', { guarded: true }), ProviderRequestError);
+  assert.ok(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-post').pendingJob());
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'img-post')?.data.errorCode, 'provider_billing_open');
+
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'vid-order', { guarded: true }), ProviderRequestError);
+  assert.ok(await new ExecutionReceipt(project.rootDir, canvas.id, 'vid-order').pendingJob());
+  assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'vid-order')?.data.errorCode, 'byok_auth_failed');
 });

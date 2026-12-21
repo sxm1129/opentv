@@ -966,7 +966,7 @@ export function ModelProvidersSection() {
                     const typeLabel = modalityTabs.find(tab => tab.id === m.modality)?.label ?? m.modality;
                     const meta = [
                       m.id,
-                      m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel,
+                      m.priceLabel === 'TBD' && isZh ? '估价待定' : m.priceLabel?.replaceAll('See Portal', t.settings.seePortal),
                       !available && m.disabledReason,
                     ].filter(Boolean).join(' · ');
                     const defaultLabel = isZh ? `将 ${m.name} 设为默认${typeLabel}模型` : `Set ${m.name} as the default ${m.modality} model`;

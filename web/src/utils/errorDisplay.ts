@@ -1,5 +1,5 @@
 import { localH3WeightMessage } from '../../../shared/media-limit.ts';
-import type { TranslationDict } from '../i18n/index.ts';
+import { getTranslations, type TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
@@ -25,7 +25,11 @@ export type UserErrorCode =
   | 'tier_limit_exceeded'
   | 'auth_expired'
   | 'rate_limited'
-  | 'video_concurrency_limit_exceeded';
+  | 'video_concurrency_limit_exceeded'
+  | 'byok_auth_failed'
+  | 'byok_insufficient_balance'
+  | 'byok_forbidden'
+  | 'provider_billing_open';
 
 export interface FormatUserErrorOptions {
   errorCode?: UserErrorCode;
@@ -51,6 +55,7 @@ function extractRawMessage(input: unknown): string {
 }
 
 function detectByokProvider(raw: string): string | undefined {
+  if (/aiapbot|maas\s+portal/i.test(raw)) return 'Aiapbot';
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -86,7 +91,12 @@ function hasCjk(text: string): boolean {
   return /[\u4e00-\u9fff]/.test(text);
 }
 
-function formatByErrorCode(code: UserErrorCode, raw: string, isZh: boolean): string {
+function formatByErrorCode(code: UserErrorCode, raw: string, locale: UserErrorLocale): string {
+  const isZh = locale === 'zh-CN';
+  if (code === 'byok_auth_failed') return getTranslations(locale).settings.byokAuthFailed;
+  if (code === 'byok_insufficient_balance') return getTranslations(locale).settings.byokInsufficientBalance;
+  if (code === 'byok_forbidden') return getTranslations(locale).settings.byokForbidden;
+  if (code === 'provider_billing_open') return getTranslations(locale).settings.providerBillingOpen;
   if (code === 'insufficient_balance') {
     const credits = extractRequiredCredits(raw);
     if (credits) {
@@ -184,7 +194,7 @@ export function formatUserError(
   const context = opts?.context ?? 'general';
 
   if (opts?.errorCode) {
-    return formatByErrorCode(opts.errorCode, raw, isZh);
+    return formatByErrorCode(opts.errorCode, raw, locale);
   }
 
   if (!raw) {
@@ -225,18 +235,18 @@ export function formatUserError(
   }
 
   // 1. Billing / Credits / Quota (402)
-  if (/\bHTTP\s*402\b|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
+  if (/\bHTTP\s*402\b|\berror\s*\(\s*402\s*\)|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
     if (byokProvider) {
       return isZh
         ? `${byokProvider} 账户余额不足，请前往对应平台充值或切换其他模型`
         : `Insufficient balance on ${byokProvider}. Top up there or switch models.`;
     }
-    return formatByErrorCode('insufficient_balance', raw, isZh);
+    return formatByErrorCode('insufficient_balance', raw, locale);
   }
 
   // 2. Plan / Entitlement (403)
-  if (/tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled/i.test(raw)) {
-    return formatByErrorCode('tier_limit_exceeded', raw, isZh);
+  if (!byokProvider && /tier[_\s]*limit[_\s]*exceeded|plan[_\s]*required|not[_\s]*entitled/i.test(raw)) {
+    return formatByErrorCode('tier_limit_exceeded', raw, locale);
   }
   if (
     !byokProvider &&
@@ -254,15 +264,16 @@ export function formatUserError(
       : 'Not signed in to OpenDesign. Click Sign In to continue.';
   }
   if (
-    /session[_\s]*expired|auth[_\s]*expired|token[_\s]*expired|sign in to opendesign/i.test(raw) ||
+    (!byokProvider && /session[_\s]*expired|auth[_\s]*expired|token[_\s]*expired/i.test(raw)) ||
+    /sign in to opendesign/i.test(raw) ||
     (/opendesign/i.test(raw) && /\bHTTP\s*401\b/i.test(raw))
   ) {
-    return formatByErrorCode('auth_expired', raw, isZh);
+    return formatByErrorCode('auth_expired', raw, locale);
   }
 
   // 4. Rate Limit (429)
   if (/\bHTTP\s*429\b|rate[_\s]*limit|too[_\s]*many[_\s]*requests|quota\s*exceeded/i.test(raw)) {
-    return formatByErrorCode('rate_limited', raw, isZh);
+    return formatByErrorCode('rate_limited', raw, locale);
   }
 
   // 5. Local FFmpeg / H3 / ComfyUI / SGLang (checked BEFORE cloud 502/503 so local server errors stay accurate)
@@ -303,9 +314,7 @@ export function formatUserError(
 
   // 8. Timeout
   if (/timed\s*out|timeout\b|AbortError/i.test(raw)) {
-    return isZh
-      ? '生成超时，请点击重试（未生成结果不会扣费）'
-      : 'Generation timed out. Please try again (incomplete runs are not charged).';
+    return getTranslations(locale).settings.timeoutCheckTask;
   }
 
   // 9. Empty Assets / Missing task_id
@@ -406,8 +415,11 @@ export function formatUserError(
   }
 
   // 17. BYOK Provider Errors
+  if (/\bstill\s+billing\b/i.test(raw)) {
+    return getTranslations(locale).settings.providerBillingOpen;
+  }
   if (byokProvider) {
-    if (/\bHTTP\s*(401|403)\b|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
+    if (/\bHTTP\s*(401|403)\b|\berror\s*\(\s*(401|403)\s*\)|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
       return isZh
         ? `${byokProvider} API Key 无效或无权限，请在「设置 → 模型服务」核对`
         : `Invalid or unauthorized ${byokProvider} API key. Check Settings → Model Providers.`;

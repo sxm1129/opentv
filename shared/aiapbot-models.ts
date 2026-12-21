@@ -6,25 +6,10 @@ export const AIAPBOT_MANIFEST_VERSION = 1;
 export const AIAPBOT_DEFAULT_TEXT_MODEL = 'lf/deepseek-v4-flash';
 export const AIAPBOT_DEFAULT_IMAGE_MODEL = 'lf/minimax-h3-image-pro';
 export const AIAPBOT_DEFAULT_AUDIO_MODEL = 'lf/voxcpm2';
-export const AIAPBOT_PORTAL_PRICE_LABEL = [
-  String.fromCharCode(0x4ee5),
-  ' Portal ',
-  String.fromCharCode(0x4e3a),
-  String.fromCharCode(0x51c6),
-].join('');
+export const AIAPBOT_PORTAL_PRICE_LABEL = 'See Portal';
 
 /** Locked H3 reference price. CNY stays in this label and never enters estimatedCostUsd. */
-export const AIAPBOT_H3_PRICE_LABEL = [
-  '¥0.385/',
-  String.fromCharCode(0x79d2),
-  ' ',
-  String.fromCharCode(0x00b7),
-  ' ',
-  String.fromCharCode(0x4ee5),
-  ' Portal ',
-  String.fromCharCode(0x4e3a),
-  String.fromCharCode(0x51c6),
-].join('');
+export const AIAPBOT_H3_PRICE_LABEL = '¥0.385/s · See Portal';
 
 export type AiapbotModality = 'text' | 'image' | 'video' | 'audio';
 

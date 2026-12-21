@@ -183,7 +183,7 @@ export async function generateFalMedia(opts: {
       if (statusRes.status >= 500 || statusRes.status === 429) continue;
       throw providerHttpError({
         status: statusRes.status, message: `fal status poll HTTP ${statusRes.status}`, providerId: 'fal', providerKind: 'fal',
-        taskId: submitted.request_id, code: submitted.request_id && statusRes.status === 402 ? 'provider_billing_open' : undefined,
+        taskId: submitted.request_id, code: statusRes.status === 402 ? 'provider_billing_open' : undefined,
       });
     }
     const statusJson = (await statusRes.json()) as { status?: string; error?: unknown };
@@ -198,7 +198,7 @@ export async function generateFalMedia(opts: {
       if (!res.ok) {
         throw providerHttpError({
           status: res.status, message: `fal result fetch HTTP ${res.status}`, providerId: 'fal', providerKind: 'fal',
-          taskId: submitted.request_id, code: submitted.request_id && res.status === 402 ? 'provider_billing_open' : undefined,
+          taskId: submitted.request_id, code: res.status === 402 ? 'provider_billing_open' : undefined,
         });
       }
       const resultJson = await res.json();

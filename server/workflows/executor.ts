@@ -17,7 +17,7 @@ import { captureEnding, filmSequence, noteEnding, priorState, productionSequence
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
-import { MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
+import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -2635,7 +2635,7 @@ export class WorkflowExecutor {
         const extraTakes: NodeTake[] = [];
 
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
-          priorDispatch ||= !!options.externalMcp && dispatched;
+          priorDispatch ||= dispatched || savedRefs.length > 0;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
           const batchSeed =
@@ -2773,7 +2773,7 @@ export class WorkflowExecutor {
         const sharedQueueTicket =
           options.queueTicket ?? (batchCount > 1 ? getOpenDesignVideoQueue().allocateTicket() : undefined);
         for (let batchIdx = 0; batchIdx < batchCount; batchIdx++) {
-          priorDispatch ||= !!options.externalMcp && dispatched;
+          priorDispatch ||= dispatched || savedRefs.length > 0;
           trace.move('generate');
           priorVideoTake ||= extraTakes.length > 0;
           dispatched = priorVideoTake || !this.providers.checksDispatch;
@@ -3364,14 +3364,14 @@ export class WorkflowExecutor {
         : error instanceof Error
           ? error.message
           : String(error);
-      // Only definite submit rejections can release a dispatched operation.
-      const rejected = (error instanceof OpenDesignMediaError || error instanceof LinkError)
-        && [400, 401, 402, 403, 429].includes(error.status ?? 0);
-      const rejectionCode = rejected
+      // Only definite pre-acceptance rejections can release a dispatched operation.
+      const byok = byokRejectionState(error, Boolean(videoOrder));
+      const od = (error instanceof OpenDesignMediaError || error instanceof LinkError) && [400, 401, 402, 403, 429].includes(error.status ?? 0);
+      const rejected = od || byok.rejected;
+      const rejectionCode = byok.code ?? (od
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
-          ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined)
-        : undefined;
-      if (claimed && !priorDispatch && !priorVideoTake && ((!dispatched && !videoOrder) || error instanceof MissingProviderCredentialsError || rejected)) {
+          ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined) : undefined);
+      if (claimed && !priorDispatch && !priorVideoTake && !videoOrder && (!dispatched || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {
