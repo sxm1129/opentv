@@ -1,0 +1,80 @@
+import { createHash } from 'node:crypto';
+import type { ImageOrder } from '../../shared/image-order.ts';
+import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
+import {
+  aiapbotHeaders, aiapbotPortalError, cancelResponseBody, imageBuffers, readJson, readStatus, type AiapbotFetch,
+} from './aiapbot-http.ts';
+import { VideoRecoveryAccessError } from './errors.ts';
+
+const IN_PROGRESS = new Set(['queued', 'running', 'processing', 'pending']);
+const SUCCESS = new Set(['succeeded']);
+const TERMINAL = new Set(['failed', 'cancelled', 'canceled']);
+const imageTaskKeys = new WeakMap<Map<string, Promise<string>>, Map<string, Set<string>>>();
+
+export function recordImageTaskKey(accepted: Map<string, Promise<string>>, taskId: string, key: string) {
+  let byId = imageTaskKeys.get(accepted);
+  if (!byId) { byId = new Map(); imageTaskKeys.set(accepted, byId); }
+  let keys = byId.get(taskId);
+  if (!keys) { keys = new Set(); byId.set(taskId, keys); }
+  keys.add(key);
+}
+
+export function clearImageTaskKeys(accepted: Map<string, Promise<string>>, taskId: string) {
+  const byId = imageTaskKeys.get(accepted);
+  const keys = byId?.get(taskId);
+  if (!keys) return;
+  for (const key of keys) accepted.delete(key);
+  byId?.delete(taskId);
+}
+
+function accountHash(apiKey: string): string {
+  return createHash('sha256').update(apiKey.trim()).digest('hex');
+}
+
+export async function recoverAiapbotImage(
+  order: Pick<ImageOrder, 'taskId' | 'providerId' | 'accountHash' | 'status'>,
+  apiKey: string | undefined,
+  update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>,
+  options: { request?: AiapbotFetch; signal?: AbortSignal } = {},
+): Promise<Array<{ buffer: Buffer; mimeType: string }> | undefined> {
+  if (order.providerId !== 'aiapbot') throw new Error('Aiapbot cannot recover this image order.');
+  const key = apiKey?.trim();
+  if (!key) throw new VideoRecoveryAccessError(401);
+  if (accountHash(key) !== order.accountHash) throw new VideoRecoveryAccessError(403);
+  const request = options.request ?? fetch;
+  const signal = options.signal ?? AbortSignal.timeout(60_000);
+  const response = await request(`${AIAPBOT_BASE_URL}/images/jobs/${encodeURIComponent(order.taskId)}`, {
+    method: 'GET', headers: aiapbotHeaders(key, true), signal,
+  });
+  if (!response.ok) {
+    await cancelResponseBody(response);
+    if (response.status === 402) throw aiapbotPortalError(order.taskId);
+    if (order.status !== 'succeeded') await update('pending');
+    return undefined;
+  }
+  const body = await readJson(response, key);
+  const status = readStatus(body).trim().toLowerCase();
+  if (TERMINAL.has(status)) {
+    await update('failed');
+    return undefined;
+  }
+  if (IN_PROGRESS.has(status)) {
+    if (order.status !== 'succeeded') await update('pending');
+    return undefined;
+  }
+  if (SUCCESS.has(status)) {
+    await update('succeeded');
+    const outputs = await imageBuffers(options.request, body, key, signal, undefined, order.taskId);
+    if (!outputs.length) throw new Error('Aiapbot image job succeeded without image data.');
+    return outputs;
+  }
+  if (!status) {
+    const outputs = await imageBuffers(options.request, body, key, signal, undefined, order.taskId);
+    if (outputs.length) {
+      await update('succeeded');
+      return outputs;
+    }
+  }
+  if (order.status !== 'succeeded') await update('pending');
+  return undefined;
+}

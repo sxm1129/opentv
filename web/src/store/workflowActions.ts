@@ -650,6 +650,27 @@ export async function recoverVideoOrder(
   }
 }
 
+export async function recoverImageOrder(ctx: WorkflowActionContext, orderId: string): Promise<void> {
+  const { store, applyRemoteCanvas, flushBeforeMutation } = ctx;
+  const get = store.getState;
+  const project = get().getActiveProject();
+  const order = project?.imageOrders?.find(o => o.id === orderId);
+  if (!project || !order || !await flushBeforeMutation(project.id, order.canvasId)) return;
+  const copy = getTranslations(get().locale).settings;
+  try {
+    const result = await api.recoverImageOrder(project.id, orderId);
+    if (result.canvas) { applyRemoteCanvas(project.id, order.canvasId, result.canvas); void get().refreshProjectAssets(project.id); }
+    if (result.status === 'pending') get().pushToast(copy.imageProcessing, 'info');
+    else if (result.status === 'failed') get().pushToast(copy.imageFailed, 'warning');
+    else if (result.status === 'saved') get().pushToast(copy.imageRecovered, 'success');
+    else get().pushToast(copy.imageRecoveryError, 'warning');
+  } catch (err) {
+    get().pushToast(err instanceof Error ? err.message : copy.imageRecoveryError, 'error');
+  } finally {
+    void get().refreshProjects();
+  }
+}
+
 export async function cancelJob(
   ctx: WorkflowActionContext,
   jobId: string,

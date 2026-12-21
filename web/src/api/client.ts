@@ -637,23 +637,10 @@ export const api = {
     return request<{ result?: T }>(`/jobs/${encodeURIComponent(job.id)}?projectId=${encodeURIComponent(job.projectId)}`, { cache: 'no-store' });
   },
 
-  async listJobs(projectId: string): Promise<WorkflowJob[]> {
-    const data = await request<unknown>(`/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' });
-    return unwrap<WorkflowJob[]>(data, 'jobs');
-  },
-
-  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; waitTimedOut?: boolean | 'needs_reconciliation'; canvas?: CanvasDocument }> {
-    return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, {
-      method: 'POST', body: '{}',
-    });
-  },
-
-  async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> {
-    return request(`/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-  },
+  async listJobs(projectId: string): Promise<WorkflowJob[]> { return unwrap<WorkflowJob[]>(await request<unknown>(`/jobs?projectId=${encodeURIComponent(projectId)}`, { cache: 'no-store' }), 'jobs'); },
+  async recoverVideoOrder(projectId: string, orderId: string): Promise<{ status: string; waitTimedOut?: boolean | 'needs_reconciliation'; canvas?: CanvasDocument }> { return request(`/projects/${encodeURIComponent(projectId)}/video-orders/${encodeURIComponent(orderId)}/recover`, { method: 'POST', body: '{}' }); },
+  async recoverImageOrder(projectId: string, orderId: string): Promise<{ status: string; waitTimedOut?: boolean; canvas?: CanvasDocument }> { return request(`/projects/${encodeURIComponent(projectId)}/image-orders/${encodeURIComponent(orderId)}/recover`, { method: 'POST', body: '{}' }); },
+  async cancelJob(jobId: string, projectId: string): Promise<{ ok?: boolean; job?: WorkflowJob }> { return request(`/jobs/${encodeURIComponent(jobId)}/cancel?projectId=${encodeURIComponent(projectId)}`, { method: 'POST', body: JSON.stringify({}) }); },
 
   async selectNodeTake(
     projectId: string,

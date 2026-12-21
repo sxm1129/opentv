@@ -28,6 +28,7 @@ import {
   readId, readJson, readStatus, readVideoUrl, redactAiapbotError, submitSignal, type AiapbotFetch,
 } from './aiapbot-http.ts';
 import { SAFE_DOWNLOAD_LIMITS } from './safe-download.ts';
+import { clearImageTaskKeys, recordImageTaskKey } from './aiapbot-images.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import { MissingProviderCredentialsError, VideoPendingError, VideoRecoveryAccessError } from './errors.ts';
@@ -511,78 +512,87 @@ export async function generateAiapbotImage(
   const request = options.request ?? fetch;
   const clock = options.clock ?? defaultClock;
   const signal = pollSignal(req.signal, options.clock, IMAGE_POLL_BUDGET_MS + 30_000);
+  const accountHash = aiapbotAccountHash(req.apiKey);
+  const resume = req.resumeImageOrder?.taskId?.trim() ? req.resumeImageOrder : undefined;
+  if (resume && resume.accountHash !== accountHash) throw new VideoRecoveryAccessError(403);
   signal.throwIfAborted();
-  const references: string[] = [];
-  for (const reference of req.referenceImages ?? []) {
-    references.push(await encodeMedia(reference, req.apiKey));
-  }
-  const payload = JSON.stringify({
-    model: model.id, prompt: req.prompt,
-    ...(references.length === 1 ? { image: references[0] } : {}),
-    ...(references.length > 1 ? { image: references } : {}),
-  });
   const readImages = (body: unknown, taskId?: string) => imageBuffers(options.request, body, req.apiKey, signal, req.prompt, taskId);
-  const submit = async (): Promise<AiapbotImageSubmit> => {
-    const response = await request(`${baseUrl}/images/generations`, {
-      method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: payload, signal: submitSignal(options.clock),
-    });
-    const body = await readJson(response, req.apiKey, req.prompt);
-    if (!response.ok) throw httpError(response.status, body, req.apiKey, req.prompt);
-    return { id: readId(body) || undefined, body };
-  };
-  const syncOutputs = async (body: unknown) => {
-    const outputs = await readImages(body);
-    if (!outputs.length) throw new Error('Aiapbot image response did not include image data.');
-    return { outputs };
-  };
   const accepted = options.tasks;
-  const key = accepted ? imageTaskKey(req, baseUrl, payload) : '';
-  const inflight = accepted && key ? inflightImageMap(accepted) : undefined;
-  let task = key ? accepted?.get(key) : undefined;
-  const isCurrentTask = () => task !== undefined && accepted?.get(key) === task;
-  const forget = () => { if (isCurrentTask()) accepted?.delete(key); };
+  let key = '';
+  let task: Promise<string> | undefined;
+  let forget = async () => {};
+  let isCurrentTask = () => true;
   let id: string;
   let current: unknown;
-  let existing = !task ? inflight?.get(key) : undefined;
-  if (!task && !existing) {
-    signal.throwIfAborted();
-    await req.beforeDispatch?.();
-    signal.throwIfAborted();
-    task = key ? accepted?.get(key) : undefined;
-    existing = !task ? inflight?.get(key) : undefined;
-  }
-  if (task) {
-    id = await raceAbort(task, signal);
-  } else if (existing) {
-    const submitted = await raceAbort(existing, signal);
-    if (!submitted.id) return syncOutputs(submitted.body);
-    id = submitted.id;
-    task = accepted?.get(key);
-  } else if (accepted && inflight) {
-    const tracked = submit().then((result) => {
-      if (result.id) {
-        task = Promise.resolve(result.id);
-        rememberTask(accepted, key, task);
-      }
-      return result;
-    }).finally(() => {
-      if (inflight.get(key) === tracked) inflight.delete(key);
-    });
-    // fail-open: detached submit stays observed by active waiters and inflight cleanup.
-    void tracked.catch(() => {});
-    inflight.set(key, tracked);
-    const submitted = await raceAbort(tracked, signal);
-    if (!submitted.id) return syncOutputs(submitted.body);
-    id = submitted.id;
-    current = submitted.body;
+  if (resume) {
+    id = resume.taskId.trim();
+    forget = async () => { if (accepted) clearImageTaskKeys(accepted, id); };
   } else {
-    const submitted = await raceAbort(submit(), signal);
-    if (!submitted.id) return syncOutputs(submitted.body);
-    id = submitted.id;
-    current = submitted.body;
+    const references: string[] = [];
+    for (const reference of req.referenceImages ?? []) references.push(await encodeMedia(reference, req.apiKey));
+    const payload = JSON.stringify({ model: model.id, prompt: req.prompt, ...(references.length === 1 ? { image: references[0] } : {}), ...(references.length > 1 ? { image: references } : {}) });
+    const submit = async (): Promise<AiapbotImageSubmit> => {
+      const response = await request(`${baseUrl}/images/generations`, { method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: payload, signal: submitSignal(options.clock) });
+      const body = await readJson(response, req.apiKey, req.prompt);
+      if (!response.ok) throw httpError(response.status, body, req.apiKey, req.prompt);
+      return { id: readId(body) || undefined, body };
+    };
+    const syncOutputs = async (body: unknown) => {
+      const outputs = await readImages(body);
+      if (!outputs.length) throw new Error('Aiapbot image response did not include image data.');
+      return { outputs };
+    };
+    key = accepted ? imageTaskKey(req, baseUrl, payload) : '';
+    const inflight = accepted && key ? inflightImageMap(accepted) : undefined;
+    task = key ? accepted?.get(key) : undefined;
+    isCurrentTask = () => task !== undefined && accepted?.get(key) === task;
+    forget = async () => { if (isCurrentTask()) accepted?.delete(key); };
+    let existing = !task ? inflight?.get(key) : undefined;
+    if (!task && !existing) {
+      signal.throwIfAborted();
+      await req.beforeDispatch?.();
+      signal.throwIfAborted();
+      task = key ? accepted?.get(key) : undefined;
+      existing = !task ? inflight?.get(key) : undefined;
+    }
+    if (task) {
+      id = await raceAbort(task, signal);
+    } else if (existing) {
+      const submitted = await raceAbort(existing, signal);
+      if (!submitted.id) return syncOutputs(submitted.body);
+      id = submitted.id;
+      task = accepted?.get(key);
+    } else if (accepted && inflight) {
+      const tracked = submit().then((result) => {
+        if (result.id) {
+          task = Promise.resolve(result.id); rememberTask(accepted, key, task); recordImageTaskKey(accepted, result.id, key);
+          // fail-open: caller already aborted; keep detached receipt write best-effort without poisoning shared waiters.
+          if (signal.aborted) void req.onImageReceipt?.({ taskId: result.id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true })?.catch(() => {});
+        }
+        return result;
+      }).finally(() => { if (inflight.get(key) === tracked) inflight.delete(key); });
+      // fail-open: detached submit stays observed by active waiters and inflight cleanup.
+      void tracked.catch(() => {});
+      inflight.set(key, tracked);
+      const submitted = await raceAbort(tracked, signal);
+      if (!submitted.id) return syncOutputs(submitted.body);
+      id = submitted.id;
+      current = submitted.body;
+    } else {
+      const submitted = await raceAbort(submit(), signal);
+      if (!submitted.id) return syncOutputs(submitted.body);
+      id = submitted.id;
+      current = submitted.body;
+    }
+    await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', ...(signal.aborted ? { waitTimedOut: true } : {}) });
+    if (signal.aborted) { await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true }); throw billingStillOpen(id, 'image'); }
   }
-  const unresolved = () => isCurrentTask() ? billingStillOpen(id, 'image')
-    : new Error(`Aiapbot image task ${id} may still be running. Check the task before resubmitting.`);
+  let imageSucceeded = false;
+  let skipWait = Boolean(resume);
+  const unresolved = async () => {
+    if (isCurrentTask() && !imageSucceeded) await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true });
+    return isCurrentTask() ? billingStillOpen(id, 'image') : new Error(`Aiapbot image task ${id} may still be running. Check the task before resubmitting.`);
+  };
   const started = clock.now();
   let serverErrors = 0;
   let initial = current !== undefined;
@@ -592,42 +602,40 @@ export async function generateAiapbotImage(
       signal.throwIfAborted();
       const kind = classifyStatus(currentStatus);
       if (kind === 'terminal') {
-        forget();
+        await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'failed' });
+        await forget();
         throw new Error(`Aiapbot image job ${id} did not complete (${currentStatus}).`);
       }
+      if (kind === 'success') { await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'succeeded' }); imageSucceeded = true; }
       if (initial || kind === 'success') {
         initial = false;
         const outputs = await readImages(current, id);
         if (outputs.length) {
-          forget();
+          if (!imageSucceeded) await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'succeeded' });
+          imageSucceeded = true; await forget();
           return { predictionId: id, outputs };
         }
         if (kind === 'success') throw new Error('Aiapbot image job succeeded without image data.');
       }
-      if (kind === 'unknown' || clock.now() - started > IMAGE_POLL_BUDGET_MS) throw unresolved();
-      await clock.wait(POLL_INTERVAL_MS, signal);
-      const polled = await request(`${baseUrl}/images/jobs/${encodeURIComponent(id)}`, {
-        method: 'GET',
-        headers: aiapbotHeaders(req.apiKey, true),
-        signal,
-      });
+      if (kind === 'unknown' || clock.now() - started > IMAGE_POLL_BUDGET_MS) throw await unresolved();
+      if (skipWait) skipWait = false; else await clock.wait(POLL_INTERVAL_MS, signal);
+      const polled = await request(`${baseUrl}/images/jobs/${encodeURIComponent(id)}`, { method: 'GET', headers: aiapbotHeaders(req.apiKey, true), signal });
       if (polled.status >= 500) {
-        serverErrors += 1;
-        await cancelResponseBody(polled);
-        if (serverErrors >= POLL_5XX_LIMIT) throw unresolved();
+        serverErrors += 1; await cancelResponseBody(polled);
+        if (serverErrors >= POLL_5XX_LIMIT) throw await unresolved();
         continue;
       }
-      current = await readJson(polled, req.apiKey, req.prompt);
+      try { current = await readJson(polled, req.apiKey, req.prompt); } catch (err) { if (!imageSucceeded && !signal.aborted) await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true }); throw err; }
       if (!polled.ok) {
-        if (polled.status === 402) throw aiapbotPortalError(id);
-        throw unresolved();
+        if (polled.status === 402) { if ((!accepted || isCurrentTask()) && !imageSucceeded) await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true }); throw aiapbotPortalError(id); }
+        throw await unresolved();
       }
       currentStatus = readStatus(current);
       // Let status-less poll payloads try readImages before falling through to unresolved().
       initial = !currentStatus;
     }
   } catch (error) {
-    if (signal.aborted) throw unresolved();
+    if (signal.aborted) throw await unresolved();
     throw error;
   }
 }

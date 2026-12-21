@@ -5,10 +5,12 @@ import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
 import { Button } from 'open-design-ui/button';
 import { normalizeImageMode } from '@shared/node-validation';
+import { outstandingImageOrder } from '@shared/image-order';
 import type { CanvasNodeData } from '@shared/types';
 import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';
 import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
 import {
   formatShortModelName,
   getEmptyMediaNodeLayout,
@@ -29,9 +31,14 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const defaultModels = useAppStore((s) => s.userSettings.defaultModels);
   const updateNode = useAppStore((s) => s.updateNode);
   const selectNode = useAppStore((s) => s.selectNode);
+  const recoverImageOrder = useAppStore((s) => s.recoverImageOrder);
+  const order = useAppStore((s) => s.activeCanvasId ? outstandingImageOrder(s.getActiveProject(), s.activeCanvasId, id) : undefined);
+  const showOrder = Boolean(order);
+  const t = useI18n();
   const isZh = locale === 'zh-CN';
 
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const [checking, setChecking] = useState(false);
   const [naturalDims, setNaturalDims] = useState<{ url: string; width: number; height: number; scaled: boolean } | null>(null);
 
   const take = activeVisualTake(nodeData);
@@ -122,6 +129,16 @@ export const ImageNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       eyebrowRight={eyebrowRight}
       layoutSignature={`${width}:${cssAspect}`}
     >
+      {showOrder && order && nodeData.status !== 'running' && (
+        <div role="status" className="nodrag" style={{ padding: 'var(--od-space-12)', overflowWrap: 'anywhere', fontSize: 'var(--od-text-sm)' }}>
+          <div>{order.status === 'pending' ? t.settings.imagePending : t.settings.imageReady}</div>
+          <div className="otv-muted">{order.taskId}</div>
+          <Button type="button" size="sm" variant="secondary" disabled={checking} data-testid="check-image-task"
+            onClick={async e => { e.stopPropagation(); setChecking(true); try { await recoverImageOrder(order.id); } finally { setChecking(false); } }}>
+            {order.status === 'pending' ? t.settings.imageQuery : t.settings.imageRecover}
+          </Button>
+        </div>
+      )}
       {imgUrl ? (
         <div
           className="otv-media-stage"

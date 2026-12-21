@@ -102,17 +102,11 @@ import {
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl } from '../../shared/aiapbot-models.ts';
-import { aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts';
-import type { FrameReviewRequest } from '../remake/keyframe-review.ts';
-import { READER } from '../remake/episode-video.ts';
-import type { TakeReviewer } from '../remake/take-observer.ts';
-import { estimateTextToMediaUsd } from './media-estimate.ts';
-import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
-import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts';
-import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
-import { checkProviderSupport, localFallback } from './provider-support.ts';
-import { localH3Model, routedH3Model } from './local-video-models.ts';
-import { localFailure } from './local-diagnostics.ts';
+import { aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts'; import { recoverAiapbotImage } from './aiapbot-images.ts';
+import type { FrameReviewRequest } from '../remake/keyframe-review.ts'; import { READER } from '../remake/episode-video.ts'; import type { TakeReviewer } from '../remake/take-observer.ts';
+import { estimateTextToMediaUsd } from './media-estimate.ts'; import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
+import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts'; import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
+import { checkProviderSupport, localFallback } from './provider-support.ts'; import { localH3Model, routedH3Model } from './local-video-models.ts'; import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
   DEFAULT_LOCAL_H3_URL,
@@ -202,12 +196,13 @@ export interface ImageGenerationRequest {
   resumeScope?: string;
   onProgress?: (status: string) => void | Promise<void>;
   onProgressUpdate?: (progress: number, message?: string) => void;
+  onImageReceipt?: (receipt: import('../../shared/image-order.ts').ImageReceipt) => Promise<void>; resumeImageOrder?: { taskId: string; accountHash: string };
   signal?: AbortSignal;
 }
 
 export type WorkflowImageInput<Ratio extends string = string> = Pick<ImageGenerationRequest,
   'beforeDispatch' | 'requiredProviderId' | 'model' | 'providerId' | 'prompt' | 'negativePrompt' |
-  'resolution' | 'background' | 'outscale' | 'consistencyImagePaths' | 'mode' | 'idempotencyKey' | 'resumeScope' | 'signal'
+  'resolution' | 'background' | 'outscale' | 'consistencyImagePaths' | 'mode' | 'idempotencyKey' | 'resumeScope' | 'onImageReceipt' | 'resumeImageOrder' | 'signal'
 > & {
   aspectRatio?: Ratio;
   imagePaths?: string[];
@@ -2816,13 +2811,13 @@ export class ProviderService {
       hasReferenceImages: Boolean(req.referenceImages?.length),
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
+    if (req.resumeImageOrder && provider.kind !== 'aiapbot') throw new NodeValidationError(`Open Aiapbot image task ${req.resumeImageOrder.taskId} is still pending. Recover it or switch back to Aiapbot before submitting.`);
     checkProviderSupport(provider, 'image', model.id);
     req = { ...req, referenceImages: withConsistencyImages(model, provider, req.referenceImages, req.consistencyImagePaths) };
     if (req.referenceImages?.length) assertImageReferenceSupport(model, provider, req.mode);
     // OpenDesign validates the catalog and uploads references before submitting a task.
     if (provider.kind !== 'opendesign-account' && provider.kind !== 'aiapbot') await req.beforeDispatch?.();
-
-    if (req.referenceImages?.length && provider.kind !== 'openai-compatible') {
+    if (req.referenceImages?.length && provider.kind !== 'openai-compatible' && !(provider.kind === 'aiapbot' && req.resumeImageOrder)) {
       for (const ref of req.referenceImages) {
         await validateProviderMediaInput(ref, 'image', { signal: req.signal });
       }
@@ -2993,6 +2988,9 @@ export class ProviderService {
       return buffer;
     }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
+  }
+  async recoverImage(order: import('../../shared/image-order.ts').ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>) {
+    const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot'); return recoverAiapbotImage(order, provider?.apiKey, update);
   }
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
@@ -3642,7 +3640,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         referenceImages: input.imagePaths,
         consistencyImagePaths: input.consistencyImagePaths,
         extraParams: input.seed !== undefined ? { seed: input.seed } : undefined,
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: input.idempotencyKey, onImageReceipt: input.onImageReceipt, resumeImageOrder: input.resumeImageOrder,
         onProgressUpdate: input.onProgress
           ? (pct, message) => {
               imgDirectProgress = true;
@@ -3673,7 +3671,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       };
     },
 
-    recoverVideo: service.recoverVideo.bind(service),
+    recoverVideo: service.recoverVideo.bind(service), recoverImage: service.recoverImage.bind(service),
     async isOpenDesignVideo(node: CanvasNode, signal?: AbortSignal) {
       if (node.type !== 'video') return false;
       const rawModel = node.data.model?.trim() || '';

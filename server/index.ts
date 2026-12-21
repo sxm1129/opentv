@@ -1561,9 +1561,8 @@ export async function createServer(
   });
 
   api.post('/projects/:id/video-orders/:orderId/recover', async c => {
-    const result = await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId'));
-    return assetResponse(c, result);
-  });
+    return assetResponse(c, await executor.recoverVideoOrder(c.req.param('id'), c.req.param('orderId')));
+  }); api.post('/projects/:id/image-orders/:orderId/recover', async c => assetResponse(c, await executor.recoverImageOrder(c.req.param('id'), c.req.param('orderId'))));
 
   async function checkRun(c: Context, projectId: string, canvasId: string, scope: ReturnType<typeof parseWorkflowScope>, revision: unknown) {
     if (!revision || typeof revision !== 'string') throw new NodeValidationError('Check the canvas revision again.');

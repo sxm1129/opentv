@@ -3,20 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { FileCache } from '../file-cache.ts';
 import { pipeline } from 'node:stream/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
-import {
-  type FileHandle,
-  copyFile,
-  link,
-  open,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { type FileHandle, copyFile, link, open, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { clientImageOrders, mergeImageOrder, type ImageOrder } from '../../shared/image-order.ts';
 import os from 'node:os';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -417,12 +405,9 @@ async function writeNewCanvas(file: string, canvas: CanvasDocument) {
 
 // Recovery identity and guarded execution state stay on the server.
 export function clientProject(project: ProjectMetadata) {
-  if (!project.videoOrders) return project;
-  return {
-    ...project,
-    videoOrders: project.videoOrders.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take }) =>
-      ({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take: { modelId: take?.modelId } })),
-  };
+  if (!project.videoOrders && !project.imageOrders) return project;
+  const videoOrders = project.videoOrders?.map(({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take }) => ({ id, jobId, taskId, workspaceId, canvasId, nodeId, status, waitTimedOut, actualCostUsd, inputKey, supersededBy, take: { modelId: take?.modelId } }));
+  return { ...project, ...(videoOrders ? { videoOrders } : {}), ...(project.imageOrders ? { imageOrders: clientImageOrders(project.imageOrders) } : {}) };
 }
 
 export interface UserDataScope {
@@ -770,16 +755,17 @@ export class ProjectStore {
         ...project,
         ...patch,
         archivedTakeUsage: project.archivedTakeUsage,
-        totalCostUsd: project.totalCostUsd,
-        videoOrders: project.videoOrders,
-        schemaVersion: PROJECT_SCHEMA_VERSION,
-        id: project.id,
-        rootDir: project.rootDir,
-        updatedAt: new Date().toISOString(),
+        totalCostUsd: project.totalCostUsd, videoOrders: project.videoOrders, imageOrders: project.imageOrders,
+        schemaVersion: PROJECT_SCHEMA_VERSION, id: project.id, rootDir: project.rootDir, updatedAt: new Date().toISOString(),
       };
-      this.notifyWrite(project.id);
-      await writeJsonAtomic(path.join(project.rootDir, 'project.json'), updated);
-      return updated;
+      this.notifyWrite(project.id); await writeJsonAtomic(path.join(project.rootDir, 'project.json'), updated); return updated;
+    });
+  }
+  async recordImageOrder(projectId: string, order: ImageOrder, replaceOwner = false): Promise<ProjectMetadata> {
+    return this.withProjectLock(projectId, async () => {
+      const project = await this.getProject(projectId); const merged = mergeImageOrder(project.imageOrders ?? [], order, replaceOwner);
+      if (!merged.changed) return project; project.imageOrders = merged.orders; project.updatedAt = new Date().toISOString();
+      this.notifyWrite(project.id); await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project); return project;
     });
   }
 

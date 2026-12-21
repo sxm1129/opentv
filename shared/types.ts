@@ -96,7 +96,7 @@ export interface ProjectAdaptationMeta {
 }
 
 export interface ProjectMetadata {
-  videoOrders?: VideoOrder[];
+  videoOrders?: VideoOrder[]; imageOrders?: import('./image-order.ts').ImageOrder[];
   schemaVersion?: number;
   id: string;
   name: string;

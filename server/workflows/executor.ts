@@ -19,6 +19,7 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
+import { findOpenImageOrder, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
@@ -156,7 +157,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     imageEdited?: boolean;
   }>;
 
-  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>;
+  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>; recoverImage?(order: ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>): Promise<Array<{ buffer: Buffer; mimeType: string }> | undefined>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
@@ -2127,6 +2128,9 @@ export class WorkflowExecutor {
     await this.recordVideoOrder(projectId, { ...order, status: 'saved' });
     return { status: 'saved', canvas };
   }
+  recoverImageOrder(projectId: string, orderId: string) {
+    return recoverProjectImageOrder({ store: this.store, providers: this.providers, activeNodeJobs: this.activeNodeJobs, nodeExecutionKey: this.nodeExecutionKey.bind(this), setNodeStatus: this.setNodeStatus.bind(this) as Parameters<typeof recoverProjectImageOrder>[0]['setNodeStatus'], propagateDownstreamStale: this.propagateDownstreamStale.bind(this), emitEvent: (event) => emitEvent(event as Parameters<typeof emitEvent>[0]), validationError: (msg) => new NodeValidationError(msg) }, projectId, orderId);
+  }
 
   async runNode(
     projectId: string,
@@ -2304,7 +2308,7 @@ export class WorkflowExecutor {
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let costUsd: number | undefined;
     let recovering = Boolean(accepted);
-    let videoOrder: VideoOrder | undefined;
+    let videoOrder: VideoOrder | undefined; let imageOrder: ImageOrder | undefined;
     let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
@@ -2638,40 +2642,24 @@ export class WorkflowExecutor {
           priorDispatch ||= dispatched || savedRefs.length > 0;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
-          const batchSeed =
-            effectiveNode.data.seed !== undefined
-              ? effectiveNode.data.seed + batchIdx
-              : undefined;
+          const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
+          const imgScope = batchIdx > 0 ? JSON.stringify([nodeExecKey, batchIdx]) : nodeExecKey;
+          const imgKey = imageOrderInputKey({ resumeScope: imgScope, model: requestedModel, prompt: imagePrompt, mode: effectiveNode.data.mode || imageMode, aspectRatio, resolution: effectiveNode.data.resolution, imagePaths: validationContext.imagePaths, consistencyImagePaths: validationContext.consistencyImagePaths });
+          const imgOrdId = batchCount > 1 ? `${jobId}-b${batchIdx}` : jobId;
+          const latestProj = await this.store.getProject(project.id);
+          const openImg = (!mediaRoute.providerId || mediaRoute.providerId === 'aiapbot') ? findOpenImageOrder(latestProj, canvas.id, nodeId, imgKey, batchIdx) : undefined;
           const res: Awaited<ReturnType<ProviderGatewayLike['generateImage']>> =
             batchIdx === 0 && tail
-              ? {
-                  outputs: [{ buffer: tail, mimeType: 'image/png' }],
-                  model: 'local:previous-frame',
-                  costUsd: 0,
-                }
+              ? { outputs: [{ buffer: tail, mimeType: 'image/png' }], model: 'local:previous-frame', costUsd: 0 }
               : await this.providers.generateImage({
-                  beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined,
-                  model: requestedModel,
-                  ...mediaRoute,
-                  prompt: imagePrompt,
-                  negativePrompt: effectiveNode.data.negativePrompt,
-                  aspectRatio,
-                  resolution: effectiveNode.data.resolution,
-                  background: effectiveNode.data.imageBackground,
-                  outscale: effectiveNode.data.outscale,
-                  imagePaths: validationContext.imagePaths,
-                  consistencyImagePaths: validationContext.consistencyImagePaths,
-                  seed: batchSeed,
-                  mode: effectiveNode.data.mode || imageMode,
-                  resumeScope: batchIdx > 0 ? JSON.stringify([nodeExecKey, batchIdx]) : nodeExecKey,
-                  idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
-                  onProgress: (pct, msg) => {
-                    job = this.upsertJob({
-                      ...job,
-                      progress: Math.max(job.progress ?? 10, Math.min(95, Math.round(pct))),
-                      ...(msg ? { message: msg } : {}),
-                    });
-                  },
+                  beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined, model: requestedModel, ...mediaRoute,
+                  prompt: imagePrompt, negativePrompt: effectiveNode.data.negativePrompt, aspectRatio, resolution: effectiveNode.data.resolution,
+                  background: effectiveNode.data.imageBackground, outscale: effectiveNode.data.outscale, imagePaths: validationContext.imagePaths,
+                  consistencyImagePaths: validationContext.consistencyImagePaths, seed: batchSeed, mode: effectiveNode.data.mode || imageMode,
+                  resumeScope: imgScope, idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
+                  resumeImageOrder: openImg ? { taskId: openImg.taskId, accountHash: openImg.accountHash } : undefined,
+                  onImageReceipt: async (ev) => { const own = guarded && claimed; const ord: ImageOrder = { id: openImg?.id ?? imgOrdId, jobId: own ? jobId : (openImg?.jobId ?? jobId), taskId: ev.taskId, canvasId: canvas.id, nodeId, providerId: 'aiapbot', modelId: ev.modelId, accountHash: ev.accountHash, completionDigest: own ? receipt.completionDigest : openImg?.completionDigest, inputKey: imgKey, prompt: combinedPrompt, aspectRatio, resolution: effectiveNode.data.resolution, mode: effectiveNode.data.mode || imageMode, batchIdx, status: ev.status, waitTimedOut: ev.waitTimedOut, createdAt: openImg?.createdAt ?? startedAt, updatedAt: new Date().toISOString() }; imageOrder = ord; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, ord, own); },
+                  onProgress: (pct, msg) => { job = this.upsertJob({ ...job, progress: Math.max(job.progress ?? 10, Math.min(95, Math.round(pct))), ...(msg ? { message: msg } : {}) }); },
                   signal: controller.signal,
                 });
           usedModel = res.model || requestedModel;
@@ -2722,7 +2710,12 @@ export class WorkflowExecutor {
             });
           }
           anyResultOutputs += res.outputs.length;
-          if (batchIdx < batchCount - 1 && batchRefs.length > 0) {
+          if (batchIdx < batchCount - 1 && imageOrder) {
+            const history = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory ?? [];
+            const take: NodeTake = { id: `take-${imageOrder.id}`, createdAt: imageOrder.createdAt, modelId: usedModel ?? imageOrder.modelId, providerId: usedProviderId, ...(aspectRatio !== undefined ? { aspectRatio } : {}), ...(effectiveNode.data.resolution !== undefined ? { resolution: effectiveNode.data.resolution } : {}), prompt: combinedPrompt, costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0), outputAssets: batchRefs };
+            canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', { takeHistory: [...history, take], activeTakeIndex: history.length, outputAssets: batchRefs }, jobId, revision);
+            await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, { ...imageOrder, status: 'saved' }); imageOrder = undefined;
+          } else if (batchIdx < batchCount - 1 && batchRefs.length > 0) {
             extraTakes.push({
               id: `take-${randomUUID().slice(0, 6)}`,
               createdAt: new Date().toISOString(),
@@ -3209,7 +3202,7 @@ export class WorkflowExecutor {
       const extraTakes = ((updatePatch as Record<string, unknown>).__extraTakes as NodeTake[] | undefined) ?? [];
       delete (updatePatch as Record<string, unknown>).__extraTakes;
       const take: NodeTake = {
-        id: videoOrder?.take.id ?? `take-${randomUUID().slice(0, 6)}`,
+        id: videoOrder?.take.id ?? (imageOrder ? `take-${imageOrder.id}` : `take-${randomUUID().slice(0, 6)}`),
         createdAt: new Date().toISOString(),
         modelId: usedModel,
         providerId: usedProviderId,
@@ -3309,6 +3302,8 @@ export class WorkflowExecutor {
 
       if (videoOrder) {
         await this.recordVideoOrder(project.id, { ...videoOrder, status: 'saved' });
+      } else if (imageOrder) {
+        await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, { ...imageOrder, status: 'saved' });
       } else if (costUsd > 0) {
         const updatedProject = await this.store.addProjectCost(project.id, costUsd);
         emitEvent({
@@ -3365,13 +3360,13 @@ export class WorkflowExecutor {
           ? error.message
           : String(error);
       // Only definite pre-acceptance rejections can release a dispatched operation.
-      const byok = byokRejectionState(error, Boolean(videoOrder));
+      const byok = byokRejectionState(error, Boolean(videoOrder || imageOrder));
       const od = (error instanceof OpenDesignMediaError || error instanceof LinkError) && [400, 401, 402, 403, 429].includes(error.status ?? 0);
       const rejected = od || byok.rejected;
       const rejectionCode = byok.code ?? (od
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined) : undefined);
-      if (claimed && !priorDispatch && !priorVideoTake && !videoOrder && (!dispatched || error instanceof MissingProviderCredentialsError || rejected)) {
+      if (claimed && !priorDispatch && !priorVideoTake && !videoOrder && !imageOrder && (!dispatched || error instanceof MissingProviderCredentialsError || rejected)) {
         await receipt.release();
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {
