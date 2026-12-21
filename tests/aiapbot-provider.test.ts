@@ -25,6 +25,7 @@ import {
 } from '../server/providers/aiapbot.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../server/providers/atlascloud.ts';
 import { createWorkflowProviderAdapter, MissingProviderCredentialsError, ModelUnavailableError, ProviderService } from '../server/providers/store.ts';
+import { VideoPendingError, VideoRecoveryAccessError } from '../server/providers/errors.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   AIAPBOT_BASE_URL,
@@ -365,7 +366,7 @@ test('video result endpoint, poll 5xx, budget, and 402 stay bounded', async () =
     () => generateAiapbotVideo({
       model: 'lf/happywan', apiKey: KEY, prompt: PROMPT, aspectRatio: '16:9', mode: 'text-to-video',
     }, new Map(), { request: failing, clock: clock() }),
-    /still billing/,
+    (err: unknown) => err instanceof VideoPendingError && err.taskId === 'job-fail' && err.timedOut === true,
   );
   assert.equal(failures, 3);
   const leaked = mockFetch(async () => new Response(JSON.stringify({
@@ -397,7 +398,7 @@ test('video result endpoint, poll 5xx, budget, and 402 stay bounded', async () =
       model: 'lf/happywan', apiKey: KEY, prompt: PROMPT, aspectRatio: '16:9', mode: 'text-to-video',
       onReceipt: async (receipt) => { timed.push(receipt); },
     }, new Map(), { request: slow, clock: slowClock }),
-    /still billing/,
+    (err: unknown) => err instanceof VideoPendingError && err.taskId === 'job-slow' && err.timedOut === true,
   );
   assert.equal(timed.at(-1)?.status, 'pending');
   assert.equal(timed.at(-1)?.waitTimedOut, true);
@@ -675,7 +676,7 @@ test('recovery polls the saved task and result downloads do not send the key', a
   assert.equal(callsOf(request).find((call) => call.url.includes('cdn.example'))?.headers.has('authorization'), false);
   await assert.rejects(
     () => recoverAiapbotVideo(order, 'other-key', async () => {}, { request }),
-    /still billing/,
+    (err: unknown) => err instanceof VideoRecoveryAccessError && err.status === 403,
   );
   await assert.rejects(
     () => generateAiapbotVideo({

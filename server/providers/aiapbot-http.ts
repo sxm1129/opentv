@@ -83,6 +83,33 @@ export class AiapbotPortalError extends AiapbotRequestError {
   }
 }
 
+export const AIAPBOT_SUBMIT_TIMEOUT_MS = 90_000;
+
+export function submitSignal(clock?: { now(): number }): AbortSignal {
+  return clock ? new AbortController().signal : AbortSignal.timeout(AIAPBOT_SUBMIT_TIMEOUT_MS);
+}
+
+export function abortReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted.', 'AbortError');
+}
+
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    // fail-open: caller already aborted; observe detached promise settlement to prevent unhandledRejection.
+    void promise.catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(abortReason(signal));
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', abort); resolve(value); },
+      (error) => { signal.removeEventListener('abort', abort); reject(error); },
+    );
+  });
+}
+
 export function aiapbotBillingOpenError(taskId: string, kind = 'video'): ProviderRequestError {
   return new ProviderRequestError({
     status: 409,

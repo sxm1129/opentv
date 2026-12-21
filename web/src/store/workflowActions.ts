@@ -83,7 +83,7 @@ export async function runNode(
     lastOrder.status === 'pending' && !lastOrder.supersededBy);
   // Without that choice the server only checks an unconfirmed order and places nothing.
   const checkOnly = changed && lastOrder?.status === 'pending' && !supersede;
-  if (lastOrder?.waitTimedOut && !changed && (lastOrder.status === 'pending' || lastOrder.status === 'succeeded')) {
+  if (!changed && ((lastOrder?.status === 'pending' && lastOrder.waitTimedOut) || lastOrder?.status === 'succeeded')) {
     return get().recoverVideoOrder(lastOrder.id);
   }
 
@@ -638,8 +638,10 @@ export async function recoverVideoOrder(
       get().pushToast(result.waitTimedOut === 'needs_reconciliation' ? copy.reconciling : copy.processing, 'info');
     } else if (result.status === 'failed') {
       get().pushToast(copy.failed, 'warning');
-    } else {
+    } else if (result.status === 'saved') {
       get().pushToast(copy.recovered, 'success');
+    } else {
+      get().pushToast(copy.recoveryError, 'warning');
     }
   } catch (err) {
     get().pushToast(err instanceof Error ? err.message : copy.recoveryError, 'error');

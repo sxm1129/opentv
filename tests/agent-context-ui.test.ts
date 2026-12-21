@@ -1038,23 +1038,27 @@ test('OPEND-7403: retry queries a timed out video and requires confirmation for 
     { id: 'shot', type: 'video', position: { x: 0, y: 0 }, data: { prompt: 'Rain', status: 'waiting' } },
   ] };
   const order = { id: 'job-one', taskId: 'vid-one', nodeId: 'shot', canvasId: 'a', status: 'pending', waitTimedOut: true };
+  const toasts: Array<[string, string | undefined]> = [];
   store.setState({
     activeProjectId: 'p', activeCanvasId: 'a', canvases: { 'p:a': canvas },
     projects: [{ id: 'p', videoOrders: [order] }], accountStatus: { signedIn: true }, locale: 'en-US',
-    refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: () => {},
+    refreshProjects: async () => {}, refreshProjectAssets: async () => {}, pushToast: (m: string, kind?: string) => { toasts.push([m, kind]); },
   });
   const calls: string[] = [];
   api.saveCanvas = async (_: string, doc: unknown) => doc;
-  api.recoverVideoOrder = async (_: string, id: string) => { calls.push('check ' + id); return { status: 'pending' }; };
+  api.recoverVideoOrder = async (_: string, id: string) => { calls.push('check ' + id); return { status: order.status === 'succeeded' ? 'succeeded' : 'pending' }; };
   api.runNode = async (...args: unknown[]) => { calls.push('submit ' + args.at(-1)); return {}; };
   const { runNode } = store.getState();
   await runNode('shot');
   order.status = 'succeeded';
+  order.waitTimedOut = false;
   await runNode('shot');
   assert.deepEqual(calls, ['check job-one', 'check job-one']);
+  assert.equal(toasts.at(-1)?.[1], 'warning');
   const prompts: string[] = [];
   store.setState({ requestConfirmation: (message: string) => { prompts.push(message); return prompts.length === 2; } });
   order.status = 'saved';
+  order.waitTimedOut = true;
   await runNode('shot');
   assert.match(prompts[0], /vid-one.*recovered.*another charge/);
   assert.equal(calls.length, 2);

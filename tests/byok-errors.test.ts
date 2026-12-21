@@ -104,7 +104,7 @@ test('Aiapbot emits ProviderRequestError codes and retains taskId on poll 402 an
     },
   );
 
-  // Poll abort emits billingStillOpen as ProviderRequestError(409, provider_billing_open, taskId).
+  // Poll abort emits VideoPendingError(taskId, true) and maps to 409 video_pending / billing_open tracking.
   const ac = new AbortController();
   let abortCalls = 0;
   await assert.rejects(
@@ -123,12 +123,12 @@ test('Aiapbot emits ProviderRequestError codes and retains taskId on poll 402 an
       },
     ),
     (err: unknown) => {
-      assert.ok(err instanceof ProviderRequestError);
-      assert.equal(err.status, 409);
-      assert.equal(err.code, 'provider_billing_open');
+      assert.ok(err instanceof VideoPendingError);
+      assert.equal(err.timedOut, true);
       assert.equal(err.taskId, 'vid-open');
+      assert.equal(classifyTrackingError(err), 'billing_open');
       assert.deepEqual(operationFailure(err), {
-        status: 409, code: 'provider_billing_open', providerId: 'aiapbot', providerKind: 'aiapbot', taskId: 'vid-open',
+        status: 409, code: 'video_pending', taskId: 'vid-open', timedOut: true,
       });
       return true;
     },

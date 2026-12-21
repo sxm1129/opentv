@@ -19,8 +19,11 @@ import {
   recoverAiapbotVideo,
 } from '../server/providers/aiapbot.ts';
 import { SAFE_DOWNLOAD_LIMITS, SafeDownloadError } from '../server/providers/safe-download.ts';
-import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
-import { WorkflowExecutor } from '../server/workflows/executor.ts';
+import { ProviderService, createWorkflowProviderAdapter } from '../server/providers/store.ts';
+import { VideoPendingError, VideoRecoveryAccessError } from '../server/providers/errors.ts';
+import { OpenDesignMediaError } from '../server/providers/opendesign.ts';
+import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
+import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { AIAPBOT_BASE_URL } from '../shared/aiapbot-models.ts';
 import type { CanvasNode } from '../shared/types.ts';
 
@@ -280,4 +283,297 @@ test('Aiapbot leaves safeDownload dispatcher active by default, bounds /result J
     { request: async () => new Response(speech402.body(), { status: 402 }) },
   ), AiapbotPortalError);
   assert.equal(speech402.count(), 1);
+});
+
+test('S03: detached submit, beforeDispatch dedup, VideoPendingError parity, and readImages outside shared submit', async () => {
+  const media = await validMp4();
+  const fastClock = { now: () => 0, wait: async () => {} };
+
+  // Video: Caller 1 aborts mid-POST; POST resolves in accepted; Caller 2 resumes without beforeDispatch or 2nd POST.
+  const vidPostStarted = Promise.withResolvers<void>();
+  const vidPostFinish = Promise.withResolvers<Response>();
+  const vidAccepted = new Map<string, Promise<string>>();
+  let vidPosts = 0;
+  let vidDispatches = 0;
+  const vidReq = async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/video/generations')) {
+      vidPosts += 1;
+      vidPostStarted.resolve();
+      return vidPostFinish.promise;
+    }
+    if (url.endsWith('/video/jobs/vid-det')) return Response.json({ status: 'succeeded', video_url: 'https://cdn.example/vid-det.mp4' });
+    if (url === 'https://cdn.example/vid-det.mp4') return new Response(new Uint8Array(media), { headers: { 'content-type': 'video/mp4' } });
+    throw new Error(`unexpected ${url}`);
+  };
+  const ac1 = new AbortController();
+  const call1 = generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9',
+    duration: 5, resolution: '480P', idempotencyKey: 'det-v1', signal: ac1.signal,
+    beforeDispatch: async () => { vidDispatches += 1; },
+  }, vidAccepted, { request: vidReq, clock: fastClock });
+  await vidPostStarted.promise;
+  ac1.abort(new DOMException('caller1 cancelled', 'AbortError'));
+  await assert.rejects(() => call1, /AbortError|cancelled/);
+  vidPostFinish.resolve(Response.json({ id: 'vid-det' }));
+  await vidAccepted.values().next().value;
+  const call2 = await generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9',
+    duration: 5, resolution: '480P', idempotencyKey: 'det-v1',
+    beforeDispatch: async () => { vidDispatches += 1; },
+  }, vidAccepted, { request: vidReq, clock: fastClock });
+  assert.equal(call2.predictionId, 'vid-det');
+  assert.equal(vidPosts, 1);
+  assert.equal(vidDispatches, 1);
+
+  // Video poll non-402 non-OK emits waitTimedOut: true and throws VideoPendingError; abort post-succeeded never downgrades.
+  const receipts: Array<{ status?: string; waitTimedOut?: boolean | 'needs_reconciliation' }> = [];
+  await assert.rejects(() => generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P',
+    onReceipt: async (r) => { receipts.push(r); },
+  }, new Map(), {
+    clock: fastClock,
+    request: async (input) => String(input).endsWith('/video/generations') ? Response.json({ id: 'vid-403' }) : new Response('denied', { status: 403 }),
+  }), (err: unknown) => err instanceof VideoPendingError && err.taskId === 'vid-403' && err.timedOut === true);
+  assert.deepEqual(receipts.map(r => [r.status, r.waitTimedOut]), [['pending', undefined], ['pending', true]]);
+
+  const postAc = new AbortController();
+  const postReceipts: Array<{ status?: string; waitTimedOut?: boolean | 'needs_reconciliation' }> = [];
+  await assert.rejects(() => generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'pan', mode: 'text-to-video', aspectRatio: '16:9', duration: 5, resolution: '480P',
+    signal: postAc.signal, onReceipt: async (r) => { postReceipts.push(r); },
+  }, new Map(), {
+    clock: fastClock,
+    request: async (input) => {
+      const url = String(input);
+      if (url.endsWith('/video/generations')) return Response.json({ id: 'vid-dl-abort' });
+      if (url.endsWith('/video/jobs/vid-dl-abort')) return Response.json({ status: 'succeeded', video_url: 'https://cdn.example/abort.mp4' });
+      postAc.abort(new DOMException('cancel download', 'AbortError'));
+      throw new DOMException('aborted', 'AbortError');
+    },
+  }), (err: unknown) => err instanceof VideoPendingError && err.taskId === 'vid-dl-abort');
+  assert.deepEqual(postReceipts.map(r => r.status), ['pending', 'succeeded']);
+
+  // Image: Caller 1 aborts mid-POST while Caller 2 shares inflight; beforeDispatch runs once; sync readImages stays isolated.
+  const imgTasks = new Map<string, Promise<string>>();
+  const imgStarted = Promise.withResolvers<void>();
+  const imgFinish = Promise.withResolvers<Response>();
+  let imgPosts = 0;
+  let imgDispatches = 0;
+  const imgReq = async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/images/generations')) {
+      imgPosts += 1;
+      imgStarted.resolve();
+      return imgFinish.promise;
+    }
+    return Response.json({ status: 'succeeded', data: [{ b64_json: TINY_PNG.toString('base64') }] });
+  };
+  const iac = new AbortController();
+  const img1 = generateAiapbotImage({
+    model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'cat', idempotencyKey: 'det-img', signal: iac.signal,
+    beforeDispatch: async () => { imgDispatches += 1; },
+  }, { tasks: imgTasks, request: imgReq, clock: fastClock });
+  await imgStarted.promise;
+  const img2 = generateAiapbotImage({
+    model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'cat', idempotencyKey: 'det-img',
+    beforeDispatch: async () => { imgDispatches += 1; },
+  }, { tasks: imgTasks, request: imgReq, clock: fastClock });
+  iac.abort(new DOMException('abort img1', 'AbortError'));
+  await assert.rejects(() => img1, /AbortError|abort img1/);
+  imgFinish.resolve(Response.json({ id: 'img-det', status: 'processing' }));
+  const imgRes = await img2;
+  assert.equal(imgRes.predictionId, 'img-det');
+  assert.equal(imgPosts, 1);
+  assert.equal(imgDispatches, 1);
+
+  const syncTasks = new Map<string, Promise<string>>();
+  const syncStarted = Promise.withResolvers<void>();
+  const syncFinish = Promise.withResolvers<Response>();
+  const syncAc = new AbortController();
+  let dlCalls = 0;
+  const syncReq = async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/images/generations')) {
+      syncStarted.resolve();
+      return syncFinish.promise;
+    }
+    if (++dlCalls === 1) {
+      syncAc.abort(new DOMException('abort dl', 'AbortError'));
+      throw new DOMException('abort dl', 'AbortError');
+    }
+    return new Response(new Uint8Array(TINY_PNG), { headers: { 'content-type': 'image/png' } });
+  };
+  const s1 = generateAiapbotImage({
+    model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'dog', idempotencyKey: 'sync-iso', signal: syncAc.signal,
+  }, { tasks: syncTasks, request: syncReq, clock: fastClock });
+  await syncStarted.promise;
+  const s2 = generateAiapbotImage({
+    model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'dog', idempotencyKey: 'sync-iso',
+  }, { tasks: syncTasks, request: syncReq, clock: fastClock });
+  syncFinish.resolve(Response.json({ data: [{ url: 'https://cdn.example/sync.png' }] }));
+  await assert.rejects(() => s1, /abort dl|AbortError/);
+  assert.equal((await s2).outputs.length, 1);
+});
+
+test('S03: disabled Aiapbot recovery, VideoRecoveryAccessError, no succeeded downgrade, jobId receipt, and actualCostUsd preservation', async (t) => {
+  const media = await validMp4();
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-s03-rec-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const service = new ProviderService(path.join(dir, 'config.json'));
+  await service.upsertProvider({ id: 'opendesign-account', enabled: false });
+  await service.upsertProvider({ id: 'aiapbot', enabled: false, apiKey: KEY });
+  const store = new ProjectStore(path.join(dir, 'projects'));
+  const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+  const { project, canvas } = await store.createProject({ name: 'S03Recover' });
+  const vid: CanvasNode = { id: 'vid', type: 'video', position: { x: 0, y: 0 }, data: { nodeType: 'video', label: 'V', status: 'error', prompt: 'pan' } };
+  await store.updateCanvas(project.id, canvas.id, { nodes: [vid], edges: [] });
+
+  const order = {
+    id: 'job-batch-b1', jobId: 'job-batch', taskId: 'vid-disabled', taskUrl: `${AIAPBOT_BASE_URL}/video/jobs/vid-disabled`,
+    canvasId: canvas.id, nodeId: 'vid', workspaceId: AIAPBOT_ORDER_WORKSPACE, accountHash: aiapbotAccountHash(KEY),
+    status: 'succeeded' as const, actualCostUsd: 0.42,
+    take: { id: 'take-1', createdAt: new Date().toISOString(), modelId: 'lf/happywan', prompt: 'pan', costUsd: 0.42 },
+  };
+  await store.addProjectCost(project.id, 0.42, order);
+  await store.addProjectCost(project.id, 0, { ...order, actualCostUsd: undefined, take: { ...order.take, costUsd: undefined } });
+  const afterMerge = (await store.getProject(project.id)).videoOrders?.[0];
+  assert.equal(afterMerge?.actualCostUsd, 0.42);
+  assert.equal(afterMerge?.take.costUsd, 0.42);
+
+  // Missing key -> 401; wrong key -> 403; succeeded + 503 never calls update('pending').
+  await assert.rejects(() => recoverAiapbotVideo(order, undefined, async () => {}), (err: unknown) => err instanceof VideoRecoveryAccessError && err.status === 401);
+  await assert.rejects(() => recoverAiapbotVideo(order, 'wrong-key', async () => {}), (err: unknown) => err instanceof VideoRecoveryAccessError && err.status === 403);
+  const statuses: string[] = [];
+  await recoverAiapbotVideo(order, KEY, async (s) => { statuses.push(s); }, {
+    request: async () => new Response('down', { status: 503 }),
+  });
+  assert.deepEqual(statuses, []);
+
+  // Disabled Aiapbot provider with matching key recovers and clears pending receipt using order.jobId (not order.id).
+  const receipt = new ExecutionReceipt(project.rootDir, canvas.id, 'vid');
+  await receipt.claim('job-batch');
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/video/jobs/vid-disabled')) return Response.json({ status: 'succeeded', video_url: 'https://cdn.example/disabled.mp4' });
+    if (url === 'https://cdn.example/disabled.mp4') return new Response(new Uint8Array(media), { headers: { 'content-type': 'video/mp4' } });
+    throw new Error(`unexpected ${url}`);
+  });
+  const recovered = await executor.recoverVideoOrder(project.id, order.id);
+  assert.equal(recovered.status, 'saved');
+  assert.equal(await receipt.pendingJob(), undefined);
+  assert.equal((await store.getProject(project.id)).videoOrders?.[0].actualCostUsd, 0.42);
+
+  // Already-saved order still clears pending receipt keyed by order.jobId (not order.id).
+  await receipt.claim('job-batch');
+  assert.equal((await executor.recoverVideoOrder(project.id, order.id)).status, 'saved');
+  assert.equal(await receipt.pendingJob(), undefined);
+});
+
+test('S03 R1: concurrent beforeDispatch TOCTOU, accepted-hit onQueueState, succeeded no-downgrade via executor, and download 401/402/429 pending guard', async (t) => {
+  const media = await validMp4();
+  const fastClock = { now: () => 0, wait: async () => {} };
+
+  // Video concurrent TOCTOU across async beforeDispatch() + accepted-hit onQueueState.
+  const vAccepted = new Map<string, Promise<string>>();
+  const vGate = Promise.withResolvers<void>();
+  let vDispatches = 0;
+  let vPosts = 0;
+  const vReq = async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/video/generations')) { vPosts += 1; return Response.json({ id: 'v-race' }); }
+    if (url.endsWith('/video/jobs/v-race')) return Response.json({ status: 'succeeded', video_url: 'https://cdn.example/vr.mp4' });
+    return new Response(new Uint8Array(media), { headers: { 'content-type': 'video/mp4' } });
+  };
+  const v1 = generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'race', mode: 'text-to-video', aspectRatio: '16:9',
+    duration: 5, resolution: '480P', idempotencyKey: 'v-toctou',
+    beforeDispatch: async () => { vDispatches += 1; await vGate.promise; },
+  }, vAccepted, { request: vReq, clock: fastClock });
+  const v2 = generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'race', mode: 'text-to-video', aspectRatio: '16:9',
+    duration: 5, resolution: '480P', idempotencyKey: 'v-toctou',
+    beforeDispatch: async () => { vDispatches += 1; await vGate.promise; },
+  }, vAccepted, { request: vReq, clock: fastClock });
+  vGate.resolve();
+  const [vr1, vr2] = await Promise.all([v1, v2]);
+  assert.equal(vPosts, 1);
+  assert.equal(vDispatches, 2);
+  assert.equal(vr1.predictionId, 'v-race');
+  assert.equal(vr2.predictionId, 'v-race');
+  const queueStates: string[] = [];
+  let retryDispatches = 0;
+  await generateAiapbotVideo({
+    model: 'lf/happywan', apiKey: KEY, prompt: 'race', mode: 'text-to-video', aspectRatio: '16:9',
+    duration: 5, resolution: '480P', idempotencyKey: 'v-toctou',
+    onQueueState: (s) => { queueStates.push(`${s.status}:${s.reason}`); },
+    beforeDispatch: async () => { retryDispatches += 1; },
+  }, vAccepted, { request: vReq, clock: fastClock });
+  assert.deepEqual(queueStates, ['running:direct']);
+  assert.equal(retryDispatches, 0);
+
+  // Image concurrent TOCTOU across async beforeDispatch().
+  const iTasks = new Map<string, Promise<string>>();
+  const iGate = Promise.withResolvers<void>();
+  let iPosts = 0;
+  const iReq = async (input: string | URL) => {
+    if (String(input).endsWith('/images/generations')) { iPosts += 1; return Response.json({ id: 'i-race', status: 'processing' }); }
+    return Response.json({ status: 'succeeded', data: [{ b64_json: TINY_PNG.toString('base64') }] });
+  };
+  const i1 = generateAiapbotImage({
+    model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'race', idempotencyKey: 'i-toctou',
+    beforeDispatch: async () => { await iGate.promise; },
+  }, { tasks: iTasks, request: iReq, clock: fastClock });
+  const i2 = generateAiapbotImage({
+    model: 'lf/minimax-h3-image-pro', apiKey: KEY, prompt: 'race', idempotencyKey: 'i-toctou',
+    beforeDispatch: async () => { await iGate.promise; },
+  }, { tasks: iTasks, request: iReq, clock: fastClock });
+  iGate.resolve();
+  const [ir1, ir2] = await Promise.all([i1, i2]);
+  assert.equal(iPosts, 1);
+  assert.equal(ir1.predictionId, 'i-race');
+  assert.equal(ir2.predictionId, 'i-race');
+
+  // Executor restoreVideoOrder ignores update('pending') on already-succeeded order; download 401/402/429 keeps .pending.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-s03-r1-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new ProjectStore(dir);
+  const { project, canvas } = await store.createProject({ name: 'S03R1' });
+  await store.updateCanvas(project.id, canvas.id, {
+    nodes: [401, 402, 429, 0].map(code => ({
+      id: `v-${code}`, type: 'video', position: { x: 0, y: 0 },
+      data: { nodeType: 'video', label: `V${code}`, status: 'idle', prompt: 'pan', providerId: 'opendesign-account', model: 'opendesign:happywan' },
+    })),
+    edges: [],
+  });
+  let dlStatus = 401;
+  const gateway: ProviderGatewayLike = {
+    generateText: async () => { throw new Error('unused'); },
+    generateImage: async () => { throw new Error('unused'); },
+    generateAudio: async () => { throw new Error('unused'); },
+    recoverVideo: async (_order, update) => { await update('pending'); return undefined; },
+    generateVideo: async (input) => {
+      await input.beforeDispatch?.();
+      await input.onReceipt?.({
+        taskId: `t-${dlStatus}`, taskUrl: `https://example.invalid/${dlStatus}`, status: 'succeeded',
+        modelId: 'opendesign:happywan', providerId: 'opendesign-account', accountHash: 'acct', workspaceId: 'ws',
+      });
+      throw new OpenDesignMediaError('video', dlStatus, JSON.stringify({ error: { message: 'download failed' } }));
+    },
+  };
+  const executor = new WorkflowExecutor(store, gateway);
+  for (const code of [401, 402, 429] as const) {
+    dlStatus = code;
+    await assert.rejects(() => executor.runNode(project.id, canvas.id, `v-${code}`, { guarded: true }), OpenDesignMediaError);
+    assert.ok(await new ExecutionReceipt(project.rootDir, canvas.id, `v-${code}`).pendingJob(), `expected .pending kept on HTTP ${code}`);
+  }
+  const existingOrder = {
+    id: 'ord-ok', jobId: 'job-ok', taskId: 't-ok', taskUrl: 'https://example.invalid/ok', canvasId: canvas.id, nodeId: 'v-0',
+    workspaceId: 'ws', accountHash: 'acct', status: 'succeeded' as const,
+    take: { id: 'take-ok', createdAt: new Date().toISOString(), modelId: 'opendesign:happywan', prompt: 'pan', costUsd: 0.1 },
+  };
+  await store.addProjectCost(project.id, 0.1, existingOrder);
+  const rec = await executor.recoverVideoOrder(project.id, 'ord-ok');
+  assert.equal(rec.status, 'succeeded');
+  assert.equal((await store.getProject(project.id)).videoOrders?.find(o => o.id === 'ord-ok')?.status, 'succeeded');
 });

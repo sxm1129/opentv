@@ -796,7 +796,7 @@ export class ProjectStore {
         if (previous && previous.id !== order.id) throw new Error('Video order already recorded / 视频订单已记录');
         if (previous?.status === 'saved' || previous?.status === 'failed' || (previous?.status === 'succeeded' && order.status === 'pending')) return project;
         if (previous?.status === 'succeeded' || order.status !== 'succeeded') deltaUsd = 0;
-        if (previous) orders[index] = { ...order, supersededBy: order.supersededBy ?? previous.supersededBy };
+        if (previous) orders[index] = { ...order, actualCostUsd: order.actualCostUsd ?? previous.actualCostUsd, take: { ...order.take, costUsd: order.take.costUsd ?? previous.take.costUsd }, supersededBy: order.supersededBy ?? previous.supersededBy };
         else orders.push(order);
       }
       project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));

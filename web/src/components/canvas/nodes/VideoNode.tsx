@@ -113,8 +113,8 @@ export const VideoNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const isZh = locale === 'zh-CN';
 
   const order = useAppStore(s => s.getActiveProject()?.videoOrders?.findLast(o =>
-    o.canvasId === s.activeCanvasId && o.nodeId === id && o.waitTimedOut &&
-    (o.status === 'pending' || o.status === 'succeeded')));
+    o.canvasId === s.activeCanvasId && o.nodeId === id &&
+    ((o.status === 'pending' && Boolean(o.waitTimedOut)) || o.status === 'succeeded')));
   // An unconfirmed order for other settings: nothing was submitted for the current ones.
   const switchedOrder = useAppStore(s => {
     const project = s.getActiveProject();

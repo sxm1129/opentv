@@ -2064,7 +2064,7 @@ export class WorkflowExecutor {
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     if (order.status === 'saved' || order.status === 'failed') {
       if (order.status === 'failed') await receipt.clearIfPending(order.jobId ?? order.id);
-      else await receipt.finishRecovered(order.id, order.completionDigest);
+      else await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
       return { status: order.status };
     }
     const key = this.nodeExecutionKey(project.id, canvasId, nodeId);
@@ -2083,8 +2083,8 @@ export class WorkflowExecutor {
     const projectId = project.id;
     const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
     const buffer = await this.providers.recoverVideo(order, async (status, cost) => {
-      order.status = status;
-      order.actualCostUsd = cost;
+      if (order.status === 'succeeded' && status === 'pending') return;
+      order.status = status; order.actualCostUsd = cost ?? order.actualCostUsd;
       order.take.costUsd = cost ?? order.take.costUsd;
       await this.recordVideoOrder(projectId, order);
     });

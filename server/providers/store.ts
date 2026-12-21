@@ -2988,7 +2988,7 @@ export class ProviderService {
 
   async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
     if (order.workspaceId === 'aiapbot') {
-      const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot' && item.enabled);
+      const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot');
       const buffer = await recoverAiapbotVideo(order, provider?.apiKey, update);
       return buffer;
     }
