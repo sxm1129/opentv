@@ -102,7 +102,7 @@ import {
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl, pickUnpinnedAiapbotModel } from '../../shared/aiapbot-models.ts';
-import { aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts'; import { recoverAiapbotImage } from './aiapbot-images.ts';
+import { type AiapbotClock, aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts'; import { recoverAiapbotImage } from './aiapbot-images.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts'; import { READER } from '../remake/episode-video.ts'; import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts'; import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
 import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts'; import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
@@ -771,10 +771,10 @@ export class ProviderService {
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
-  private readonly secrets?: SecretBox;
+  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock;
 
-  constructor(configPath?: string, secrets = desktopSecrets) {
-    this.secrets = secrets;
+  constructor(configPath?: string, secrets = desktopSecrets, aiapbotClock?: AiapbotClock) {
+    this.secrets = secrets; this.aiapbotClock = aiapbotClock;
     loadLocalEnvOnce();
     this.configPath = configPath || getOpenTvConfigPath();
   }
@@ -2819,7 +2819,7 @@ export class ProviderService {
       }
     }
 
-    if (provider.kind === 'aiapbot') return runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;

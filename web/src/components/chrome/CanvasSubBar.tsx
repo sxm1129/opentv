@@ -260,7 +260,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
     const raw = j.status === 'error' ? (j.error || j.message) : j.message;
     if (!raw) return undefined;
     if (j.status === 'error') {
-      const code = classifyNodeError(raw);
+      const code = j.errorCode ?? classifyNodeError(raw);
       const friendly = code ? (mediaLimitMessage(code, isZh) ?? (code.startsWith('byok_') || code === 'provider_billing_open' ? formatUserError(raw, isZh ? 'zh-CN' : 'en-US', { errorCode: code }) : undefined)) : undefined;
       if (friendly) return friendly;
     }

@@ -1002,7 +1002,7 @@ export interface WorkflowJob {
   startedAt: string;
   finishedAt?: string;
   totalCostUsd?: number;
-  error?: string;
+  error?: string; errorCode?: CanvasNodeData['errorCode'];
 }
 
 export interface MentionItem {

@@ -771,10 +771,10 @@ export async function runAiapbotText(req: TextGenerationRequest, modelId: string
   return { ...res, modelId, providerId: provider.id, estimatedCostUsd: 0 };
 }
 
-export async function runAiapbotImage(req: ImageGenerationRequest, modelId: string, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>) {
+export async function runAiapbotImage(req: ImageGenerationRequest, modelId: string, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, clock?: AiapbotClock) {
   const res = await generateAiapbotImage(
     { ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: modelId },
-    { tasks },
+    { tasks, clock },
   );
   return { modelId, providerId: provider.id, predictionId: res.predictionId, estimatedCostUsd: 0, outputs: await save(res.outputs, req.saveToPath) };
 }

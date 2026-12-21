@@ -338,6 +338,7 @@ describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projec
     assert.equal(classifyNodeError(new Error('WaveSpeed submit error (402): low balance')), 'byok_insufficient_balance');
     assert.equal(classifyNodeError(new Error('Aiapbot request failed (HTTP 402): Top up in the MaaS Portal')), 'byok_insufficient_balance');
     assert.equal(classifyNodeError(new Error('Aiapbot video task v1 is still billing.')), undefined);
+    assert.equal(classifyNodeError({ status: 402, body: { code: 'provider_billing_open', providerId: 'aiapbot' } }), 'provider_billing_open');
     assert.equal(classifyNodeError(new Error('OpenAI HTTP 401: invalid api key')), 'byok_auth_failed');
     assert.equal(classifyNodeError(new Error('Anthropic HTTP 402: insufficient balance')), 'byok_insufficient_balance');
     assert.equal(classifyNodeError({ status: 401, body: { providerKind: 'local-video', providerId: 'local-minimax-h3' } }), undefined);
@@ -368,6 +369,18 @@ describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projec
     );
     assert.equal(
       formatUserError('Aiapbot video task v1 is still billing. Retry resumes this order and does not place a new one.', 'en-US'),
+      getTranslations('en-US').settings.providerBillingOpen,
+    );
+    assert.equal(
+      formatUserError('Aiapbot request failed (HTTP 402): task v1 still billing', 'en-US'),
+      getTranslations('en-US').settings.providerBillingOpen,
+    );
+    assert.equal(
+      formatUserError('HTTP 402; still billing', 'zh-CN'),
+      getTranslations('zh-CN').settings.providerBillingOpen,
+    );
+    assert.equal(
+      formatUserError('HTTP 503; still billing', 'en-US'),
       getTranslations('en-US').settings.providerBillingOpen,
     );
     const enDict = getTranslations('en-US');

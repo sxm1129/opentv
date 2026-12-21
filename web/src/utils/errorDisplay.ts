@@ -235,6 +235,10 @@ export function formatUserError(
       : 'Enable and configure a model provider in Settings → Model Providers first.';
   }
 
+  if (/\bstill\s+billing\b/i.test(raw)) {
+    return byokErrorCopy(locale).providerBillingOpen;
+  }
+
   // 1. Billing / Credits / Quota (402)
   if (/\bHTTP\s*402\b|\berror\s*\(\s*402\s*\)|insufficient[_\s]*(balance|credits?)/i.test(raw)) {
     if (byokProvider) {
@@ -416,9 +420,6 @@ export function formatUserError(
   }
 
   // 17. BYOK Provider Errors
-  if (/\bstill\s+billing\b/i.test(raw)) {
-    return byokErrorCopy(locale).providerBillingOpen;
-  }
   if (byokProvider) {
     if (/\bHTTP\s*(401|403)\b|\berror\s*\(\s*(401|403)\s*\)|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
       return isZh

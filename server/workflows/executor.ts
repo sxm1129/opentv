@@ -2647,7 +2647,7 @@ export class WorkflowExecutor {
           const imgKey = imageOrderInputKey({ resumeScope: imgScope, model: requestedModel, prompt: imagePrompt, mode: effectiveNode.data.mode || imageMode, aspectRatio, resolution: effectiveNode.data.resolution, imagePaths: validationContext.imagePaths, consistencyImagePaths: validationContext.consistencyImagePaths });
           const imgOrdId = batchCount > 1 ? `${jobId}-b${batchIdx}` : jobId;
           const latestProj = await this.store.getProject(project.id);
-          const openImg = (!mediaRoute.providerId || mediaRoute.providerId === 'aiapbot') ? findOpenImageOrder(latestProj, canvas.id, nodeId, imgKey, batchIdx) : undefined;
+          const openImg = (!mediaRoute.providerId || mediaRoute.providerId === 'aiapbot') ? findOpenImageOrder(latestProj, canvas.id, nodeId, imgKey, batchIdx) : undefined; if (!(batchIdx === 0 && tail) && openImg && guarded && claimed && (openImg.jobId !== jobId || openImg.completionDigest !== receipt.completionDigest)) { imageOrder = { ...openImg, jobId, completionDigest: receipt.completionDigest, updatedAt: new Date().toISOString() }; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, imageOrder, true); }
           const res: Awaited<ReturnType<ProviderGatewayLike['generateImage']>> =
             batchIdx === 0 && tail
               ? { outputs: [{ buffer: tail, mimeType: 'image/png' }], model: 'local:previous-frame', costUsd: 0 }
@@ -3395,7 +3395,7 @@ export class WorkflowExecutor {
         progress: 100,
         queueAhead: undefined,
         queueReason: undefined,
-        ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
+        ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg, ...(rejectionCode ? { errorCode: rejectionCode } : {}) }),
         message: msg,
         finishedAt: new Date().toISOString(),
       });
@@ -4588,7 +4588,7 @@ export class WorkflowExecutor {
         ...job,
         status: error ? 'error' : 'completed',
         progress: Math.round((succeededNodes / totalNodes) * 100),
-        error,
+        error, ...(failures.length === 1 && byokRejectionState(firstFailureError, true).code ? { errorCode: byokRejectionState(firstFailureError, true).code } : {}),
         message: error ?? `工作流执行完成 (${succeededNodes}/${totalNodes})`,
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),
@@ -4626,7 +4626,7 @@ export class WorkflowExecutor {
         ...job,
         status: isCancelled ? 'cancelled' : error instanceof VideoPendingError ? 'waiting' : 'error',
         progress: Math.round((succeededNodes / totalNodes) * 100),
-        ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg }),
+        ...(isCancelled || error instanceof VideoPendingError ? {} : { error: msg, ...(byokRejectionState(error, false).code ? { errorCode: byokRejectionState(error, false).code } : {}) }),
         message: msg, finishedAt: new Date().toISOString(),
       }, { failedNodes: failedNodes + heldNodes, succeededNodes, cancelledNodes });
       if (!(error instanceof NodeValidationError) && !(error instanceof CanvasRevisionConflictError)) {

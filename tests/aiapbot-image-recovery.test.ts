@@ -25,18 +25,24 @@ const TINY_PNG = Buffer.from(
   'base64',
 );
 
+function createFastClock() {
+  let now = 0;
+  return { now: () => now, wait: async (ms: number) => { now += ms; } };
+}
+
 async function makeFixture(t: TestContext) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-s04-img-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const configPath = path.join(dir, 'config.json');
   const projectsRoot = path.join(dir, 'projects');
-  const service = new ProviderService(configPath);
+  const clock = createFastClock();
+  const service = new ProviderService(configPath, undefined, clock);
   await service.upsertProvider({ id: 'opendesign-account', enabled: false });
   await service.upsertProvider({ id: 'aiapbot', enabled: true, apiKey: KEY });
   const store = new ProjectStore(projectsRoot);
   const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
   const { project, canvas } = await store.createProject({ name: 'S04Image' });
-  return { dir, configPath, projectsRoot, service, store, executor, project, canvas };
+  return { dir, configPath, projectsRoot, service, store, executor, project, canvas, clock };
 }
 
 test('legacy project.json without imageOrders loads, clientProject strips secrets, and archive drops imageOrders', async (t) => {
@@ -100,6 +106,7 @@ test('simulated restart recovers accepted Aiapbot image order via route & execut
   });
 
   await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-1', { guarded: true }), /still billing/);
+  assert.equal(executor.listJobs(project.id).find(j => j.nodeId === 'img-1')?.errorCode, 'provider_billing_open');
   assert.equal(posts, 1);
   const persisted = (await store.getProject(project.id)).imageOrders?.[0];
   assert.equal(persisted?.taskId, 'img-restart-1');
@@ -165,7 +172,7 @@ test('simulated restart runNode retry resumes matching persisted imageOrder with
   await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-retry'), /still billing/);
   assert.equal(posts, 1);
 
-  const service2 = new ProviderService(configPath);
+  const service2 = new ProviderService(configPath, undefined, createFastClock());
   const store2 = new ProjectStore(projectsRoot);
   const executor2 = new WorkflowExecutor(store2, createWorkflowProviderAdapter(service2));
   failPoll = false;
@@ -402,5 +409,50 @@ test('S04 R3: unguarded succeeded order adopts guarded .pending owner without do
   const recovered = await executor.recoverImageOrder(project.id, initialOrder!.id);
   assert.equal(recovered.status, 'saved');
   assert.equal(posts, 1);
+  assert.equal(await receipt.pendingJob(), undefined);
+});
+
+test('S04 P2: batchIdx > 0 unguarded->guarded retry adopts .pending owner before GET throw so recover clears receipt', async (t) => {
+  const { store, executor, project, canvas } = await makeFixture(t);
+  const node: CanvasNode = { id: 'img-batch-own', type: 'image', position: { x: 0, y: 0 }, data: { nodeType: 'image', label: 'BO', status: 'idle', prompt: 'bo', providerId: 'aiapbot', model: AIAPBOT_DEFAULT_IMAGE_MODEL, batchCount: 2 } };
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node], edges: [] });
+  let posts = 0;
+  let b1Mode: 'down' | 'throw' | 'ok' = 'down';
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => {
+    const url = String(input);
+    if (url === `${AIAPBOT_BASE_URL}/models`) return Response.json({ data: [{ id: AIAPBOT_DEFAULT_IMAGE_MODEL, output_modality: 'image', input_modality: 'text,image' }] });
+    if (url === `${AIAPBOT_BASE_URL}/images/generations`) {
+      posts += 1;
+      if (posts === 1) return Response.json({ id: 'ord-bo-0', status: 'succeeded', data: [{ b64_json: TINY_PNG.toString('base64') }] });
+      if (posts === 2) return Response.json({ id: 'ord-bo-1', status: 'processing' });
+      return Response.json({ id: 'ord-bo-0-r2', status: 'succeeded', data: [{ b64_json: TINY_PNG.toString('base64') }] });
+    }
+    if (url.endsWith('/ord-bo-1')) {
+      if (b1Mode === 'throw') throw new TypeError('network reset');
+      if (b1Mode === 'down') return new Response('down', { status: 503 });
+      return Response.json({ status: 'succeeded', data: [{ b64_json: TINY_PNG.toString('base64') }] });
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-batch-own'), /still billing/);
+  const b1Order = (await store.getProject(project.id)).imageOrders?.find(o => o.taskId === 'ord-bo-1');
+  assert.equal(b1Order?.batchIdx, 1);
+  assert.equal(b1Order?.status, 'pending');
+  assert.equal(posts, 2);
+
+  b1Mode = 'throw';
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-batch-own', { guarded: true, idempotencyKey: 'k-bo' }), /network reset/);
+  const receipt = new ExecutionReceipt(project.rootDir, canvas.id, 'img-batch-own');
+  const pendingJob = await receipt.pendingJob();
+  assert.ok(pendingJob);
+  const adopted = (await store.getProject(project.id)).imageOrders?.find(o => o.taskId === 'ord-bo-1');
+  assert.equal(adopted?.jobId, pendingJob);
+  assert.ok(adopted?.completionDigest);
+
+  b1Mode = 'ok';
+  const recovered = await executor.recoverImageOrder(project.id, b1Order!.id);
+  assert.equal(recovered.status, 'saved');
+  assert.equal(posts, 3);
   assert.equal(await receipt.pendingJob(), undefined);
 });

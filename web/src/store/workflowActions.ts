@@ -542,11 +542,11 @@ export async function runWorkflow(
     }
     if (res.job) updateJob(res.job);
     if (res.job?.status === 'error' && res.job.error) {
-      const jobErrorCode = classifyNodeError(res.job.error);
+      const jobErrorCode = res.job.errorCode ?? classifyNodeError(res.job.error);
       const friendly = jobErrorCode
         ? mediaLimitMessage(jobErrorCode, locale === 'zh-CN') ?? byokErrorMessage(jobErrorCode, locale)
         : undefined;
-      get().pushToast(friendly ?? res.job.error, 'error');
+      get().pushToast(friendly ?? res.job.error, jobErrorCode === 'provider_billing_open' ? 'warning' : 'error');
     }
     void get().refreshProjectAssets(activeProjectId);
     void get().refreshProjects();
