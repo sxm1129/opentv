@@ -1,5 +1,6 @@
 import { localH3WeightMessage } from '../../../shared/media-limit.ts';
-import { getTranslations, type TranslationDict } from '../i18n/index.ts';
+import { byokErrorCopy } from '../i18n/byok-errors.ts';
+import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
 import { outputPolicyNotice } from '../i18n/content-policy.ts';
@@ -93,10 +94,10 @@ function hasCjk(text: string): boolean {
 
 function formatByErrorCode(code: UserErrorCode, raw: string, locale: UserErrorLocale): string {
   const isZh = locale === 'zh-CN';
-  if (code === 'byok_auth_failed') return getTranslations(locale).settings.byokAuthFailed;
-  if (code === 'byok_insufficient_balance') return getTranslations(locale).settings.byokInsufficientBalance;
-  if (code === 'byok_forbidden') return getTranslations(locale).settings.byokForbidden;
-  if (code === 'provider_billing_open') return getTranslations(locale).settings.providerBillingOpen;
+  if (code === 'byok_auth_failed') return byokErrorCopy(locale).byokAuthFailed;
+  if (code === 'byok_insufficient_balance') return byokErrorCopy(locale).byokInsufficientBalance;
+  if (code === 'byok_forbidden') return byokErrorCopy(locale).byokForbidden;
+  if (code === 'provider_billing_open') return byokErrorCopy(locale).providerBillingOpen;
   if (code === 'insufficient_balance') {
     const credits = extractRequiredCredits(raw);
     if (credits) {
@@ -314,7 +315,7 @@ export function formatUserError(
 
   // 8. Timeout
   if (/timed\s*out|timeout\b|AbortError/i.test(raw)) {
-    return getTranslations(locale).settings.timeoutCheckTask;
+    return byokErrorCopy(locale).timeoutCheckTask;
   }
 
   // 9. Empty Assets / Missing task_id
@@ -416,7 +417,7 @@ export function formatUserError(
 
   // 17. BYOK Provider Errors
   if (/\bstill\s+billing\b/i.test(raw)) {
-    return getTranslations(locale).settings.providerBillingOpen;
+    return byokErrorCopy(locale).providerBillingOpen;
   }
   if (byokProvider) {
     if (/\bHTTP\s*(401|403)\b|\berror\s*\(\s*(401|403)\s*\)|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {

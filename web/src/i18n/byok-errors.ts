@@ -1,0 +1,22 @@
+import type { Locale } from './locale.ts';
+
+// Kept decoupled from en.ts/zh.ts so errorDisplay.ts stays off the eager canvas-discard i18n chunk.
+export const enByokErrors = {
+  byokAuthFailed: 'API key is invalid or unauthorized. Check Settings → Model Providers.',
+  byokInsufficientBalance: 'Provider balance is insufficient. Top up in the provider portal or switch models.',
+  byokForbidden: 'Provider denied access for this key or model. Check Settings → Model Providers.',
+  providerBillingOpen: 'Task may still be billing. Check the original task status before resubmitting.',
+  timeoutCheckTask: 'Generation timed out. Check task status before resubmitting if a job may have been accepted.',
+};
+
+export const zhByokErrors: typeof enByokErrors = {
+  byokAuthFailed: 'API Key 无效或未授权，请在「设置 → 模型服务」核对。',
+  byokInsufficientBalance: '供应商账户余额不足，请前往对应平台充值或切换模型。',
+  byokForbidden: '供应商拒绝访问当前密钥或模型，请在「设置 → 模型服务」核对权限。',
+  providerBillingOpen: '任务可能仍在计费或处理中，请先查询原任务状态，避免重复下单。',
+  timeoutCheckTask: '生成超时；若任务已被受理，请先确认原任务状态后再重试。',
+};
+
+export function byokErrorCopy(locale: Locale) {
+  return locale === 'zh-CN' ? zhByokErrors : enByokErrors;
+}

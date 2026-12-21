@@ -368,7 +368,7 @@ async function createWorkspaceFixture(t: TestContext) {
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
       return json({
         status: 'succeeded',
-        assets: [{ url: `${apiUrl}/mock-asset/out.png` }],
+        assets: [{ url: `data:image/png;base64,${tinyPng.toString('base64')}` }],
         ...(state.imageActualCostUsd !== undefined
           ? { actual_cost_usd: state.imageActualCostUsd }
           : {}),
@@ -410,7 +410,7 @@ async function createWorkspaceFixture(t: TestContext) {
       state.recordedHeaders.push({ url, workspaceHeader: wsHeader });
       return json({
         status: 'succeeded',
-        assets: [{ url: `${apiUrl}/mock-asset/out.mp3` }],
+        assets: [{ url: `data:audio/mpeg;base64,${tinyMp3.toString('base64')}` }],
         ...(state.audioActualCostUsd !== undefined
           ? { cost_usd: state.audioActualCostUsd }
           : {}),

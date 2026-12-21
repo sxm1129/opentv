@@ -1217,7 +1217,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       }
       if (u === '/api/v1/media/images/tasks/img-1') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: `${mockApiUrl}/files/out.png` }] }));
+        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==' }] }));
         return;
       }
       if (u === '/api/v1/media/videos/tasks') {
@@ -1243,7 +1243,7 @@ describe('Plane QA Regression Suite (#7055, #7056, #7062, #7069, #7073)', () => 
       }
       if (u === '/api/v1/media/audio/tasks/aud-1') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: `${mockApiUrl}/files/out.mp3` }] }));
+        res.end(JSON.stringify({ status: 'succeeded', assets: [{ url: `data:audio/mpeg;base64,${Buffer.from('ID3fake-mp3').toString('base64')}` }] }));
         return;
       }
       if (u === '/files/out.png') {
