@@ -4055,7 +4055,7 @@ export class WorkflowExecutor {
     let executedNodes = 0;
     let succeededNodes = 0, failedNodes = 0, heldNodes = 0;
     let cancelledNodes = 0;
-    let firstFailureError: unknown;
+    let firstFailureError: unknown; let firstListedFailureError: unknown;
     let totalCostUsd = 0;
     // Parallel editors can overlap. Keep the workflow locked until the last
     // editor has attached its final asset to the canvas.
@@ -4438,7 +4438,7 @@ export class WorkflowExecutor {
             } else {
               unavailable.add(node.id);
               if (reason instanceof VideoPendingError) unconfirmedVideo ??= reason;
-              else failures.push(`${node.data.label} · ${reason instanceof Error ? reason.message : String(reason)}`);
+              else { if (firstListedFailureError === undefined) firstListedFailureError = reason; failures.push(`${node.data.label} · ${reason instanceof Error ? reason.message : String(reason)}`); }
             }
           } finally {
             onQueueEntered?.();
@@ -4588,7 +4588,7 @@ export class WorkflowExecutor {
         ...job,
         status: error ? 'error' : 'completed',
         progress: Math.round((succeededNodes / totalNodes) * 100),
-        error, ...(failures.length === 1 && byokRejectionState(firstFailureError, true).code ? { errorCode: byokRejectionState(firstFailureError, true).code } : {}),
+        error, ...(failures.length === 1 && byokRejectionState(firstListedFailureError, true).code ? { errorCode: byokRejectionState(firstListedFailureError, true).code } : {}),
         message: error ?? `工作流执行完成 (${succeededNodes}/${totalNodes})`,
         totalCostUsd: Number(totalCostUsd.toFixed(5)),
         finishedAt: new Date().toISOString(),

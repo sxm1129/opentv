@@ -4,7 +4,9 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AIAPBOT_BASE_URL } from '../shared/aiapbot-models.ts';
-import type { CanvasNode } from '../shared/types.ts';
+import { createServer } from '../server/index.ts';
+import { ApiError, pollJob } from '../web/src/api/job-poll.ts';
+import type { CanvasNode, WorkflowJob } from '../shared/types.ts';
 import { classifyTrackingError } from '../shared/tracking-config.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
@@ -424,4 +426,77 @@ test('WorkflowExecutor releases pending receipt only on pre-accept BYOK rejectio
   await assert.rejects(() => executor.runNode(project.id, canvas.id, 'vid-order', { guarded: true }), ProviderRequestError);
   assert.ok(await new ExecutionReceipt(project.rootDir, canvas.id, 'vid-order').pendingJob());
   assert.equal((await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'vid-order')?.data.errorCode, 'byok_auth_failed');
+});
+
+test('partial-failure runWorkflow preserves first listed errorCode over HttpJobs and pollJob without dropping canvas', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-wf-err-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new ProjectStore(path.join(dir, 'projects'));
+  const { project, canvas } = await store.createProject({ name: 'WfErr' });
+  const vidNode: CanvasNode = {
+    id: 'v-pending', type: 'video', position: { x: 0, y: 0 },
+    data: { nodeType: 'video', label: 'Shot 1', status: 'idle', prompt: 'pan', providerId: 'aiapbot', model: 'lf/happywan', mode: 'text-to-video' },
+  };
+  const imgNode: CanvasNode = {
+    id: 'i-open', type: 'image', position: { x: 0, y: 120 },
+    data: { nodeType: 'image', label: 'Shot 2', status: 'idle', prompt: 'frame', providerId: 'aiapbot', model: 'lf/minimax-h3-image-pro' },
+  };
+  await store.updateCanvas(project.id, canvas.id, { nodes: [vidNode, imgNode], edges: [] });
+
+  const gateway: ProviderGatewayLike = {
+    generateText: async () => { throw new Error('unused'); },
+    generateImage: async () => {
+      throw new ProviderRequestError({ status: 402, code: 'provider_billing_open', providerId: 'aiapbot', providerKind: 'aiapbot', taskId: 'img-open-2', message: 'Aiapbot image task img-open-2 is still billing.' });
+    },
+    generateVideo: async () => { throw new VideoPendingError('vid-1', 'needs_reconciliation'); },
+    generateAudio: async () => { throw new Error('unused'); },
+  };
+  const executor = new WorkflowExecutor(store, gateway);
+  const partial = await executor.runWorkflow(project.id, canvas.id, { all: true, stopOnError: false, concurrency: 1 });
+  assert.equal(partial.job.status, 'error');
+  assert.equal(partial.job.errorCode, 'provider_billing_open');
+  assert.match(partial.job.error ?? '', /Shot 2/);
+
+  const handle = await createServer({ projectsDir: path.join(dir, 'projects'), configPath: path.join(dir, 'config.json') });
+  t.after(() => handle.close());
+  const localEnv = { incoming: { socket: { remoteAddress: '127.0.0.1', localPort: 80 } } };
+  const apiRequest = async <T>(url: string, init: RequestInit): Promise<T> => {
+    const res = await handle.app.request(`http://127.0.0.1/api${url}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', host: '127.0.0.1', origin: 'http://127.0.0.1', ...(init.headers as Record<string, string> | undefined) },
+    }, localEnv);
+    const body = await res.json();
+    if (!res.ok) throw new ApiError((body as { error?: string }).error || 'failed', res.status, body);
+    return body as T;
+  };
+
+  let wfThrow = false;
+  t.mock.method(handle.executor, 'runWorkflow', async (_pid: string, _cid: string, opts: { jobId?: string }) => {
+    if (wfThrow) {
+      throw new ProviderRequestError({ status: 402, code: 'provider_billing_open', providerId: 'aiapbot', providerKind: 'aiapbot', taskId: 'img-open-3', message: 'Aiapbot image task img-open-3 is still billing.' });
+    }
+    const job = handle.executor.settledJob(opts.jobId!)!;
+    const returned: WorkflowJob = { ...job, status: 'error', progress: 50, error: partial.job.error, errorCode: 'provider_billing_open', message: partial.job.error };
+    return { canvas: partial.canvas, job: returned };
+  });
+
+  const polled = await pollJob<{ canvas: typeof partial.canvas; job: WorkflowJob }>(
+    apiRequest,
+    `/projects/${encodeURIComponent(project.id)}/canvases/${encodeURIComponent(canvas.id)}/run`,
+    { method: 'POST', body: JSON.stringify({ all: true, stopOnError: false, expectedRevision: partial.canvas.revision }) },
+  );
+  assert.equal(polled.job.status, 'error');
+  assert.equal(polled.job.errorCode, 'provider_billing_open');
+  assert.equal(polled.job.progress, 50);
+  assert.equal(polled.canvas.id, canvas.id);
+
+  wfThrow = true;
+  await assert.rejects(
+    () => pollJob(
+      apiRequest,
+      `/projects/${encodeURIComponent(project.id)}/canvases/${encodeURIComponent(canvas.id)}/run`,
+      { method: 'POST', body: JSON.stringify({ all: true, stopOnError: true, expectedRevision: partial.canvas.revision }) },
+    ),
+    (err: unknown) => err instanceof ApiError && err.status === 402 && (err.body as { code?: string })?.code === 'provider_billing_open',
+  );
 });

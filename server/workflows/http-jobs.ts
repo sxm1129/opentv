@@ -331,6 +331,12 @@ export class HttpJobs {
       };
       if (value && typeof value === 'object' && 'job' in value) {
         const returned = value.job as WorkflowJob;
+        if (returned.status === 'error') {
+          completed.status = 'error';
+          completed.progress = returned.progress;
+          completed.error = returned.error;
+          completed.errorCode = returned.errorCode;
+        }
         completed.message = returned.message;
         completed.totalCostUsd = returned.totalCostUsd;
         value.job = completed;

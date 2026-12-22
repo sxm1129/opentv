@@ -122,6 +122,17 @@ export async function pollJob<T>(
           return snapshot.result;
         case 'waiting':
         case 'error': {
+          if (
+            snapshot.job.status === 'error' &&
+            snapshot.job.kind === 'workflow' &&
+            snapshot.result &&
+            typeof snapshot.result === 'object' &&
+            'canvas' in snapshot.result &&
+            'job' in snapshot.result &&
+            (snapshot.result as { job?: { status?: unknown } }).job?.status === 'error'
+          ) {
+            return snapshot.result;
+          }
           const status = (snapshot.result as { status?: number } | undefined)?.status;
           throw new ApiError(snapshot.job.error || snapshot.job.message || 'Job failed',
             status && [400, 401, 402, 403, 409, 429].includes(status) ? status : 500, snapshot.result);
