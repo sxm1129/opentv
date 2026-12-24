@@ -3538,7 +3538,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       };
     },
 
-    recoverVideo: service.recoverVideo.bind(service), recoverImage: service.recoverImage.bind(service),
+    ...(typeof service.recoverVideo === 'function' ? { recoverVideo: service.recoverVideo.bind(service) } : {}),
+    ...(typeof service.recoverImage === 'function' ? { recoverImage: service.recoverImage.bind(service) } : {}),
     async isOpenDesignVideo(node: CanvasNode, signal?: AbortSignal) {
       if (node.type !== 'video') return false;
       const rawModel = node.data.model?.trim() || '';

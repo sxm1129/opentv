@@ -2301,7 +2301,7 @@ export class WorkflowExecutor {
       job = this.upsertJob({ ...job, message });
       options.reportDirection?.(message);
     };
-    let claimed = false, dispatched = false, priorDispatch = false, priorVideoTake = false;
+    let claimed = false, dispatched = false, currentTakeDispatched = false, priorDispatch = false, priorVideoTake = false;
     let started = preRegisteredOwned;
     let currentNodeVisualStatus: NodeStatus = preRegisteredOwned || deferVideoRunning ? 'queued' : 'running';
     let usedModel = effectiveNode.data.model;
@@ -2316,6 +2316,7 @@ export class WorkflowExecutor {
       // for adaptation reviews only, as BYOK can run without a workspace.
       await checkCurrent();
       dispatched = true;
+      currentTakeDispatched = true;
       if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
     };
     try {
@@ -2424,6 +2425,7 @@ export class WorkflowExecutor {
         if (effectiveNode.data.model || modeLower === 'llm') {
           const model = effectiveNode.data.model?.trim() || undefined;
           dispatched = !this.providers.checksDispatch;
+          currentTakeDispatched = dispatched;
           const res = await this.providers.generateText({
             beforeDispatch,
             model,
@@ -2451,6 +2453,7 @@ export class WorkflowExecutor {
         } else {
           const model = effectiveNode.data.model?.trim() || undefined;
           dispatched = !this.providers.checksDispatch;
+          currentTakeDispatched = dispatched;
           const res = await this.providers.generateText({
             beforeDispatch,
             model,
@@ -2506,6 +2509,7 @@ export class WorkflowExecutor {
 
         const model = effectiveNode.data.model?.trim() || undefined;
         dispatched = !this.providers.checksDispatch;
+        currentTakeDispatched = dispatched;
         const res = await this.providers.generateText({
           beforeDispatch,
           model,
@@ -2594,6 +2598,7 @@ export class WorkflowExecutor {
           priorDispatch ||= dispatched || savedRefs.length > 0;
           trace.move('generate');
           dispatched = !(batchIdx === 0 && tail) && !this.providers.checksDispatch;
+          currentTakeDispatched = dispatched;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const imgScope = batchIdx > 0 ? JSON.stringify([nodeExecKey, batchIdx]) : nodeExecKey;
           const imgKey = imageOrderInputKey({ resumeScope: imgScope, model: requestedModel, prompt: imagePrompt, mode: effectiveNode.data.mode || imageMode, aspectRatio, resolution: effectiveNode.data.resolution, imagePaths: validationContext.imagePaths, consistencyImagePaths: validationContext.consistencyImagePaths });
@@ -2604,7 +2609,7 @@ export class WorkflowExecutor {
             batchIdx === 0 && tail
               ? { outputs: [{ buffer: tail, mimeType: 'image/png' }], model: 'local:previous-frame', costUsd: 0 }
               : await this.providers.generateImage({
-                  beforeDispatch: batchIdx === 0 || options.externalMcp ? beforeDispatch : undefined, model: requestedModel, ...mediaRoute,
+                  beforeDispatch, model: requestedModel, ...mediaRoute,
                   prompt: imagePrompt, negativePrompt: effectiveNode.data.negativePrompt, aspectRatio, resolution: effectiveNode.data.resolution,
                   background: effectiveNode.data.imageBackground, outscale: effectiveNode.data.outscale, imagePaths: validationContext.imagePaths,
                   consistencyImagePaths: validationContext.consistencyImagePaths, seed: batchSeed, mode: effectiveNode.data.mode || imageMode,
@@ -2722,6 +2727,7 @@ export class WorkflowExecutor {
           trace.move('generate');
           priorVideoTake ||= extraTakes.length > 0;
           dispatched = priorVideoTake || !this.providers.checksDispatch;
+          currentTakeDispatched = !this.providers.checksDispatch;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const orderId = batchIdx === batchCount - 1 ? jobId : `${jobId}-b${batchIdx}`;
           const res = await this.providers.generateVideo({
@@ -2747,6 +2753,7 @@ export class WorkflowExecutor {
             },
             onDispatchRejected: () => {
               dispatched = false;
+              currentTakeDispatched = false;
               if (job.videoDispatch) {
                 job = this.upsertJob({ ...job, videoDispatch: undefined });
               }
@@ -2971,6 +2978,7 @@ export class WorkflowExecutor {
           : undefined;
 
         dispatched = !this.providers.checksDispatch;
+        currentTakeDispatched = dispatched;
         const res = await this.providers.generateAudio({
           beforeDispatch,
           model: requestedModel,
@@ -3318,8 +3326,14 @@ export class WorkflowExecutor {
       const rejectionCode = byok.code ?? (od
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined) : undefined);
-      if (claimed && !priorDispatch && !priorVideoTake && !videoOrder && !imageOrder && (!dispatched || error instanceof MissingProviderCredentialsError || rejected)) {
-        await receipt.release();
+      const priorTakeCommitted = priorDispatch || priorVideoTake;
+      const definiteReject = error instanceof MissingProviderCredentialsError || rejected;
+      if (claimed && !videoOrder && !imageOrder) {
+        if (priorTakeCommitted) {
+          if (isCancelled && !currentTakeDispatched) await receipt.release();
+        } else if (!currentTakeDispatched || definiteReject) {
+          await receipt.release();
+        }
       }
       if (started && !(error instanceof CanvasRevisionConflictError)) {
         const failed = await this.setNodeStatus(
