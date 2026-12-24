@@ -772,10 +772,10 @@ export async function createServer(
   });
 
   api.post('/projects/import', async (c) => {
-    let upload;
+    const { receiveArchive } = await import('./projects/archive-upload.ts'); let upload;
     try {
       const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
-      upload = await (await import('./projects/archive-upload.ts')).receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
+      upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
     } catch (error) {
       if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
       return c.json({ error: 'Failed to receive ZIP file' }, 400);

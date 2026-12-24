@@ -3,9 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { providerHttpError, redactProviderDetail } from './errors.ts';
+import { DEFAULT_FAL_CATALOG_URL, DEFAULT_FAL_QUEUE_URL, falCatalogUrl } from './byok-defaults.ts';
 
-export const DEFAULT_FAL_QUEUE_URL = 'https://queue.fal.run';
-export const DEFAULT_FAL_CATALOG_URL = 'https://api.fal.ai';
+export { DEFAULT_FAL_CATALOG_URL, DEFAULT_FAL_QUEUE_URL, falCatalogUrl };
 
 const CATALOG_TTL_MS = 15 * 60_000;
 let cachedFalModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
@@ -25,14 +25,6 @@ function classifyFalCategory(category: string, id: string): ModelModality | null
   if (/text-to-video|image-to-video|reference-to-video|video/.test(text)) return 'video';
   if (/text-to-image|image-to-image|flux|kontext/.test(text)) return 'image';
   return null;
-}
-
-export function falCatalogUrl(baseUrl?: string): string {
-  const base = baseUrl?.trim().replace(/\/+$/, '');
-  if (!base || base === DEFAULT_FAL_QUEUE_URL || base === 'https://rest.alpha.fal.ai') {
-    return `${DEFAULT_FAL_CATALOG_URL}/v1/models`;
-  }
-  return `${base.replace(/\/v1$/, '')}/v1/models`;
 }
 
 export async function listFalModels(options: {

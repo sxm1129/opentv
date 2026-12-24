@@ -702,12 +702,9 @@ export async function generateAiapbotText(
   return generateCompatibleText(textOptions, request);
 }
 
-export function aiapbotDefaultProvider(now: string, apiKey: string): ProviderConfig {
-  return {
-    id: AIAPBOT_PROVIDER_ID, kind: 'aiapbot', name: 'Aiapbot', enabled: true, baseUrl: AIAPBOT_BASE_URL,
-    ...(apiKey ? { apiKey } : {}), notes: 'MaaS channel. Base URL is fixed. Top up in the MaaS Portal.', updatedAt: now,
-  };
-}
+import { aiapbotDefaultProvider } from './byok-defaults.ts';
+
+export { aiapbotDefaultProvider };
 
 export async function selectAiapbot(input: {
   rawId: string; resolvedId: string; modality: ModelDescriptor['modality']; explicitProviderId?: string;

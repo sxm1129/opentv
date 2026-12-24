@@ -102,10 +102,12 @@ import {
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl, pickUnpinnedAiapbotModel } from '../../shared/aiapbot-models.ts';
-import { type AiapbotClock, aiapbotDefaultProvider, loadAiapbotCatalog, recoverAiapbotVideo, runAiapbotImage, runAiapbotSpeech, runAiapbotText, runAiapbotVideo, selectAiapbot, testAiapbotProviderResult } from './aiapbot.ts'; import { recoverAiapbotImage } from './aiapbot-images.ts';
+import type { AiapbotClock } from './aiapbot.ts';
+import { aiapbotDefaultProvider, DEFAULT_FAL_QUEUE_URL, DEFAULT_WAVESPEED_BASE_URL, falCatalogUrl } from './byok-defaults.ts';
+import { runFalOrWaveSpeedMedia } from './byok-dispatch.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts'; import { READER } from '../remake/episode-video.ts'; import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts'; import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
-import { DEFAULT_FAL_QUEUE_URL, falCatalogUrl, generateFalMedia, listFalModels } from './fal.ts'; import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
+import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../shared/local-agent-models.ts';
 import { checkProviderSupport, localFallback } from './provider-support.ts'; import { localH3Model, routedH3Model } from './local-video-models.ts'; import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
 import {
@@ -129,7 +131,6 @@ import {
   startLogin as startOpenDesignLogin,
   type GetAccountStatusOptions, type StartLoginOptions,
 } from './opendesign.ts';
-import { DEFAULT_WAVESPEED_BASE_URL, generateWaveSpeedMedia, listWaveSpeedModels } from './wavespeed.ts';
 
 export interface CustomAgentConfig {
   id: string;
@@ -1379,7 +1380,7 @@ export class ProviderService {
           return { ok: false, message: 'Failed to fetch the model catalog.' };
         }
       } else if (provider.kind === 'fal') {
-        models = await listFalModels({
+        models = await (await import('./fal.ts')).listFalModels({
           apiKey,
           baseUrl,
           preview: true,
@@ -1394,7 +1395,7 @@ export class ProviderService {
           });
         }
       } else if (provider.kind === 'wavespeed') {
-        models = await listWaveSpeedModels({
+        models = await (await import('./wavespeed.ts')).listWaveSpeedModels({
           apiKey,
           baseUrl,
           preview: true,
@@ -1408,7 +1409,7 @@ export class ProviderService {
             latencyMs: Date.now() - started,
           });
         }
-      } else if (provider.kind === 'aiapbot') return testAiapbotProviderResult({ id, baseUrl, apiKey, started });
+      } else if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).testAiapbotProviderResult({ id, baseUrl, apiKey, started });
       else {
         return { ok: false, message: `Unsupported provider kind: ${provider.kind}` };
       }
@@ -1572,7 +1573,7 @@ export class ProviderService {
         }
         if ((p.kind === 'fal' || p.kind === 'wavespeed') && p.apiKey?.trim()) {
           if (opts.modality === 'text') return [];
-          const list = p.kind === 'fal' ? listFalModels : listWaveSpeedModels;
+          const list = p.kind === 'fal' ? (await import('./fal.ts')).listFalModels : (await import('./wavespeed.ts')).listWaveSpeedModels;
           const models = await list({ apiKey: p.apiKey, baseUrl: p.baseUrl, forceRefresh: opts.refresh });
           return models.map(model => ({ ...model, providerId: p.id }));
         }
@@ -1580,7 +1581,7 @@ export class ProviderService {
           if (opts.modality === 'text' || opts.modality === 'audio') return [];
           return listLocalVideoModels(p);
         }
-        if (p.kind === 'aiapbot') return annotateProviderModels(p, await loadAiapbotCatalog(p, opts.signal, reportFailure));
+        if (p.kind === 'aiapbot') return annotateProviderModels(p, await (await import('./aiapbot.ts')).loadAiapbotCatalog(p, opts.signal, reportFailure));
         return [];
       }),
     );
@@ -1729,7 +1730,7 @@ export class ProviderService {
         throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
       }
     }
-    const aiapbotPick = await selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: context?.mode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
+    const aiapbotPick = await (await import('./aiapbot.ts')).selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: context?.mode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
     const unpinnedAiapbot = !localOnly && !rawId && !explicitProviderId && !context?.requireTextModel ? pickProvider('aiapbot', 'aiapbot') : undefined;
     // fail-open: Aiapbot catalog error falls through to AtlasCloud/OpenDesign resolution.
     if (unpinnedAiapbot?.apiKey?.trim()) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([unpinnedAiapbot], { modality: fallbackModality }).catch(() => []), [unpinnedAiapbot], fallbackModality, context?.mode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked, provider: unpinnedAiapbot }; }
@@ -2729,7 +2730,7 @@ export class ProviderService {
     }
     await req.beforeDispatch?.();
 
-    if (provider.kind === 'aiapbot') return runAiapbotText(req, model.id, provider);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotText(req, model.id, provider);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
       const res = await generateAtlasText({
@@ -2819,7 +2820,7 @@ export class ProviderService {
       }
     }
 
-    if (provider.kind === 'aiapbot') return runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;
@@ -2906,51 +2907,7 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind === 'fal') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('fal API key is missing.');
-      const res = await generateFalMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'image',
-        prompt: req.prompt,
-        image: req.referenceImages?.[0],
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.requestId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
-
-    if (provider.kind === 'wavespeed') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
-      const res = await generateWaveSpeedMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'image',
-        prompt: req.prompt,
-        image: req.referenceImages?.[0],
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
+    if (provider.kind === 'fal' || provider.kind === 'wavespeed') return runFalOrWaveSpeedMedia({ provider, model, modality: 'image', prompt: req.prompt, image: req.referenceImages?.[0], extraParams: req.extraParams, saveToPath: req.saveToPath, signal: req.signal, download: downloadMediaOutput, save: saveOutputIfRequested });
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalImage({
@@ -2980,13 +2937,13 @@ export class ProviderService {
   async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
     if (order.workspaceId === 'aiapbot') {
       const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot');
-      const buffer = await recoverAiapbotVideo(order, provider?.apiKey, update);
+      const buffer = await (await import('./aiapbot.ts')).recoverAiapbotVideo(order, provider?.apiKey, update);
       return buffer;
     }
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
   async recoverImage(order: import('../../shared/image-order.ts').ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>) {
-    const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot'); return recoverAiapbotImage(order, provider?.apiKey, update);
+    const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot'); return (await import('./aiapbot-images.ts')).recoverAiapbotImage(order, provider?.apiKey, update);
   }
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
@@ -3026,7 +2983,7 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
-    if (provider.kind === 'aiapbot') return runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested);
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3135,51 +3092,7 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind === 'fal') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('fal API key is missing.');
-      const res = await generateFalMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'video',
-        prompt: req.prompt,
-        image,
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.requestId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
-
-    if (provider.kind === 'wavespeed') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
-      const res = await generateWaveSpeedMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'video',
-        prompt: req.prompt,
-        image,
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
+    if (provider.kind === 'fal' || provider.kind === 'wavespeed') return runFalOrWaveSpeedMedia({ provider, model, modality: 'video', prompt: req.prompt, image, extraParams: req.extraParams, saveToPath: req.saveToPath, signal: req.signal, download: downloadMediaOutput, save: saveOutputIfRequested });
 
     if (provider.kind === 'local-video') {
       const res = await generateLocalVideo({
@@ -3232,7 +3145,7 @@ export class ProviderService {
       await req.beforeDispatch?.();
     }
 
-    if (provider.kind === 'aiapbot') return runAiapbotSpeech(req, model.id, provider, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotSpeech(req, model.id, provider, saveOutputIfRequested);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({
@@ -3320,49 +3233,7 @@ export class ProviderService {
       };
     }
 
-    if (provider.kind === 'fal') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('fal API key is missing.');
-      const res = await generateFalMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'audio',
-        prompt: req.prompt,
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.requestId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
-
-    if (provider.kind === 'wavespeed') {
-      if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('WaveSpeed API key is missing.');
-      const res = await generateWaveSpeedMedia({
-        apiKey: provider.apiKey,
-        model: model.id,
-        modality: 'audio',
-        prompt: req.prompt,
-        extraParams: req.extraParams,
-        baseUrl: provider.baseUrl,
-        signal: req.signal,
-      });
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
-      const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
-      return {
-        modelId: model.id,
-        providerId: provider.id,
-        predictionId: res.predictionId,
-        estimatedCostUsd: 0,
-        outputs,
-      };
-    }
+    if (provider.kind === 'fal' || provider.kind === 'wavespeed') return runFalOrWaveSpeedMedia({ provider, model, modality: 'audio', prompt: req.prompt, extraParams: req.extraParams, saveToPath: req.saveToPath, signal: req.signal, download: downloadMediaOutput, save: saveOutputIfRequested });
 
     throw new Error(`Provider "${provider.id}" does not support audio generation.`);
   }

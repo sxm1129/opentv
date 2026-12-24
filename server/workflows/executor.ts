@@ -19,7 +19,7 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
-import { findOpenImageOrder, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts';
+import { findOpenImageOrder, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
@@ -2049,84 +2049,36 @@ export class WorkflowExecutor {
     return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
   }
 
-  private async recordVideoOrder(projectId: string, order: VideoOrder) {
-    const project = await this.store.addProjectCost(projectId, order.take.costUsd ?? 0, order);
-    if (order.status === 'failed') {
-      await new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId).clearIfPending(order.jobId ?? order.id);
-    }
-    emitEvent({ type: 'project:updated', projectId, payload: { project } });
+  private videoOrderContext(): RecoverVideoContext {
+    return {
+      store: this.store, providers: this.providers, activeNodeJobs: this.activeNodeJobs,
+      nodeExecutionKey: this.nodeExecutionKey.bind(this),
+      saveVideoOutputs: this.saveVideoOutputs.bind(this),
+      setNodeStatus: this.setNodeStatus.bind(this) as RecoverVideoContext['setNodeStatus'],
+      propagateDownstreamStale: this.propagateDownstreamStale.bind(this),
+      emitEvent: (event) => emitEvent(event as Parameters<typeof emitEvent>[0]),
+      validationError: (msg) => new NodeValidationError(msg),
+      messages: {
+        unavailable: 'Video order unavailable / 视频订单不可用',
+        busy: 'Video node busy / 视频节点正在运行',
+        recoveryUnavailable: 'Video recovery unavailable / 暂时无法查询视频订单',
+        nodeUnavailable: 'Original video node unavailable / 原视频节点不存在',
+        staleUpstream: '上游视频已更新',
+        taskFailed: (taskId) => `Cloud video task ${taskId} failed. / 云端视频任务（${taskId}）未成功。`,
+      },
+    };
   }
 
-  async recoverVideoOrder(projectId: string, orderId: string) {
-    const project = await this.store.getProject(projectId);
-    const order = project.videoOrders?.find(item => item.id === orderId);
-    if (!order || !this.providers.recoverVideo) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
-    const { canvasId, nodeId } = order;
-    const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-    if (order.status === 'saved' || order.status === 'failed') {
-      if (order.status === 'failed') await receipt.clearIfPending(order.jobId ?? order.id);
-      else await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
-      return { status: order.status };
-    }
-    const key = this.nodeExecutionKey(project.id, canvasId, nodeId);
-    if (this.activeNodeJobs.has(key)) throw new NodeValidationError('Video node busy / 视频节点正在运行');
-    this.activeNodeJobs.set(key, order.id);
-    try {
-      return await this.restoreVideoOrder(project, order, new ExecutionRevision());
-    } finally {
-      this.activeNodeJobs.delete(key);
-    }
+  private recordVideoOrder(projectId: string, order: VideoOrder) {
+    return recordProjectVideoOrder(this.videoOrderContext(), projectId, order);
   }
 
-  private async restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision, signal?: AbortSignal) {
-    if (!this.providers.recoverVideo) throw new NodeValidationError('Video recovery unavailable / 暂时无法查询视频订单');
-    const { canvasId, nodeId } = order;
-    const projectId = project.id;
-    const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-    const buffer = await this.providers.recoverVideo(order, async (status, cost) => {
-      if (order.status === 'succeeded' && status === 'pending') return;
-      order.status = status; order.actualCostUsd = cost ?? order.actualCostUsd;
-      order.take.costUsd = cost ?? order.take.costUsd;
-      await this.recordVideoOrder(projectId, order);
-    });
-    if (!buffer) {
-      if (order.status === 'failed') {
-        const canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'error', {
-          errorMessage: `Cloud video task ${order.taskId} failed. / 云端视频任务（${order.taskId}）未成功。`,
-        }, order.jobId ?? order.id, revision);
-        return { status: order.status, canvas };
-      }
-      return { status: order.status, waitTimedOut: order.waitTimedOut };
-    }
-    signal?.throwIfAborted();
-    const current = await this.store.getCanvas(projectId, canvasId);
-    const node = current.nodes.find(item => item.id === nodeId && item.type === 'video');
-    if (!node) throw new NodeValidationError('Original video node unavailable / 原视频节点不存在');
-    const history = node.data.takeHistory ?? [];
-    let canvas = current;
-    if (order.supersededBy && !history.some(take => take.id === order.take.id)) {
-      const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [{ buffer, mimeType: 'video/mp4' }]);
-      // A newer confirmed order stays active. This video becomes another version.
-      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle', {
-        takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], errorCode: node.data.errorCode,
-      }, undefined, revision);
-      emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
-    } else if (!history.some(take => take.id === order.take.id)) {
-      const { outputAssets, outputMetadataSource } = await this.saveVideoOutputs(projectId, canvasId, nodeId, order.take,
-        [{ buffer, mimeType: 'video/mp4' }]);
-      canvas = await this.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
-        ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
-        ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
-        outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
-        lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
-        staleReason: undefined, staleSince: undefined,
-      }, undefined, revision);
-      canvas = (await this.propagateDownstreamStale(projectId, canvas, nodeId, '上游视频已更新', revision)).canvas;
-      emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
-    }
-    await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
-    await this.recordVideoOrder(projectId, { ...order, status: 'saved' });
-    return { status: 'saved', canvas };
+  recoverVideoOrder(projectId: string, orderId: string) {
+    return recoverProjectVideoOrder(this.videoOrderContext(), projectId, orderId);
+  }
+
+  private restoreVideoOrder(project: ProjectMetadata, order: VideoOrder, revision: ExecutionRevision, signal?: AbortSignal) {
+    return restoreProjectVideoOrder(this.videoOrderContext(), project, order, revision, signal);
   }
   recoverImageOrder(projectId: string, orderId: string) {
     return recoverProjectImageOrder({ store: this.store, providers: this.providers, activeNodeJobs: this.activeNodeJobs, nodeExecutionKey: this.nodeExecutionKey.bind(this), setNodeStatus: this.setNodeStatus.bind(this) as Parameters<typeof recoverProjectImageOrder>[0]['setNodeStatus'], propagateDownstreamStale: this.propagateDownstreamStale.bind(this), emitEvent: (event) => emitEvent(event as Parameters<typeof emitEvent>[0]), validationError: (msg) => new NodeValidationError(msg) }, projectId, orderId);

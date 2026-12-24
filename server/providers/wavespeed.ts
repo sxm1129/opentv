@@ -3,8 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { providerHttpError, redactProviderDetail } from './errors.ts';
+import { DEFAULT_WAVESPEED_BASE_URL } from './byok-defaults.ts';
 
-export const DEFAULT_WAVESPEED_BASE_URL = 'https://api.wavespeed.ai';
+export { DEFAULT_WAVESPEED_BASE_URL };
 
 const CATALOG_TTL_MS = 15 * 60_000;
 let cachedWaveSpeedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
