@@ -60,7 +60,6 @@ import {
   SCULTA_PRESETS,
 } from '../media/sculta.ts';
 import { resolveInputAsset, singleProjectInputs } from '../projects/source-access.ts';
-import { exportProjectZip } from '../projects/archive.ts';
 import { extractProjectEntities } from '../projects/entities.ts';
 import {
   CANVAS_REVISION_PATTERN,
@@ -1281,6 +1280,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         workId: project.id, exportKind: 'project_zip', caller: deps.turn ? 'agent' : 'external_mcp', ctx: deps.trackingContext,
       });
       try {
+        const { exportProjectZip } = await import('../projects/archive.ts');
         const { buffer, filename } = await exportProjectZip(deps.projectStore, project.id, {}, canAccessProject);
         if (deps.projectScope) {
           const relativePath = await deps.projectScope.writeArchive(filename, buffer);

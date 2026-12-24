@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { AspectRatio, CanvasNode } from '../../shared/types.ts';
 import { previewToolResult } from './turn-progress.ts';
 import { storedAsset } from '../projects/asset-paths.ts';
-import { createLocalPathRedactor } from '../projects/archive.ts';
+import { createLocalPathRedactor } from '../projects/path-redactor.ts';
 import {
   callOpenTvMcpTool,
   listMcpToolSchemas,

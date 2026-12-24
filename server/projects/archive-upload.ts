@@ -6,10 +6,9 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import busboy from 'busboy';
 import { mediaType } from '../request-guard.ts';
+import { ArchiveTooLarge } from './archive-errors.ts';
 
-export class ArchiveTooLarge extends Error {
-  constructor() { super('Archive exceeds maximum allowed size'); }
-}
+export { ArchiveTooLarge };
 
 function limitBytes(limit: number) {
   return new Transform({

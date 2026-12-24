@@ -15,7 +15,7 @@ import { AgentImportError } from '../agents/turn-policy.ts';
 import { AgentTurnError } from '../agents/turn-error.ts';
 import { AgentTurnNotSavedError, SessionCanvasMismatchError, SessionProviderMismatchError, StaleAgentSelectionError, TurnInProgressError } from '../agents/runtime.ts';
 import { AgentSettingsConflict } from '../agents/turn-decisions.ts';
-import { MissingArchiveAssetsError } from '../projects/archive.ts';
+import { MissingArchiveAssetsError } from '../projects/archive-errors.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 import { assetResponse } from '../asset-response.ts';
 import type { WorkflowJob } from '../../shared/types.ts';

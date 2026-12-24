@@ -19,7 +19,6 @@ import type {
   WorkflowTemplate,
 } from '../../shared/types.ts';
 import { storedNodes } from './asset-paths.ts';
-import { importCanvasFromZip, importProjectZip } from './archive.ts';
 import { PrismTemplateCatalog, type PrismTemplateCatalogOptions, type PrismTemplateCatalogStatus } from './prism-templates.ts';
 import { ProjectStore, writeJsonAtomic } from './store.ts';
 import { createInteractivePrismCatalog, listInteractiveWorkflowTemplates, listInteractiveWorkflowTemplatesWithStatus, localizeWorkflowTemplate } from './templates-interactive.ts';
@@ -731,7 +730,7 @@ export class TemplateStore {
       const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
       opts.signal?.throwIfAborted();
       opts.onPersist?.();
-      let { project, canvas } = await importProjectZip(projectStore, zipBytes, {
+      let { project, canvas } = await (await import('./archive.ts')).importProjectZip(projectStore, zipBytes, {
         fromTemplate: true, name: opts.name?.trim() || template.name,
       });
       if (opts.providers) {
@@ -793,7 +792,7 @@ export class TemplateStore {
       const zipBytes = await this.prismCatalog.downloadVerifiedBundle(template, opts.signal);
       opts.signal?.throwIfAborted();
       opts.onPersist?.();
-      let canvas = await importCanvasFromZip(projectStore, projectId, zipBytes, {
+      let canvas = await (await import('./archive.ts')).importCanvasFromZip(projectStore, projectId, zipBytes, {
         name: opts.name?.trim() || template.name,
         agentSource: opts.agentSource,
       });

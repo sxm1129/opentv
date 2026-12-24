@@ -9,8 +9,10 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { constants, createReadStream, existsSync } from 'node:fs';
 import { copyFile, link, mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { MissingArchiveAssetsError } from './archive-errors.ts';
+import { createLocalPathRedactor } from './path-redactor.ts';
+export { MissingArchiveAssetsError, createLocalPathRedactor };
 import type JSZip from 'jszip';
 import type {
   AgentSession,
@@ -58,48 +60,7 @@ function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | un
   return session;
 }
 
-// Protect web links before scanning prose. Tool summaries can be truncated
-// stringified JSON, so parsing nested strings alone would miss paths.
-const webLink = /(https?:\/\/[^\s"'<>，。；（）]+|\/api\/[^\s"'<>，。；（）]+)/gi;
 const pathField = /(?:path|dir|file|url|cwd|src|dest|source|target|input|output|root|home)$/i;
-// In prose, limit Unix paths to system roots and require a host and share
-// for UNC paths. Keep spaces within directory names such as "Alice SSD".
-const unixRoot = /\/(?:Users|home|Volumes|private|var|tmp|opt|etc|mnt|media|root|srv|Applications|Library|System|usr)\//;
-const windowsRoot = /(?:[a-z]:[\\/]+|\\{2,4}[\w.-]+\\+(?=[^\s\\]))/;
-const pathWord = /[^\s\\/"'<>()[\]{},，。；：（）【】「」、]+/.source;
-const pathTail = String.raw`(?:${pathWord}(?: +${pathWord})*[\\/]+)*(?:${pathWord})?`;
-const localPath = new RegExp(
-  String.raw`(?<![a-z0-9_/\\])(?:file:///?|${unixRoot.source}|${windowsRoot.source})${pathTail}`,
-  'giu',
-);
-
-export async function createLocalPathRedactor(projectRoot: string) {
-  const aliases = new Set<string>();
-  for (const dir of [projectRoot, os.homedir()]) {
-    for (const root of [dir, await realpath(dir).catch(() => dir)]) {
-      if (root === path.parse(root).root) continue;
-      aliases.add(root);
-      aliases.add(root.replaceAll('\\', '/'));
-      aliases.add(JSON.stringify(root).slice(1, -1));
-    }
-  }
-  const roots = [...aliases].map((root) =>
-    new RegExp(root.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'), process.platform === 'win32' ? 'gi' : 'g'),
-  );
-
-  return (field: string, isPathField = false) => {
-    if (isPathField && !field.startsWith('/api/') &&
-        (path.win32.isAbsolute(field) || /^file:\/\//i.test(field))) {
-      return '[local]';
-    }
-    return field.split(webLink).map((part, index) => {
-      if (index % 2) return part;
-      part = part.replace(localPath, '[local]');
-      for (const root of roots) part = part.replace(root, '[local]');
-      return part;
-    }).join('');
-  };
-}
 
 async function archiveSerializer(projectRoot: string) {
   const redactPath = await createLocalPathRedactor(projectRoot);
@@ -109,15 +70,6 @@ async function archiveSerializer(projectRoot: string) {
     return redactPath(field, pathField.test(key) || this.kind === 'file');
   }
   return (value: unknown) => JSON.stringify(value, redact, 2);
-}
-
-export class MissingArchiveAssetsError extends Error {
-  readonly missingAssets: MissingArchiveAsset[];
-
-  constructor(missingAssets: MissingArchiveAsset[]) {
-    super('Project bundle is missing referenced files. Restore them and retry.');
-    this.missingAssets = missingAssets;
-  }
 }
 
 // Compare the exact canvas snapshot with ZIP entries, never the (possibly stale)

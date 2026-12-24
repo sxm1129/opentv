@@ -10,7 +10,7 @@ import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
 import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
-import { ArchiveTooLarge, receiveArchive } from './projects/archive-upload.ts';
+import { ArchiveTooLarge } from './projects/archive-errors.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
@@ -52,7 +52,6 @@ import {
   type DiagnosticSubsystems,
 } from './diagnostics.ts';
 import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
-import { optimizeNodePrompt, translateNodePrompt } from './prompt-optimizer.ts';
 import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
@@ -92,7 +91,7 @@ import type { CreateSessionInput, UpdateAgentSessionPatch } from '../shared/agen
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { managedSessionRecovery, syncStartupIntegrations, waitForStartupMcpReady } from './mcp/startup.ts';
-import { checkHttpMcpEndpoint, checkStdioMcpTransport, type StdioMcpTransportConfig } from './mcp/doctor.ts';
+import type { StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
   inspectMcpHostStatuses,
   McpSetupError,
@@ -129,7 +128,7 @@ import { assetResponse, serializeAssets } from './asset-response.ts';
 import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
-import { exportProjectZip, importProjectZip, MAX_ARCHIVE_BYTES, streamProjectZip } from './projects/archive.ts';
+import { MAX_ARCHIVE_BYTES } from '../shared/project-archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   inferAssetKindFromFilename,
@@ -776,14 +775,14 @@ export async function createServer(
     let upload;
     try {
       const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
-      upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
+      upload = await (await import('./projects/archive-upload.ts')).receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
     } catch (error) {
       if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
       return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
-      const result = await store.withProjectCreation(() => importProjectZip(store, upload.file, {
+      const result = await store.withProjectCreation(async () => (await import('./projects/archive.ts')).importProjectZip(store, upload.file, {
         name: upload.name, signal,
         onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
       }));
@@ -872,7 +871,7 @@ export async function createServer(
     const nodeType: NodeType = validNodeTypes.includes(body.nodeType as NodeType)
       ? (body.nodeType as NodeType)
       : 'text';
-    const result = await optimizeNodePrompt(
+    const result = await (await import('./prompt-optimizer.ts')).optimizeNodePrompt(
       createWorkflowProviderAdapter(providers),
       {
         prompt,
@@ -899,7 +898,7 @@ export async function createServer(
     if (!prompt) {
       return c.json({ error: 'Prompt is required' }, 400);
     }
-    const result = await translateNodePrompt(
+    const result = await (await import('./prompt-optimizer.ts')).translateNodePrompt(
       createWorkflowProviderAdapter(providers),
       {
         prompt,
@@ -980,10 +979,10 @@ export async function createServer(
       try {
         let result;
         if (jobId) {
-          const { filename, stream } = await streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject, signal);
+          const { filename, stream } = await (await import('./projects/archive.ts')).streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject, signal);
           result = await jobs.archive(jobId, projectId, filename, stream, signal);
         } else {
-          const { buffer, filename } = await exportProjectZip(store, projectId, exportOpts, canAccessProject);
+          const { buffer, filename } = await (await import('./projects/archive.ts')).exportProjectZip(store, projectId, exportOpts, canAccessProject);
           result = new Response(new Uint8Array(buffer), {
             headers: {
               'Content-Type': 'application/zip',
@@ -3409,14 +3408,14 @@ export async function createServer(
 
   // Only our own MCP probes need desktop catalog verification. Keep these
   // settings out of external agent environments and persisted host entries.
-  const probeStdio = (transport: StdioMcpTransportConfig) => {
+  const probeStdio = async (transport: StdioMcpTransportConfig) => {
     const packaged = process.env.OPENTV_DESKTOP_APP === '1' && process.env.OPENTV_DESKTOP_PACKAGED === '1';
     const env = {
       ...(packaged && { OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' }),
       ...(process.env.OPENTV_SKILLS_SOURCE && { OPENTV_SKILLS_SOURCE: process.env.OPENTV_SKILLS_SOURCE }),
       ...transport.env,
     };
-    return checkStdioMcpTransport({ ...transport, env }, {
+    return (await import('./mcp/doctor.ts')).checkStdioMcpTransport({ ...transport, env }, {
       hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled,
     });
   };
@@ -3437,7 +3436,7 @@ export async function createServer(
       : defaultEndpoint;
     const nodeRuntime = resolveExternalNodeRuntime();
     const [httpCheck, stdioCheck] = await observeConnection(tracker, c.req.raw, 'mcp_check', () => Promise.all([
-      mode === 'stdio' ? Promise.resolve(null) : checkHttpMcpEndpoint(endpoint, { session: session() }),
+      mode === 'stdio' ? Promise.resolve(null) : import('./mcp/doctor.ts').then(({ checkHttpMcpEndpoint }) => checkHttpMcpEndpoint(endpoint, { session: session() })),
       mode === 'http'
         ? Promise.resolve(null)
         : probeStdio({
@@ -3492,7 +3491,7 @@ export async function createServer(
       if (body.verify !== false && !result.dryRun) {
         verification =
           result.transport === 'http'
-            ? await checkHttpMcpEndpoint(result.endpoint, { session: session() })
+            ? await import('./mcp/doctor.ts').then(({ checkHttpMcpEndpoint }) => checkHttpMcpEndpoint(result.endpoint, { session: session() }))
             : await probeStdio(result.transportConfig as any);
       }
       if (!result.dryRun && !body.launcherOnly && verification?.ok !== false) {
