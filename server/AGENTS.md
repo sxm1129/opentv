@@ -55,10 +55,16 @@ home leaves data in the developer's own tools.
 
 ## Order recovery and monolith budgets
 
-- Check `wc -l` before editing files near `od-harness` size caps (`workflows/executor.ts`,
-  `index.ts`, `projects/store.ts`, `providers/store.ts`, `providers/aiapbot.ts`,
-  `../shared/types.ts`). Extract cohesive helpers into sibling modules instead
+- Check `wc -l` before editing files near `od-harness` size caps (`agents/runtime.ts`,
+  `workflows/executor.ts`, `index.ts`, `projects/store.ts`, `providers/store.ts`,
+  `providers/aiapbot.ts`, `voice-companion.ts`, `remake/adapt.ts`,
+  `freefall-engine.ts`, `../shared/types.ts`, and `../tests/aiapbot-provider.test.ts`).
+  Source files cap at 800 lines (tests at 1500) and over-budget files may only stay
+  equal or shrink vs `origin/main`; extract cohesive helpers or new test files instead
   of packing logic onto dense single lines.
+- Mark intentional fail-open `.catch()` / `catch` handlers with an exact
+  `// fail-open: <reason>` comment (`od/no-swallowed-catch`), and isolate
+  `process.env` in tests via `t.mock.property(process, 'env', ...)` (`od/no-process-env`).
 - For recoverable provider orders (`../shared/image-order.ts`,
   [workflows/image-orders.ts](workflows/image-orders.ts),
   [workflows/executor.ts](workflows/executor.ts)):

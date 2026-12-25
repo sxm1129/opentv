@@ -32,6 +32,12 @@ Directory rules live in [AGENTS.md](AGENTS.md), [desktop/AGENTS.md](desktop/AGEN
 6. **Tracking.** Events follow [docs/TRACKING.md](docs/TRACKING.md): one emitter,
    registered `(area, element)` pairs, no user content, and docs and tests
    updated in the same PR.
+7. **Provider & audio state invariants.** Switching an audio node's model must
+   clear or synchronize `speakerVoice` and `voiceSource` alongside `voiceId` so
+   stale voices never conflict or leak across providers. `listAiapbotModels`
+   must parse capabilities inline from `/v1/models` with zero extra audio HTTP
+   requests, and `READER` / `data:video/` review payloads must stay on
+   OpenDesign rather than routing to BYOK/Aiapbot.
 
 ## Needs evidence in the PR
 
