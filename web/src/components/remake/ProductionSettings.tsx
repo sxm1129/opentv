@@ -7,7 +7,8 @@ import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs'
 import type { AdaptProductionSettings, ModelDescriptor } from '@shared/types';
 import { adaptationModels, preferredAdaptImageModel, recommendProductionVideo, supportsDirectVideo } from '@shared/adapt-production';
 import { durationLabel, shootingDurations, supportsTimedTakes } from '@shared/adapt-timing';
-import { useAppStore } from '../../store/useAppStore';
+import { isAllowedProviderInMaasOnly } from '@shared/maas-mode';
+import { isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { reviewNotice, reviewOptions } from './film-review';
 
@@ -15,17 +16,22 @@ export function useProductionModels() {
   const models = useAppStore(s => s.models);
   const providers = useAppStore(s => s.providers);
   const signedIn = useAppStore(s => s.accountStatus?.signedIn);
+  const maasOnly = useAppStore(isMaasOnly);
   return useMemo(() => {
     const enabled = models.filter(m => {
+      if (maasOnly) {
+        const p = providers.find(item => item.id === m.providerId);
+        return Boolean(p && p.enabled && isAllowedProviderInMaasOnly(p) && (p.kind !== 'aiapbot' || p.hasApiKey));
+      }
       if (m.providerKind === 'opendesign-account') return signedIn !== false;
       const p = providers.find(p => p.id === m.providerId);
-      return p?.enabled && (!['atlascloud', 'wavespeed', 'fal'].includes(p.kind) || p.hasApiKey);
+      return p?.enabled && (!['atlascloud', 'wavespeed', 'fal', 'aiapbot'].includes(p.kind) || p.hasApiKey);
     });
     const catalog = adaptationModels(enabled);
     // The legacy catalog only contains models that can take reference frames.
     catalog.videoModel.push(...enabled.filter(requiresDirect));
     return catalog;
-  }, [models, providers, signedIn]);
+  }, [models, providers, signedIn, maasOnly]);
 }
 
 export function requiresDirect(model?: ModelDescriptor) {
@@ -34,12 +40,22 @@ export function requiresDirect(model?: ModelDescriptor) {
 
 type Catalog = ReturnType<typeof useProductionModels>;
 export function productionDefaults(list: Catalog, recommendation?: string): AdaptProductionSettings {
-  const pick = (models: ModelDescriptor[], id: string) => models.find(m => m.id === id) ?? models[0];
-  const video = pick(list.videoModel, recommendation || 'opendesign:happywan');
+  const pick = (models: ModelDescriptor[], id: string) =>
+    models.find(m => m.id === id)
+    ?? models.find(m => m.providerKind === 'aiapbot')
+    ?? models[0];
+  const preferredVideo = recommendation
+    || list.videoModel.find(m => m.providerKind === 'aiapbot' && m.id === 'lf/minimax-h3')?.id
+    || list.videoModel.find(m => m.providerKind === 'aiapbot')?.id
+    || 'opendesign:happywan';
+  const video = pick(list.videoModel, preferredVideo);
+  const preferredAudio = list.audioModel.find(m => m.providerKind === 'aiapbot' && m.id === 'lf/cosyvoice-v3.5-flash')?.id
+    || list.audioModel.find(m => m.providerKind === 'aiapbot')?.id
+    || 'opendesign:byteplus-tts-2';
   return {
     videoModel: video?.id || recommendation || '',
     imageModel: preferredAdaptImageModel(list.imageModel, '3:4') || preferredAdaptImageModel(list.imageModel),
-    audioModel: pick(list.audioModel, 'opendesign:byteplus-tts-2')?.id || '',
+    audioModel: pick(list.audioModel, preferredAudio)?.id || '',
     audioSyncMode: video?.supportsAudioOutput ? 'native' : 'tts',
     directVideo: requiresDirect(video) || undefined,
     burnSubtitles: true,

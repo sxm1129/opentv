@@ -7,7 +7,7 @@ import {
   useParams,
   type RouteObject,
 } from 'react-router';
-import { useAppStore } from '../store/useAppStore';
+import { isMaasOnly, useAppStore } from '../store/useAppStore';
 import { loadModuleWithRetry } from '../utils/lazyWithRetry';
 import {
   AssetsPage,
@@ -38,7 +38,7 @@ const LazyRootRouteErrorBoundary = lazy(() =>
 );
 
 function PricingRoute() {
-  const enabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
+  const enabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled && !isMaasOnly(s));
   return use(PortalContainer) || isHostChromeMode() || !enabled ? <NotFoundPage /> : <PricingPage />;
 }
 

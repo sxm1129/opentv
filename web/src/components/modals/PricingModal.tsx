@@ -14,7 +14,9 @@ import type { OpenTvHookId } from '@shared/tracking-config';
 import { membership } from '../../i18n/membership';
 import { formatPlanTierLabel, pendingPlanLabel } from '../../utils/accountBilling';
 import { isPaidMultimodalPlan } from '../../utils/monetization';
-import { planLabel, useAppStore } from '../../store/useAppStore';
+import { AiapbotPortalLink } from '../common/AiapbotPortalLink';
+import { maasCopy } from '../../i18n/maas';
+import { isMaasOnly, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { Button } from 'open-design-ui/button';
 import { AttributedOutboundLink } from '../common/AttributedOutboundLink';
@@ -34,6 +36,8 @@ function formatVideoModeLabel(modes: string[] | undefined, isZh: boolean): strin
 export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId } = {}) {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
+  const mc = maasCopy(locale);
+  const maasOnly = useAppStore(isMaasOnly);
   const copy = membership[locale];
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -74,6 +78,45 @@ export function PricingModal({ triggerHookId }: { triggerHookId?: OpenTvHookId }
   const h3 = findCuratedModel('h3-developer-t2v');
   const rate = h3 && quoteModelGenerationCostUsd(h3, { durationSec: 1, resolution: '720p' });
   const shot = h3 && quoteModelGenerationCostUsd(h3, { durationSec: 5, resolution: '720p' });
+
+  if (maasOnly) {
+    return (
+      <ModalDialog onDismiss={handleDismiss} className="otv-modal otv-modal-membership" testId="pricing-modal">
+        <div className="otv-modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)' }}>
+            <RiVipDiamondLine size={16} style={{ color: 'var(--otv-member-ink)' }} />
+            <ModalTitle className="otv-modal-title">{mc.pricingTitle}</ModalTitle>
+          </div>
+          <Button variant="plain" type="button" className="otv-icon-btn" onClick={handleDismiss} aria-label={t.app.close}>
+            <RiCloseLine size={16} />
+          </Button>
+        </div>
+        <div className="otv-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-14)' }}>
+          <div className="otv-plan-card otv-plan-card--featured" data-testid="pricing-opendesign-card">
+            <div className="otv-plan-head">
+              <div className="otv-plan-title-row">
+                <span className="otv-plan-name">{mc.pricingTitle}</span>
+              </div>
+              <p className="otv-plan-desc">{mc.pricingDesc}</p>
+            </div>
+            <div style={{ display: 'flex', gap: 'var(--od-space-10)', flexWrap: 'wrap', alignItems: 'center' }}>
+              <AiapbotPortalLink />
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => {
+                  closeModal();
+                  useAppStore.getState().openSettings('providers');
+                }}
+              >
+                {mc.setupTitle}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </ModalDialog>
+    );
+  }
 
   return (
     <ModalDialog onDismiss={handleDismiss} className="otv-modal otv-modal-membership" testId="pricing-modal">

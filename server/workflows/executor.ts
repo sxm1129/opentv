@@ -121,7 +121,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
   /** Adapters with asynchronous discovery check again immediately before submission. */
   checksDispatch?: boolean;
   withWorkflowAccount?<T>(run: () => Promise<T>): Promise<T>;
-  reviewFrames?: FrameReviewer;
+  reviewFrames?: FrameReviewer; reviewFramesAllowAiapbot?: boolean;
   reviewVideo?: TakeReviewer;
   preflightAdaptationMedia?(nodes: CanvasNode[], signal?: AbortSignal): Promise<void>;
   validateMediaBindings?(
@@ -4083,7 +4083,7 @@ export class WorkflowExecutor {
             current, videoIds, rel => this.store.resolveAssetAbsolutePath(project.id, rel),
             this.providers.reviewFrames, signal, () => {
               job = this.upsertJob({ ...job, message: '正在核对相邻首帧的人物、动作和道具…' });
-            },
+            }, { allowAiapbot: this.providers.reviewFramesAllowAiapbot },
           );
           signal.throwIfAborted();
           for (const [id, { message, ...review }] of findings) {

@@ -17,7 +17,8 @@ import { navigateApp } from '../../router/navigation';
 import { buildWorkspacePath } from '../../router/paths';
 import { resolveAgentSend, setupModelId, setupSession, watchHomeSetup, type SetupDraft, type SetupLocation } from '../../store/agentSend';
 import type { AgentTurnInput } from '../../api/client';
-import { useAppStore } from '../../store/useAppStore';
+import { maasCopy } from '../../i18n/maas';
+import { isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
@@ -76,6 +77,8 @@ interface ProviderSetupModalProps {
 export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
+  const mc = maasCopy(locale);
+  const maasOnly = useAppStore(isMaasOnly);
   const isZh = locale === 'zh-CN';
   const accountStatus = useAppStore((s) => s.accountStatus);
   const waitingOAuth = useAppStore(s => s.loginPolling);
@@ -180,7 +183,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       (signInInitiated && !signingIn && accountStatus?.checkedAt !== initialCheckedAt));
   const providerName = pendingAction && 'providerName' in pendingAction ? pendingAction.providerName : undefined;
   const ark = providerName === 'Volcengine Ark';
-  const keyOnlyProvider = ark || providerName === 'Aiapbot';
+  const keyOnlyProvider = maasOnly || ark || providerName === 'Aiapbot';
   const isSignedIn = !keyOnlyProvider && (!forceSetup || reauthenticated) && openDesignReady;
   const aiapbotCatalogPending = !!replay && providers.some(aiapbotProviderReady) && (loadingModels || failedModels);
   const byokReady = (pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch') &&
@@ -382,11 +385,15 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         <div className="otv-modal-header otv-setup-header">
           <div className="otv-setup-header-text">
             <ModalTitle id="provider-setup-title" className="otv-modal-title otv-setup-title">
-              {providerName && !isSignedIn
+              {maasOnly && !ready
+                ? mc.setupTitle
+                : providerName && !isSignedIn
                 ? isZh ? `请配置${ark ? '火山方舟（Volcengine Ark）' : providerName} API Key` : `Set up your ${providerName} API key`
                 : modalTitle}
             </ModalTitle>
-            <p className="otv-setup-subtitle">{providerName && !isSignedIn
+            <p className="otv-setup-subtitle">{maasOnly && !ready
+              ? mc.setupSubtitle
+              : providerName && !isSignedIn
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
               : ready && blocked
@@ -394,7 +401,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   : failedModels ? t.agentFeedback.modelsFailed
                   : loadingModels ? t.app.loading : t.app.modelSelectionUnavailable
                 : modalSubtitle}</p>
-            {providerName === 'Aiapbot' && !isSignedIn && <AiapbotPortalLink />}
+            {(maasOnly || providerName === 'Aiapbot') && !isSignedIn && <AiapbotPortalLink />}
           </div>
           <IconButton
             type="button"

@@ -2,6 +2,7 @@ import {
   defaultAiapbotTextModel,
   defaultAiapbotVisionTextModel,
 } from '../../shared/aiapbot-models.ts';
+import { maasOnlyUnsupportedCapabilityMessage } from '../../shared/maas-mode.ts';
 import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { READER } from '../remake/episode-video.ts';
@@ -47,15 +48,26 @@ export async function runAdaptationText(input: {
   scope: GetAccountStatusOptions;
   listAiapbotText: (provider: ProviderConfig, signal?: AbortSignal) => Promise<ModelDescriptor[]>;
   unavailable: (modelId: string, message: string) => Error;
+  maasOnly?: boolean;
 }): Promise<AdaptationTextResult> {
-  const { opts, providers, scope, listAiapbotText, unavailable } = input;
+  const { opts, providers, scope, listAiapbotText, unavailable, maasOnly } = input;
   const aiapbot = readyAiapbot(providers);
-  const odEnabled = providers.some((p) => p.enabled && p.kind === 'opendesign-account');
+  const odEnabled = !maasOnly && providers.some((p) => p.enabled && p.kind === 'opendesign-account');
   const requested = opts.model.trim();
   const explicitAiapbot = /^lf\//i.test(requested);
-  const openDesignVideoOnly = !explicitAiapbot && (requested === READER || adaptationMessagesHaveVideo(opts.messages));
+  const hasVideo = adaptationMessagesHaveVideo(opts.messages);
+  const openDesignVideoOnly = !explicitAiapbot && (requested === READER || hasVideo);
 
-  let useAiapbot = explicitAiapbot;
+  if (maasOnly) {
+    if (hasVideo || (!explicitAiapbot && requested === READER)) {
+      throw unavailable('aiapbot', maasOnlyUnsupportedCapabilityMessage('video-review'));
+    }
+    if (!aiapbot) {
+      throw new MissingProviderCredentialsError('Aiapbot API key is missing. Add it in Settings.');
+    }
+  }
+
+  let useAiapbot = Boolean(maasOnly) || explicitAiapbot;
   if (!useAiapbot && !openDesignVideoOnly) {
     if (odEnabled) {
       if (aiapbot) {
@@ -118,4 +130,43 @@ export async function runAdaptationText(input: {
     modelId: chosen.id,
     providerId: aiapbot.id,
   };
+}
+
+export async function reviewAiapbotFrames(input: {
+  system: string;
+  prompt: string;
+  images: string[];
+  signal: AbortSignal;
+  providers: readonly ProviderConfig[];
+  listAiapbotText: (provider: ProviderConfig, signal?: AbortSignal) => Promise<ModelDescriptor[]>;
+}): Promise<string> {
+  const aiapbot = readyAiapbot(input.providers);
+  if (!aiapbot) return '';
+  const catalog = await input.listAiapbotText(aiapbot, input.signal);
+  const vision = catalog.find((m) => m.modality === 'text' && m.providerKind === 'aiapbot' && isModelAvailable(m) && m.categories.includes('VISION'));
+  if (!vision) return '';
+  input.signal.throwIfAborted();
+  const { runAiapbotText } = await import('./aiapbot.ts');
+  const result = await runAiapbotText(
+    {
+      model: vision.id,
+      messages: [
+        { role: 'system', content: input.system },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: input.prompt },
+            ...input.images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
+          ],
+        },
+      ] as unknown as ChatMessage[],
+      temperature: 0.1,
+      maxTokens: 2500,
+      responseFormat: { type: 'json_object' },
+      signal: input.signal,
+    },
+    vision.id,
+    aiapbot,
+  );
+  return result.content ?? '';
 }

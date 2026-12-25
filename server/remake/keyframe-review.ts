@@ -30,7 +30,7 @@ const verdict = z.discriminatedUnion('status', [
   pair.extend({ status: z.literal('hold'), target: z.number().int(), before: note, after: note, correction: note }),
 ]);
 
-function frameSequence(canvas: CanvasDocument) {
+function frameSequence(canvas: CanvasDocument, allowAiapbot = false) {
   const nodes = new Map(canvas.nodes.map(n => [n.id, n]));
   const script = nodes.get('adapt-script')?.data.scriptShots ?? [];
   return script.map((shot, i) => {
@@ -40,9 +40,14 @@ function frameSequence(canvas: CanvasDocument) {
     const asset = image?.data.outputAssets?.[0];
     // Do not send BYOK, imported cross-project material or a different frame
     // than the one connected to the video after someone edited the canvas.
+    // In explicit MaaS-only mode, allow Aiapbot keyframes to be reviewed by Aiapbot VISION.
+    const isAllowedNode = (n: { data: CanvasNodeData }) =>
+      Boolean(
+        (n.data.model?.startsWith('opendesign:') && (!n.data.providerId || n.data.providerId === 'opendesign-account')) ||
+        (allowAiapbot && (n.data.providerId === 'aiapbot' || /^lf\//i.test(n.data.model ?? ''))),
+      );
     if (!image || !video || image.type !== 'image' || video.type !== 'video' ||
-        ![image, video].every(n => n.data.model?.startsWith('opendesign:') &&
-          (!n.data.providerId || n.data.providerId === 'opendesign-account')) ||
+        ![image, video].every(isAllowedNode) ||
         image.data.status !== 'completed' || image.data.stale || asset?.kind !== 'image' ||
         asset.sourceProjectId || !asset.relativePath || video.data.inputAssets?.length ||
         (video.data.mode && !['image-to-video', 'first-frame'].includes(video.data.mode))) return;
@@ -85,8 +90,9 @@ export async function reviewKeyframes(
   review: FrameReviewer,
   signal: AbortSignal,
   onStart: () => void,
+  options?: { allowAiapbot?: boolean },
 ): Promise<Map<string, Result>> {
-  const frames = frameSequence(canvas);
+  const frames = frameSequence(canvas, options?.allowAiapbot);
   const results = new Map<string, Result>();
   const cuts: Cut[] = [];
   for (let i = 1; i < frames.length; i++) {

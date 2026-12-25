@@ -119,7 +119,7 @@ import { buildLocalCodingAgentModels } from '@shared/local-agent-models';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { canvasKey, planLabel, selectAudioNodeModel, showPricing, useAppStore } from '@/store/useAppStore';
+import { canvasKey, isMaasOnly, planLabel, selectAudioNodeModel, showPricing, useAppStore } from '@/store/useAppStore';
 import {
   buildModeSwitchAutoModelToast,
   countNodeMediaInputs,
@@ -131,7 +131,7 @@ import {
   resolveNodeModeSwitchPatch,
   resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
-import { useI18n } from '@/store/useI18n'; import { aiapbotModeLocked } from './aiapbot-mode';
+import { useI18n } from '@/store/useI18n'; import { aiapbotModeLocked } from './aiapbot-mode'; import { maasCopy } from '@/i18n/maas'; import { isMaasUnsupportedMode } from '@shared/maas-mode';
 import { createStageActor, resolveStageActors, STAGE_ACTOR_LIMIT } from '@/utils/stage3dActors';
 import { queueCopy } from '@/i18n/video-orders';
 import { hasConfiguredByokProvider, isPaidMultimodalPlan } from '@/utils/monetization';
@@ -862,7 +862,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   embedded = false,
 }) => {
   const locale = useAppStore((s) => s.locale);
-  const translations = useI18n();
+  const translations = useI18n(); const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const canvas = useAppStore((s) => s.getActiveCanvas());
   const models = useAppStore((s) => s.models);
@@ -1348,7 +1348,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     setOpenPop(null);
   };
 
-  const handleSelectMode = (modeId: string) => {
+  const handleSelectMode = (modeId: string) => { if (maasOnly && (node.type === 'video' || node.type === 'image' || node.type === 'audio') && isMaasUnsupportedMode(modeId)) return;
     if (upscaler && modeId === 'upscale') {
       updateNode(node.id, { mode: modeId });
       setOpenPop(null);
@@ -2565,7 +2565,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     </Badge>
                   </span>
                 </TabsTrigger>
-                <TabsTrigger value="text-to-music" className="flex-1">
+                <TabsTrigger value="text-to-music" className="flex-1" disabled={maasOnly} title={maasOnly ? mc.unsupportedCapability : undefined}>
                   <span className="otv-dock-audio-tab-inner">
                     <GenerationModeIcon mode="text-to-music" size={12} />
                     <span>{isZh ? '音乐配乐' : 'Music'}</span>
@@ -2574,7 +2574,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     </Badge>
                   </span>
                 </TabsTrigger>
-                <TabsTrigger value="text-to-sfx" className="flex-1">
+                <TabsTrigger value="text-to-sfx" className="flex-1" disabled={maasOnly} title={maasOnly ? mc.unsupportedCapability : undefined}>
                   <span className="otv-dock-audio-tab-inner">
                     <GenerationModeIcon mode="text-to-sfx" size={12} />
                     <span>{isZh ? '音效' : 'SFX'}</span>
@@ -3676,7 +3676,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         type="button"
                         variant="plain"
                         className={cn('otv-mention-item', displayedMode?.id === m.id && 'active')}
-                        disabled={aiapbotModeLocked(effectiveModel, node.type, m.id)} title={aiapbotModeLocked(effectiveModel, node.type, m.id) ? translations.settings.aiapbotModeUnsupported : undefined} onClick={() => { if (!aiapbotModeLocked(effectiveModel, node.type, m.id)) handleSelectMode(m.id); }}
+                        disabled={aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly)} title={aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly) ? (maasOnly && isMaasUnsupportedMode(m.id) ? mc.unsupportedCapability : translations.settings.aiapbotModeUnsupported) : undefined} onClick={() => { if (!aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly)) handleSelectMode(m.id); }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                           <GenerationModeIcon mode={m.id} />
@@ -3930,7 +3930,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                                     key={tk.id}
                                     type="button"
                                     variant="plain"
-                                    className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')}
+                                    className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')} disabled={maasOnly && tk.id !== 'voiceover'} title={maasOnly && tk.id !== 'voiceover' ? mc.unsupportedCapability : undefined}
                                     onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
                                   >
                                     {tk.label}

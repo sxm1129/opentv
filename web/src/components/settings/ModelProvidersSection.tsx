@@ -16,12 +16,15 @@ import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
-import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
+import { formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
 import { api } from '../../api/client';
 import { modelKey } from '../../platform/models';
 import { useI18n } from '../../store/useI18n';
-import { planLabel, useAppStore } from '../../store/useAppStore';
+import { buildProviderProtocolOptions, formatProviderInlineError, formatProviderTestInlineError } from './providerProtocolOptions';
+import { isAllowedProviderInMaasOnly, isLoopbackProviderBaseUrl } from '@shared/maas-mode';
+import { maasCopy } from '../../i18n/maas';
+import { isMaasOnly, planLabel, useAppStore } from '../../store/useAppStore';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { TextTargetLabel, useTextTarget } from '../agent/TextService';
@@ -34,6 +37,8 @@ type ModalityFilter = 'all' | ModelModality;
 export function ModelProvidersSection() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
+  const mc = maasCopy(locale);
+  const maasOnly = useAppStore(isMaasOnly);
   const isZh = locale === 'zh-CN';
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
@@ -59,7 +64,7 @@ export function ModelProvidersSection() {
   const [modelLimit, setModelLimit] = useState(MODEL_BATCH_SIZE);
   const [providerQuery, setProviderQuery] = useState('');
   const [onlyConfigured, setOnlyConfigured] = useState(false);
-  const [selectedId, setSelectedId] = useState<string>(() => providers[0]?.id ?? 'opendesign-account');
+  const [selectedId, setSelectedId] = useState<string>(() => (maasOnly ? 'aiapbot' : providers[0]?.id ?? 'opendesign-account'));
   const [creating, setCreating] = useState(false);
   const [creatingSubmitting, setCreatingSubmitting] = useState(false);
   const creatingSubmittingRef = useRef(false);
@@ -116,11 +121,12 @@ export function ModelProvidersSection() {
   const filteredProviders = useMemo(() => {
     const q = providerQuery.trim().toLowerCase();
     return providers.filter((p) => {
+      if (maasOnly && !isAllowedProviderInMaasOnly(p)) return false;
       if (onlyConfigured && !isConfigured(p)) return false;
       if (!q) return true;
       return [p.name, p.id, p.notes].some(value => value?.toLowerCase().includes(q));
     });
-  }, [providers, providerQuery, onlyConfigured, accountStatus?.signedIn]);
+  }, [providers, providerQuery, onlyConfigured, accountStatus?.signedIn, maasOnly]);
 
   const activeProvider =
     filteredProviders.find((p) => p.id === selectedId) ?? filteredProviders[0] ?? null;
@@ -221,6 +227,7 @@ export function ModelProvidersSection() {
     setSavingId(p.id);
     try {
       const { apiKey: nextKey, baseUrl: nextUrl, ...expected } = getDraft(p);
+      if (maasOnly && p.kind === 'openai-compatible' && !isLoopbackProviderBaseUrl(nextUrl ?? p.baseUrl)) { setFeedback({ id: p.id, ok: false, message: mc.loopbackRequired }); return; }
       await saveProvider({
         id: p.id,
         ...expected,
@@ -241,7 +248,7 @@ export function ModelProvidersSection() {
       setFeedback({
         id: p.id,
         ok: false,
-        message: formatLocalApiError(err, isZh, isZh ? '保存失败' : 'Save failed'),
+        message: formatProviderInlineError(err, locale, isZh ? '保存失败' : 'Save failed'),
       });
     } finally {
       savingIdRef.current = null;
@@ -262,7 +269,7 @@ export function ModelProvidersSection() {
       setFeedback({
         id: p.id,
         ok: false,
-        message: formatLocalApiError(err, isZh, isZh ? '更新状态失败' : 'Update failed'),
+        message: formatProviderInlineError(err, locale, isZh ? '更新状态失败' : 'Update failed'),
       });
     } finally {
       savingIdRef.current = null;
@@ -299,6 +306,7 @@ export function ModelProvidersSection() {
         setFeedback({ id, ok, message: ok ? synced : failure });
         return;
       }
+      if (maasOnly && kind === 'openai-compatible' && !isLoopbackProviderBaseUrl(baseUrl ?? provider.baseUrl)) { setFeedback({ id, ok: false, message: mc.loopbackRequired }); return; }
       const input = { ...fields, apiKey, baseUrl };
       const response = action === 'sync'
         ? await api.testProvider(id, { ...input, catalogOnly: true })
@@ -309,28 +317,17 @@ export function ModelProvidersSection() {
       const count = response.modelCount === undefined ? '' : isZh ? `（${response.modelCount} 个模型）` : ` (${response.modelCount} models)`;
       const hint = (preview && response.models ? (isZh ? '。当前仅预览。' : '. Preview only.') : '') +
         (kind === 'fal' ? (isZh ? ' 仅验证模型目录，未测试生成队列。' : ' Catalog only. Generation queue untested.') : '');
-      const failureMessage = media && isZh && !response.errorCode
-        ? '无法获取模型，请检查 API Key 和网络连接。'
-        : formatProviderTestFailureMessage(response, {
-            providerKind: kind,
-            baseUrl: baseUrl ?? provider.baseUrl,
-            isZh,
-          });
+      const failureMessage = formatProviderTestInlineError(
+        response.message,
+        media && isZh && !response.errorCode ? '无法获取模型，请检查 API Key 和网络连接。'
+        : formatProviderTestFailureMessage(response, { providerKind: kind, baseUrl: baseUrl ?? provider.baseUrl, isZh }), locale);
       setFeedback({
         id, ok: response.ok, models: response.models, preview,
         message: response.ok ? (action === 'sync' ? synced : connected) + count + hint : failureMessage,
       });
     } catch (error) {
       if (requestId.current === current) {
-        setFeedback({
-          id,
-          ok: false,
-          message: formatLocalApiError(
-            error,
-            isZh,
-            isZh ? `连接测试失败，请确认本地 ${BRAND.displayName} 服务正在运行后重试。` : 'Connection test failed.',
-          ),
-        });
+        setFeedback({ id, ok: false, message: formatProviderInlineError(error, locale, isZh ? `连接测试失败，请确认本地 ${BRAND.displayName} 服务正在运行后重试。` : 'Connection test failed.') });
       }
     } finally {
       if (requestId.current === current) setPending(undefined);
@@ -340,10 +337,8 @@ export function ModelProvidersSection() {
   const handleCreateProvider = async () => {
     if (creatingSubmittingRef.current || savingIdRef.current !== null) return;
     const trimmedName = newName.trim();
-    if (!trimmedName) {
-      pushToast(isZh ? '请输入供应商名称' : 'Enter a provider name', 'warning');
-      return;
-    }
+    if (!trimmedName) { pushToast(isZh ? '请输入供应商名称' : 'Enter a provider name', 'warning'); return; }
+    if (maasOnly && newKind === 'openai-compatible' && !isLoopbackProviderBaseUrl(newBaseUrl)) { pushToast(mc.loopbackRequired, 'warning'); return; }
     const slug =
       trimmedName
         .toLowerCase()
@@ -372,7 +367,7 @@ export function ModelProvidersSection() {
       pushToast(isZh ? '已添加供应商' : 'Provider added', 'success');
     } catch (err) {
       pushToast(
-        formatLocalApiError(err, isZh, isZh ? '添加供应商失败' : 'Failed to add provider'),
+        formatProviderInlineError(err, locale, isZh ? '添加供应商失败' : 'Failed to add provider'),
         'error',
       );
     } finally {
@@ -393,7 +388,7 @@ export function ModelProvidersSection() {
       resetFeedback();
       pushToast(isZh ? `已移除 ${p.name}` : `Removed ${p.name}`, 'info');
     } catch (err) {
-      setDeleteError(formatLocalApiError(err, isZh, isZh ? '删除供应商失败' : 'Failed to remove provider'));
+      setDeleteError(formatProviderInlineError(err, locale, isZh ? '删除供应商失败' : 'Failed to remove provider'));
     } finally {
       savingIdRef.current = null;
       setSavingId(null);
@@ -547,7 +542,9 @@ export function ModelProvidersSection() {
               <div className="otv-sc-page-header">
                 <h2 className="otv-sc-page-title">{isZh ? '添加模型供应商' : 'Add model provider'}</h2>
                 <p className="otv-sc-page-desc">
-                  {isZh
+                  {maasOnly
+                    ? mc.providersAddDesc
+                    : isZh
                     ? '接入自定义 OpenAI 兼容网关、fal.ai、WaveSpeedAI 或 AtlasCloud。配置后可在任意画布节点与 Agent 中选用。'
                     : 'Connect an OpenAI-compatible relay, fal.ai, WaveSpeedAI, or AtlasCloud endpoint for canvas nodes and Agents.'}
                 </p>
@@ -574,13 +571,7 @@ export function ModelProvidersSection() {
                         disabled={creatingSubmitting}
                         ariaLabel={isZh ? '协议类型' : 'Protocol'}
                         onValueChange={(val) => setNewKind(val as ProviderKind)}
-                        options={[
-                          { value: 'openai-compatible', label: 'OpenAI-Compatible', icon: <ProviderAvatar providerId="openai" size="xs" /> },
-                          { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)', icon: <ProviderAvatar providerId="minimax" size="xs" /> },
-                          { value: 'atlascloud', label: 'AtlasCloud', icon: <ProviderAvatar providerId="atlascloud" size="xs" /> },
-                          { value: 'fal', label: 'fal.ai', icon: <ProviderAvatar providerId="fal" size="xs" /> },
-                          { value: 'wavespeed', label: 'WaveSpeedAI', icon: <ProviderAvatar providerId="wavespeed" size="xs" /> },
-                        ]}
+                        options={buildProviderProtocolOptions(maasOnly, locale)}
                       />
                     </div>
                     <label className="otv-sc-field">

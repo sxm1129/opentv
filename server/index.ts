@@ -14,7 +14,8 @@ import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
 import { registerArchiveRoutes, registerPromptRoutes } from './routes/archive-prompt-routes.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
-import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
+import { isMaasOnlyMode } from '../shared/maas-mode.ts';
+import { buildEffectiveRuntimeConfig, installMaasApiGuards } from './routes/maas-guards.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
 import { membershipRoutes } from './tv-membership.ts';
@@ -322,11 +323,7 @@ export async function createServer(
   const apiToken = desktopApp ? sessionToken() : undefined;
   const mcpToken = desktopApp ? sessionToken() : undefined;
   const templateStore = new TemplateStore(options.templatesPath, options.prismCatalog);
-  const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig();
-  const config = () => runtime?.current() ?? defaultRuntimeConfig;
-  const skillStore =
-    options.skillStore ??
-    new SkillStore({
+  const maasOnly = isMaasOnlyMode(env, process.execArgv); const runtime = options.canAccessProject ? undefined : options.runtimeConfig ?? desktopRuntimeConfig(); const config = () => buildEffectiveRuntimeConfig(runtime?.current(), maasOnly); const skillStore = options.skillStore ?? new SkillStore({
       ...options.skills,
       ...(runtime && { hostedCatalogEnabled: () => runtime.current().featureFlags.hostedSkillsCatalogEnabled }),
       ...(options.canAccessProject ? { includeCustom: false } : {}),
@@ -2276,6 +2273,7 @@ export async function createServer(
   });
 
   // ==================== PROVIDERS, MODELS & ACCOUNT ====================
+  installMaasApiGuards(api, maasOnly);
 
   api.get('/providers/:id/text-target', async (c) => {
     const target = await currentTextTarget(providers, c.req.param('id')).catch(() => null);
@@ -3573,7 +3571,7 @@ export async function createServer(
     }
     const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
     // Bootstrap the same public snapshot before the first route or promo can mount.
-    if (runtime) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
+    if (runtime || maasOnly) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
     html = injectUiPreferencesIntoHtml(markPending(html), uiPreferencesBootstrap);
     html = injectTrackingRuntimeConfigIntoHtml(injectPrismBootstrapIntoHtml(withApiEnvironment(html), undefined, templateStore.prismCatalog.mode === 'off'), trackingConfig);
     return new Response(html, {

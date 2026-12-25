@@ -12,6 +12,10 @@ export const enByokErrors = {
     `${model} does not support aspect ratio ${aspect}. Use auto or a supported ratio.`,
   aiapbotModelUnavailable: (model: string) =>
     `${model} is not available. Choose an available Aiapbot model.`,
+  maasExternalBlocked: 'External cloud platforms are disabled in MaaS-only mode. Use Aiapbot or a local provider.',
+  maasUnsupportedCapability: (cap: string) =>
+    `Capability "${cap}" is not yet available on the MaaS platform.`,
+  maasAccountDisabled: 'External account sign-in is disabled in MaaS-only mode. Configure your Aiapbot API key in Settings.',
 };
 
 export const zhByokErrors: typeof enByokErrors = {
@@ -25,6 +29,10 @@ export const zhByokErrors: typeof enByokErrors = {
     `${model} 不支持画幅 ${aspect}。请改用 auto 或该模型支持的画幅。`,
   aiapbotModelUnavailable: (model: string) =>
     `${model} 当前不可用。请改选可用的 Aiapbot 模型。`,
+  maasExternalBlocked: '当前上线版为 MaaS-only 模式，已禁用外部云平台。请使用 Aiapbot 或本地模型。',
+  maasUnsupportedCapability: (cap: string) =>
+    `当前 MaaS 平台暂未开放能力「${cap}」，请改用其他模式。`,
+  maasAccountDisabled: '当前 MaaS-only 模式已关闭第三方账号登录，请在设置中配置 Aiapbot API Key。',
 };
 
 export function byokErrorCopy(locale: Locale) {

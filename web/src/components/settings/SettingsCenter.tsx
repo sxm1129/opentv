@@ -31,7 +31,8 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
-import { showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
+import { MaasAccountSettingsPage } from './MaasAccountSettingsPage';
+import { isMaasOnly, showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import {
   trackUiClick,
@@ -67,6 +68,7 @@ export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
   const t = useI18n();
   const isZh = locale === 'zh-CN';
+  const maasOnly = useAppStore(isMaasOnly);
   const theme = useAppStore((s) => s.theme);
   const section = useAppStore(s => s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
@@ -236,13 +238,9 @@ export function SettingsCenter() {
         </div>
       );
     }
-    if (section === 'openskydive') {
-      return <OpenSkydiveSettingsSection />;
-    }
-    if (section === 'local') {
-      return <LocalAgentsSection />;
-    }
-
+    if (section === 'openskydive') return <OpenSkydiveSettingsSection />;
+    if (section === 'local') return <LocalAgentsSection />;
+    if (section === 'account' && maasOnly) return <MaasAccountSettingsPage locale={locale} providers={providers} onOpenProviders={() => setSettingsSection('providers')} />;
     if (section === 'account') {
       const accountAvatarInitial = accountStatus?.signedIn
         ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()

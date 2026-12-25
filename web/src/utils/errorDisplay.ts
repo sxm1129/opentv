@@ -217,6 +217,15 @@ export function formatUserError(
   if (aiapbotUnavailable) {
     return byokErrorCopy(locale).aiapbotModelUnavailable(aiapbotUnavailable[1] || 'Aiapbot');
   }
+  if (/disabled in MaaS-only mode/i.test(raw)) {
+    return /account sign-in/i.test(raw)
+      ? byokErrorCopy(locale).maasAccountDisabled
+      : byokErrorCopy(locale).maasExternalBlocked;
+  }
+  const maasCap = /^Capability "([^"]+)" is not yet available on the MaaS platform\.$/.exec(raw);
+  if (maasCap) {
+    return byokErrorCopy(locale).maasUnsupportedCapability(maasCap[1]);
+  }
 
   // 0. Provider configuration / connection test requirements (before generic BYOK / HTTP rules)
   if (/api\s*key\s+is\s+(required|missing|not\s+configured)/i.test(raw)) {

@@ -1,3 +1,5 @@
+import { isAllowedProviderInMaasOnly, isMaasOnlyMode, maasOnlyBlockedProviderMessage } from '../../shared/maas-mode.ts';
+import { assertMaasAccountRouteDisabled, assertMediaCapabilityInMaasOnly, assertModelAllowedInMaasOnly, assertProviderAllowedInMaasOnly, buildProviderDefaultsList, filterProvidersForMaasOnly, maasOnlyAccountStatus } from './maas-policy.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import type { CatalogQuery } from './catalog-query.ts';
@@ -104,7 +106,7 @@ import {
 import { MissingProviderCredentialsError } from './errors.ts';
 import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl, pickUnpinnedAiapbotModel } from '../../shared/aiapbot-models.ts';
 import type { AiapbotClock } from './aiapbot.ts';
-import { aiapbotDefaultProvider, DEFAULT_FAL_QUEUE_URL, DEFAULT_WAVESPEED_BASE_URL, falCatalogUrl } from './byok-defaults.ts';
+import { falCatalogUrl } from './byok-defaults.ts';
 import { runFalOrWaveSpeedMedia } from './byok-dispatch.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts'; import { READER } from '../remake/episode-video.ts'; import type { TakeReviewer } from '../remake/take-observer.ts';
 import { estimateTextToMediaUsd } from './media-estimate.ts'; import { matchMedia, mediaRequest, missingMediaModel, type MediaRequest } from './media-model.ts';
@@ -596,7 +598,7 @@ function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): Pr
 }
 
 function writableProviders(cfg: OpenTvConfigFile, defaults: ProviderConfig[]): ProviderConfig[] {
-  return Array.isArray(cfg.providers) ? [...cfg.providers] : defaults.map(({ apiKey, ...provider }) => provider);
+  return Array.isArray(cfg.providers) ? [...cfg.providers] : defaults.map(({ apiKey: _apiKey, ...provider }) => provider);
 }
 
 function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
@@ -610,119 +612,9 @@ function sanitizeProviderForClient(provider: ProviderConfig): ProviderConfig {
   };
 }
 
-function buildDefaultProviders(): ProviderConfig[] {
+function buildDefaultProviders(maasOnly = false): ProviderConfig[] {
   loadLocalEnvOnce();
-  const env = process.env, atlasKey = env.ATLASCLOUD_API_KEY?.trim() || '', aiapbotKey = env.AIAPBOT_API_KEY?.trim() || '';
-  const falKey = process.env.FAL_API_KEY?.trim() || '';
-  const waveKey = process.env.WAVESPEED_API_KEY?.trim() || '';
-  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim() || '';
-  const openAiKey = process.env.OPENAI_API_KEY?.trim() || '';
-  const geminiKey = process.env.GEMINI_API_KEY?.trim() || '';
-  const deepSeekKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
-  const compatUrl = process.env.OPENAI_COMPATIBLE_BASE_URL?.trim() || '';
-  const compatKey = process.env.OPENAI_COMPATIBLE_API_KEY?.trim() || '';
-
-  const now = new Date().toISOString();
-  const list: ProviderConfig[] = [
-    {
-      id: 'opendesign-account',
-      kind: 'opendesign-account',
-      name: 'OpenDesign',
-      enabled: true,
-      notes: 'Official account · Uses @powerformer/vela-cli OAuth session when signed in.',
-      updatedAt: now,
-    },
-    aiapbotDefaultProvider(now, aiapbotKey),
-    {
-      id: 'atlascloud',
-      kind: 'atlascloud',
-      name: 'AtlasCloud',
-      enabled: true,
-      baseUrl: DEFAULT_ATLASCLOUD_BASE_URL,
-      ...(atlasKey ? { apiKey: atlasKey } : {}),
-      defaultTextModel: DEFAULT_MODEL_BY_MODALITY.text,
-      defaultImageModel: DEFAULT_MODEL_BY_MODALITY.image,
-      defaultVideoModel: DEFAULT_MODEL_BY_MODALITY.video,
-      defaultAudioModel: DEFAULT_MODEL_BY_MODALITY.audio,
-      notes: '1/10th cost video & image models (MiniMax H3, HappyWan, Kling, Magi-2, Seedance, Nano Banana).',
-      updatedAt: now,
-    },
-    {
-      id: 'fal',
-      kind: 'fal',
-      name: 'fal.ai',
-      enabled: Boolean(falKey),
-      baseUrl: DEFAULT_FAL_QUEUE_URL,
-      ...(falKey ? { apiKey: falKey } : {}),
-      notes: 'Serverless image & video generation queue (FLUX, Kling, Wan, Veo).',
-      updatedAt: now,
-    },
-    {
-      id: 'wavespeed',
-      kind: 'wavespeed',
-      name: 'WaveSpeedAI',
-      enabled: Boolean(waveKey),
-      baseUrl: DEFAULT_WAVESPEED_BASE_URL,
-      ...(waveKey ? { apiKey: waveKey } : {}),
-      notes: 'Ultra-fast Wan, Flux, and Seedance video/image inference.',
-      updatedAt: now,
-    },
-    {
-      id: 'openrouter',
-      kind: 'openai-compatible',
-      name: 'OpenRouter',
-      enabled: Boolean(openRouterKey),
-      baseUrl: 'https://openrouter.ai/api/v1',
-      ...(openRouterKey ? { apiKey: openRouterKey } : {}),
-      notes: 'Unified OpenAI-compatible gateway for Claude, GPT, Gemini, and DeepSeek.',
-      updatedAt: now,
-    },
-    { id: 'new-api', kind: 'openai-compatible', name: 'New API', enabled: false, baseUrl: 'https://api.openai.com/v1', notes: 'Self-hosted New API / One API relay endpoint.', updatedAt: now },
-    {
-      id: 'openai',
-      kind: 'openai-compatible',
-      name: 'OpenAI',
-      enabled: Boolean(openAiKey),
-      baseUrl: 'https://api.openai.com/v1',
-      ...(openAiKey ? { apiKey: openAiKey } : {}),
-      notes: 'GPT-5, GPT-4.1, gpt-image-1, and TTS models.',
-      updatedAt: now,
-    },
-    {
-      id: 'gemini',
-      kind: 'openai-compatible',
-      name: 'Gemini',
-      enabled: Boolean(geminiKey),
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      ...(geminiKey ? { apiKey: geminiKey } : {}),
-      notes: 'Google Gemini multimodal language models via OpenAI-compatible endpoint.',
-      updatedAt: now,
-    },
-    {
-      id: 'deepseek',
-      kind: 'openai-compatible',
-      name: 'DeepSeek',
-      enabled: Boolean(deepSeekKey),
-      baseUrl: 'https://api.deepseek.com/v1',
-      ...(deepSeekKey ? { apiKey: deepSeekKey } : {}),
-      notes: 'DeepSeek Chat & Reasoner for low-cost scriptwriting and storyboarding.',
-      updatedAt: now,
-    },
-    { id: 'comfyui', kind: 'openai-compatible', name: 'ComfyUI', enabled: false, baseUrl: 'http://127.0.0.1:8188', notes: 'Local ComfyUI workflow server for custom checkpoints and LoRAs.', updatedAt: now },
-  ];
-
-  if (compatUrl) {
-    list.push({
-      id: 'openai-compatible',
-      kind: 'openai-compatible',
-      name: 'Custom OpenAI-Compatible',
-      enabled: true,
-      baseUrl: compatUrl,
-      ...(compatKey ? { apiKey: compatKey } : {}),
-      updatedAt: now,
-    });
-  }
-  return list;
+  return buildProviderDefaultsList({ maasOnly, now: new Date().toISOString(), env: process.env, atlasBaseUrl: DEFAULT_ATLASCLOUD_BASE_URL, defaultModels: DEFAULT_MODEL_BY_MODALITY });
 }
 
 async function saveOutputIfRequested(
@@ -772,10 +664,10 @@ export class ProviderService {
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
-  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock;
+  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock; private readonly maasOnly: boolean;
 
-  constructor(configPath?: string, secrets = desktopSecrets, aiapbotClock?: AiapbotClock) {
-    this.secrets = secrets; this.aiapbotClock = aiapbotClock;
+  constructor(configPath?: string, secrets = desktopSecrets, aiapbotClock?: AiapbotClock, env: Readonly<Record<string, string | undefined>> = process.env) {
+    this.secrets = secrets; this.aiapbotClock = aiapbotClock; this.maasOnly = isMaasOnlyMode(env, process.execArgv);
     loadLocalEnvOnce();
     this.configPath = configPath || getOpenTvConfigPath();
   }
@@ -846,18 +738,15 @@ export class ProviderService {
         cfg.providers = cfg.providers?.map(p => p?.apiKey ? lockedProvider(p) : p);
       }
     }
-    const defaults = buildDefaultProviders();
+    const defaults = buildDefaultProviders(this.maasOnly);
     const stored = Array.isArray(cfg.providers) ? cfg.providers : [];
-    if (!stored.length) return defaults;
-
+    if (!stored.length) return this.maasOnly ? filterProvidersForMaasOnly(defaults) : defaults;
     const opened = await Promise.all(stored.map(p => openProvider(p, this.secrets, allowPartial)));
     const byId = new Map(opened.filter(p => typeof p?.id === 'string').map(p => [p.id, p]));
-    for (const def of defaults) {
-      const existing = byId.get(def.id);
-      byId.set(def.id, existing ? withDefaultKey(existing, def) : def);
-    }
-    return [...byId.values()];
+    for (const def of defaults) { const existing = byId.get(def.id); byId.set(def.id, existing ? withDefaultKey(existing, def) : def); }
+    return this.maasOnly ? filterProvidersForMaasOnly([...byId.values()]) : [...byId.values()];
   }
+  isMaasOnly(): boolean { return this.maasOnly; }
 
   async listProviders(): Promise<ProviderConfig[]> {
     return (await this.loadInternalProviders(true)).map(sanitizeProviderForClient);
@@ -1076,7 +965,7 @@ export class ProviderService {
     let updatedRecord: ProviderConfig | null = null;
     await this.writeConfigFile((cfg, { unreadable }) => {
       if (id === 'local-minimax-h3' && unreadable) throw new Error('Cannot register H3 in an unreadable configuration');
-      const defaults = buildDefaultProviders();
+      const defaults = buildDefaultProviders(this.maasOnly);
       const fallback = defaults.find(provider => provider.id === id);
       const existingList = writableProviders(cfg, defaults);
       const idx = existingList.findIndex((p) => p.id === id);
@@ -1109,6 +998,7 @@ export class ProviderService {
 
       if (kind === 'aiapbot' && input.baseUrl !== undefined) assertAiapbotBaseUrl(input.baseUrl);
       const nextBaseUrl = kind === 'aiapbot' ? AIAPBOT_BASE_URL : ((input.baseUrl ?? prev?.baseUrl)?.trim() || undefined);
+      if (this.maasOnly) assertProviderAllowedInMaasOnly({ id, kind, baseUrl: nextBaseUrl });
       if ((prev?.apiKey?.trim() || hasEncryptedKey(stored)) && prev && input.apiKey === undefined &&
         (kind !== prev.kind || nextBaseUrl !== (prev.baseUrl?.trim() || undefined))) {
         throw new MissingProviderCredentialsError(
@@ -1145,13 +1035,13 @@ export class ProviderService {
 
     resetCompatibleFailures(id);
     return sanitizeProviderForClient(withDefaultKey(await openProvider(updatedRecord!, this.secrets),
-      buildDefaultProviders().find(provider => provider.id === id)));
+      buildDefaultProviders(this.maasOnly).find(provider => provider.id === id)));
   }
 
   async deleteProvider(id: string): Promise<boolean> {
     let removed = false;
     await this.writeConfigFile((cfg) => {
-      const existingList = writableProviders(cfg, buildDefaultProviders());
+      const existingList = writableProviders(cfg, buildDefaultProviders(this.maasOnly));
       if (!this.secrets && existingList.some(p => p.id === id && hasEncryptedKey(p))) {
         throw new Error('Delete protected providers in OpenTV Desktop.');
       }
@@ -1168,6 +1058,7 @@ export class ProviderService {
   }
 
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
+    if (this.maasOnly) return maasOnlyAccountStatus((await this.loadInternalProviders(true)).some(isByokProviderReady));
     const scope = await this.getOpenDesignScopeOptions();
     const status = await getOpenDesignAccountStatus(refresh, scope).catch(async (error): Promise<AccountStatus> => {
       if (error instanceof KeychainUnavailableError) return { mode: 'byok', signedIn: false, connectorInstalled: false, checkedAt: new Date().toISOString(), credentialError: error.code, error: error.message };
@@ -1195,6 +1086,7 @@ export class ProviderService {
   }
 
   async getAgentLinkProfile(usage: 'catalog' | 'turn' | 'dispatch' = 'catalog') {
+    if (this.maasOnly) return null;
     const scope = await this.getOpenDesignScopeOptions();
     if (usage === 'catalog') return getOpenDesignAgentLinkProfile(scope);
     return withWorkflowAccount(scope, undefined, () => getOpenDesignAgentLinkProfile(scope, usage === 'dispatch'),
@@ -1202,11 +1094,13 @@ export class ProviderService {
   }
 
   async getAccountBalanceUsd(expectedScope?: string): Promise<number | null> {
+    if (this.maasOnly) return null;
     const scope = await this.getOpenDesignScopeOptions();
     return getOpenDesignAccountBalanceUsd(scope, expectedScope);
   }
 
   async setActiveOpenDesignWorkspace(workspaceId: string): Promise<AccountStatus> {
+    if (this.maasOnly) assertMaasAccountRouteDisabled();
     const trimmed = workspaceId.trim();
     if (!trimmed) {
       throw new Error('Invalid workspaceId: workspaceId is required.');
@@ -1245,6 +1139,7 @@ export class ProviderService {
   }
 
   async startAccountLogin(options?: StartLoginOptions): Promise<AccountStatus> {
+    if (this.maasOnly) assertMaasAccountRouteDisabled();
     this.clearModelCatalogCache();
     const scope = await this.getOpenDesignScopeOptions();
     const status = await startOpenDesignLogin({ ...options, accountScope: scope });
@@ -1257,6 +1152,7 @@ export class ProviderService {
   }
 
   async logoutAccount(): Promise<AccountStatus> {
+    if (this.maasOnly) return maasOnlyAccountStatus(false);
     this.clearModelCatalogCache();
     return logoutOpenDesign();
   }
@@ -1264,7 +1160,8 @@ export class ProviderService {
   async testProvider(id: string, input: ProviderTestInput = {}): Promise<ProviderTestResult> {
     const providers = await this.loadInternalProviders();
     const provider = providers.find((p) => p.id === id);
-    if (!provider) return { ok: false, message: `Provider "${id}" not found.` };
+    if (!provider) return { ok: false, message: this.maasOnly ? maasOnlyBlockedProviderMessage(id) : `Provider "${id}" not found.` };
+    if (this.maasOnly && !isAllowedProviderInMaasOnly({ id: provider.id, kind: provider.kind, baseUrl: input.baseUrl?.trim() || provider.baseUrl })) return { ok: false, message: maasOnlyBlockedProviderMessage(id) };
     if (provider.credentialError === 'API_KEY_UNREADABLE' && !input.apiKey?.trim()) {
       return { ok: false, message: unreadableKeyMessage(id) };
     }
@@ -1431,6 +1328,7 @@ export class ProviderService {
   }
 
   async estimateMediaCostUsd(body: unknown, scope?: string) {
+    if (this.maasOnly) return null;
     return estimateTextToMediaUsd(body, scope, await this.getOpenDesignScopeOptions());
   }
 
@@ -1507,13 +1405,13 @@ export class ProviderService {
       }
       return cached.result.models;
     }
-    const fetchPromise = this.listModels({}).catch(() => CURATED_MODELS);
+    const fetchPromise = this.listModels({}).catch(() => this.maasOnly ? [] : CURATED_MODELS);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         fetchPromise,
         new Promise<ModelDescriptor[]>((resolve) => {
-          timer = setTimeout(() => resolve(CURATED_MODELS), timeoutMs);
+          timer = setTimeout(() => resolve(this.maasOnly ? [] : CURATED_MODELS), timeoutMs);
           timer.unref?.();
         }),
       ]);
@@ -1660,6 +1558,7 @@ export class ProviderService {
       throw localFailure(new ModelUnavailableError(rawId, `Local model does not support ${fallbackModality} generation.`), 'unsupported');
     }
     const providers = await this.loadInternalProviders();
+    if (this.maasOnly) { assertModelAllowedInMaasOnly(rawId, rawId ? resolveModelAlias(rawId) : '', explicitProviderId, providers); assertMediaCapabilityInMaasOnly({ modality: fallbackModality, mode: context?.mode, audioTrackKind: context?.audioTrackKind }, (id, msg) => new ModelUnavailableError(id, msg)); }
     checkSavedKey(providers, explicitProviderId);
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
@@ -2380,6 +2279,7 @@ export class ProviderService {
     const rawProviderId = input.providerId?.trim() || (retainBinding && input.previousProviderId?.trim()) || '';
     const modeLower = (input.mode ?? '').trim().toLowerCase();
     if ((rawModel || rawProviderId === 'atlascloud') && atlasUpscalerForNode(input.nodeType, input)) {
+      if (this.maasOnly) assertModelAllowedInMaasOnly(rawModel, rawModel, 'atlascloud', []);
       return { model: rawModel || undefined, providerId: 'atlascloud' };
     }
 
@@ -2389,6 +2289,7 @@ export class ProviderService {
     }
 
     const providers = await this.loadInternalProviders();
+    if (this.maasOnly) assertModelAllowedInMaasOnly(rawModel, rawModel ? resolveModelAlias(rawModel) : '', rawProviderId || undefined, providers);
     checkSavedKey(providers, rawProviderId);
     const enabled = providers.filter((p) => p.enabled);
 
@@ -2428,6 +2329,7 @@ export class ProviderService {
       const match = input.graphMedia(input.nodeType, media);
       if (match.conflict) throw new ModelUnavailableError(rawModel, missingMediaModel(rawProviderId, modality, rawModel));
       if (modality === 'audio' && !match.providerId && /^doubao-seed-audio-/i.test(rawModel)) {
+        if (this.maasOnly) throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage('volcengine-ark'));
         return { providerId: 'volcengine-ark', model: rawModel };
       }
       if (match.entry?.providerKind !== 'opendesign-account') return { model: match.model, providerId: match.providerId };
@@ -2649,10 +2551,11 @@ export class ProviderService {
     'model' | 'messages' | 'temperature' | 'maxTokens' | 'signal'>) {
     const [scope, providers] = await Promise.all([this.getOpenDesignScopeOptions(), this.loadInternalProviders()]);
     const { runAdaptationText } = await import('./aiapbot-adaptation.ts');
-    return runAdaptationText({ opts, providers, scope, listAiapbotText: (p, signal) => this.listModels({ providerId: p.id, modality: 'text', signal }), unavailable: (id, msg) => new ModelUnavailableError(id, msg) });
+    return runAdaptationText({ opts, providers, scope, listAiapbotText: (p, signal) => this.listModels({ providerId: p.id, modality: 'text', signal }), unavailable: (id, msg) => new ModelUnavailableError(id, msg), maasOnly: this.maasOnly });
   }
 
   async reviewOpenDesignFrames({ system, prompt, images, signal }: FrameReviewRequest): Promise<string> {
+    if (this.maasOnly) { const { reviewAiapbotFrames } = await import('./aiapbot-adaptation.ts'); return reviewAiapbotFrames({ system, prompt, images, signal, providers: await this.loadInternalProviders(), listAiapbotText: (p, sig) => this.listModels({ providerId: p.id, modality: 'text', signal: sig }) }); }
     // Never route a user's frames to a default BYOK text provider.
     const scope = await this.getOpenDesignScopeOptions();
     const enabled = (await this.listProviders()).some(p => p.enabled && p.kind === 'opendesign-account');
@@ -2936,9 +2839,9 @@ export class ProviderService {
   async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
     if (order.workspaceId === 'aiapbot') {
       const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot');
-      const buffer = await (await import('./aiapbot.ts')).recoverAiapbotVideo(order, provider?.apiKey, update);
-      return buffer;
+      return (await import('./aiapbot.ts')).recoverAiapbotVideo(order, provider?.apiKey, update);
     }
+    if (this.maasOnly) throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage('opendesign-account'));
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
   async recoverImage(order: import('../../shared/image-order.ts').ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>) {
@@ -2958,6 +2861,7 @@ export class ProviderService {
       hasAudioInput: Boolean(req.audio),
     });
     currentGeneration()?.resolved(model.id, provider.id, provider.kind);
+    if (this.maasOnly) assertMediaCapabilityInMaasOnly({ modality: 'video', mode: req.mode, generateAudio: req.generateAudio, supportsAudioOutput: model.supportsAudioOutput }, (id, msg) => new ModelUnavailableError(id, msg));
     checkProviderSupport(provider, 'video', model.id);
     const videoMode = normalizeVideoMode(req.mode, model.id);
     if (req.audio && videoMode === 'lipsync') assertLipsyncAudioSupport(model, provider);
@@ -3251,9 +3155,11 @@ export function getProviderService(): ProviderService {
  * Adapts `ProviderService` to `WorkflowExecutor`'s `ProviderGatewayLike` interface.
  */
 export function createWorkflowProviderAdapter(service: ProviderService = getProviderService()) {
+  const maasOnly = typeof service.isMaasOnly === 'function' && service.isMaasOnly();
   // A production take includes voices. Only send it to the current account's
   // video reader, never to the default text model or another provider.
   const reviewVideo: TakeReviewer = async ({ system, prompt, video, signal, checkAccount }) => {
+    if (maasOnly) return '';
     signal.throwIfAborted();
     const catalogSignal = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     const models = await service.listModels({
@@ -3290,6 +3196,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         requests.set(type + ':' + model, { type, model });
       }
       if (!requests.size) return;
+      if (maasOnly) throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage([...requests.values()][0]!.model));
       signal?.throwIfAborted();
       const account = await service.getAccountStatus();
       if (!account.signedIn) {
@@ -3448,6 +3355,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
 
     reviewFrames: (input: FrameReviewRequest) => service.reviewOpenDesignFrames(input),
+    reviewFramesAllowAiapbot: maasOnly,
     reviewVideo,
     async generateText(input: {
       beforeDispatch?: () => Promise<void>;

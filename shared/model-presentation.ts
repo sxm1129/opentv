@@ -55,8 +55,11 @@ export function supportsModelTransparentBackground(model?: Pick<ModelDescriptor,
   );
 }
 
-export function getVideoAudioCapability(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality' | 'supportsAudioOutput'> | null): VideoAudioCapability {
+export function getVideoAudioCapability(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality' | 'providerKind' | 'supportsAudioOutput'> | null): VideoAudioCapability {
   if (!model || model.modality !== 'video') return 'unsupported';
+  if (model.providerKind === 'aiapbot') {
+    return model.supportsAudioOutput ? 'toggle' : 'unsupported';
+  }
   const slug = bareSlug(model.id);
   const token = normalizeToken(model);
   if (ALWAYS_ON_AUDIO_SLUGS.has(slug) || /\bmagi-2\b|\bwan[- ]2\.7\b/.test(token)) {

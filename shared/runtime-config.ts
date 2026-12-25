@@ -4,6 +4,7 @@ export interface RuntimeConfig {
     pricingPageEnabled: boolean;
     communityContentReady: boolean;
     hostedSkillsCatalogEnabled: boolean;
+    maasOnly?: boolean;
   };
   // Absent keys preserve the behavior of pre-switch payloads. Only false disables.
   killSwitches?: {
@@ -33,8 +34,17 @@ export function initialRuntimeConfig(): RuntimeConfig {
       const snapshot = JSON.parse(decodeURIComponent(value));
       if (snapshot?.featureFlags && Array.isArray(snapshot.notices)) return snapshot;
     } catch {
-      // A missing or invalid bootstrap must not prevent mounting.
+      // A corrupt bootstrap fails closed to MaaS-only rather than reopening external account/pricing UI.
     }
+    return {
+      featureFlags: {
+        pricingPageEnabled: false,
+        communityContentReady: false,
+        hostedSkillsCatalogEnabled: true,
+        maasOnly: true,
+      },
+      notices: [],
+    };
   }
   return defaultRuntimeConfig;
 }

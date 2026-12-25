@@ -7,7 +7,8 @@ import { useAppStore } from './useAppStore';
 // The sidecar owns remote I/O. Ordinary polls read only its in-memory snapshot.
 export function useRuntimeConfig(hosted: boolean) {
   useEffect(() => {
-    if (hosted || !document.documentElement.dataset.runtimeConfig) return;
+    if (hosted) return;
+    const hasBootstrap = Boolean(document.documentElement.dataset.runtimeConfig);
     const controller = new AbortController();
     let pending = false;
     async function read(wake = false) {
@@ -42,6 +43,7 @@ export function useRuntimeConfig(hosted: boolean) {
       }
     }
     const wake = () => void read(true);
+    if (!hasBootstrap) void read();
     const stop = visibleInterval(() => void read(), 30_000, wake);
     window.addEventListener('focus', wake);
     return () => {

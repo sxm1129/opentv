@@ -13,7 +13,9 @@ import RiStopLine from 'open-design-ui/icons/stop-line';
 import { Button } from 'open-design-ui/button';
 import { getHost, nativePermissions, relaunchAndReturn, type NativePermissionSnapshot } from '../../host';
 import { useI18n } from '../../store/useI18n';
-import { useAppStore } from '../../store/useAppStore';
+import { isAllowedProviderInMaasOnly } from '@shared/maas-mode';
+import { maasCopy } from '../../i18n/maas';
+import { isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
 import { OpenSkydiveLocalModelLibrary, mlxHardware, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
@@ -40,6 +42,8 @@ export function OpenSkydiveSettingsSection() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
+  const maasOnly = useAppStore(isMaasOnly);
+  const mc = maasCopy(locale);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const providers = useAppStore((s) => s.providers);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
@@ -180,8 +184,15 @@ export function OpenSkydiveSettingsSection() {
   }, [visionModels]);
 
   const byokCount = useMemo(
-    () => providers.filter((p) => (p.kind === 'openai-compatible' || p.kind === 'atlascloud') && p.enabled && p.hasApiKey).length,
-    [providers],
+    () =>
+      providers.filter(
+        (p) =>
+          (p.kind === 'aiapbot' || p.kind === 'openai-compatible' || p.kind === 'atlascloud') &&
+          (!maasOnly || isAllowedProviderInMaasOnly(p)) &&
+          p.enabled &&
+          p.hasApiKey,
+      ).length,
+    [providers, maasOnly],
   );
 
   const localVlmEntry = localModels.find((m) => m.id === 'qwen2.5-vl-7b');
@@ -471,6 +482,7 @@ export function OpenSkydiveSettingsSection() {
             </select>
           </div>
 
+          {!maasOnly && (
           <div className="otv-sc-row">
             <div className="otv-sc-row-info">
               <div className="otv-sk-set-inline">
@@ -495,6 +507,7 @@ export function OpenSkydiveSettingsSection() {
               </Button>
             )}
           </div>
+          )}
 
           <div className="otv-sc-row">
             <div className="otv-sc-row-info">
@@ -511,7 +524,9 @@ export function OpenSkydiveSettingsSection() {
                 </span>
               </div>
               <div className="otv-sc-row-desc">
-                {isZh
+                {maasOnly
+                  ? mc.visionHint
+                  : isZh
                   ? '支持 OpenAI、Gemini、DeepSeek、OpenRouter、New API、AtlasCloud 及任意 OpenAI 兼容端点，在「模型供应商」中配好 Key 后自动出现在上方列表。'
                   : 'Supports OpenAI, Gemini, DeepSeek, OpenRouter, AtlasCloud, and any OpenAI-compatible endpoint configured in Model Providers.'}
               </div>

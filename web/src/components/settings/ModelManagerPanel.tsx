@@ -15,11 +15,15 @@ import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getCostSavingsBadge } from '@shared/model-presets';
-import { formatLocalApiError, formatProviderTestFailureMessage } from '@shared/provider-errors';
+import { formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ProviderConfig, ProviderEndpointExpectation, ProviderKind } from '@shared/types';
-import { showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
+import { isAllowedModelInMaasOnly, isAllowedProviderInMaasOnly, isLoopbackProviderBaseUrl } from '@shared/maas-mode';
+import { AIAPBOT_BASE_URL, aiapbotProviderReady } from '@shared/aiapbot-models';
+import { buildProviderProtocolOptions, formatProviderInlineError, formatProviderTestInlineError } from './providerProtocolOptions';
+import { AiapbotPortalLink } from '../common/AiapbotPortalLink';
+import { maasCopy } from '../../i18n/maas';
+import { isMaasOnly, showAccountAction, planLabel, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import { formatUserError } from '../../utils/errorDisplay';
 import { LocalH3Card } from './LocalH3Card';
 import { ProviderAvatar } from '../common/BrandIcons';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -27,6 +31,8 @@ import { SelectDropdown } from '../common/SelectDropdown';
 export function ModelManagerPanel() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
+  const mc = maasCopy(locale);
+  const maasOnly = useAppStore(isMaasOnly);
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
   const accountStatus = useAppStore((s) => s.accountStatus);
@@ -59,7 +65,7 @@ export function ModelManagerPanel() {
 
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<ProviderKind>('openai-compatible');
-  const [newBaseUrl, setNewBaseUrl] = useState('https://api.openai.com/v1');
+  const [newBaseUrl, setNewBaseUrl] = useState(maasOnly ? '' : 'https://api.openai.com/v1');
   const [newApiKey, setNewApiKey] = useState('');
 
   const getDraft = (p: ProviderConfig) =>
@@ -79,6 +85,10 @@ export function ModelManagerPanel() {
   const handleSaveProvider = async (p: ProviderConfig) => {
     if (savingIdRef.current !== null || creatingSubmittingRef.current) return;
     const d = getDraft(p);
+    if (maasOnly && p.kind === 'openai-compatible' && !isLoopbackProviderBaseUrl(d.baseUrl)) {
+      setTestResults(prev => ({ ...prev, [p.id]: { ok: false, message: mc.loopbackRequired } }));
+      return;
+    }
     savingIdRef.current = p.id;
     setSavingId(p.id);
     try {
@@ -102,7 +112,7 @@ export function ModelManagerPanel() {
         ...prev,
         [p.id]: {
           ok: false,
-          message: formatLocalApiError(error, locale === 'zh-CN', locale === 'zh-CN' ? '保存失败' : 'Save failed'),
+          message: formatProviderInlineError(error, locale, locale === 'zh-CN' ? '保存失败' : 'Save failed'),
         },
       }));
     } finally {
@@ -114,6 +124,10 @@ export function ModelManagerPanel() {
   const handleTest = async (provider: ProviderConfig) => {
     const { id } = provider;
     const draft = getDraft(provider);
+    if (maasOnly && provider.kind === 'openai-compatible' && !isLoopbackProviderBaseUrl(draft.baseUrl || provider.baseUrl)) {
+      setTestResults(prev => ({ ...prev, [id]: { ok: false, message: mc.loopbackRequired } }));
+      return;
+    }
     setTestingId(id);
     const currentLocale = useAppStore.getState().locale;
     try {
@@ -132,11 +146,11 @@ export function ModelManagerPanel() {
               (locale === 'zh-CN'
                 ? `连接成功${res.modelCount ? `（${res.modelCount} 个模型）` : ''}`
                 : `OK${res.modelCount ? ` (${res.modelCount} models)` : ''}`)
-            : formatProviderTestFailureMessage(res, {
+            : formatProviderTestInlineError(res.message, formatProviderTestFailureMessage(res, {
                 providerKind: provider.kind,
                 baseUrl: draft.baseUrl.trim() || provider.baseUrl,
                 isZh: locale === 'zh-CN',
-              }),
+              }), locale),
         },
       }));
     } catch (err) {
@@ -144,9 +158,9 @@ export function ModelManagerPanel() {
         ...prev,
         [id]: {
           ok: false,
-          message: formatLocalApiError(
+          message: formatProviderInlineError(
             err,
-            locale === 'zh-CN',
+            locale,
             locale === 'zh-CN' ? `连接测试失败，请确认本地 ${BRAND.displayName} 服务正在运行后重试。` : 'Test error',
           ),
         },
@@ -158,6 +172,10 @@ export function ModelManagerPanel() {
 
   const handleAddProvider = async () => {
     if (creatingSubmittingRef.current || savingIdRef.current !== null || !newName.trim()) return;
+    if (maasOnly && newKind === 'openai-compatible' && !isLoopbackProviderBaseUrl(newBaseUrl)) {
+      pushToast(mc.loopbackRequired, 'warning');
+      return;
+    }
     const id = `custom-${Date.now().toString(36)}`;
     creatingSubmittingRef.current = true;
     setCreatingSubmitting(true);
@@ -177,7 +195,7 @@ export function ModelManagerPanel() {
       pushToast(locale === 'zh-CN' ? '已添加供应商' : 'Provider added', 'success');
     } catch (err) {
       pushToast(
-        formatLocalApiError(err, locale === 'zh-CN', locale === 'zh-CN' ? '添加供应商失败' : 'Failed to add provider'),
+        formatProviderInlineError(err, locale, locale === 'zh-CN' ? '添加供应商失败' : 'Failed to add provider'),
         'error',
       );
     } finally {
@@ -195,7 +213,7 @@ export function ModelManagerPanel() {
       pushToast(locale === 'zh-CN' ? `已移除 ${p.name}` : `Removed ${p.name}`, 'info');
     } catch (err) {
       pushToast(
-        formatLocalApiError(err, locale === 'zh-CN', locale === 'zh-CN' ? '删除供应商失败' : 'Failed to remove provider'),
+        formatProviderInlineError(err, locale, locale === 'zh-CN' ? '删除供应商失败' : 'Failed to remove provider'),
         'error',
       );
     } finally {
@@ -205,6 +223,7 @@ export function ModelManagerPanel() {
   };
 
   const filteredModels = models.filter((m) => {
+    if (maasOnly && !isAllowedModelInMaasOnly(m, providers)) return false;
     if (tab === 'agent') {
       if (m.modality !== 'text') return false;
     } else {
@@ -222,7 +241,23 @@ export function ModelManagerPanel() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }} data-testid="model-manager-panel">
-      {/* OpenDesign Account Card */}
+      {/* OpenDesign Account Card / MaaS Platform Card */}
+      {maasOnly ? (
+        <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-10)' }} data-testid="maas-platform-card">
+          <div className="otv-form-row">
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 'var(--od-text-body)' }}>{mc.accountTitle}</div>
+              <div className="otv-muted" style={{ fontSize: 'var(--od-text-sm)', marginTop: 'var(--od-space-2)' }}>{mc.accountDesc}</div>
+            </div>
+            <AiapbotPortalLink />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+            <span className={`otv-badge ${providers.some(aiapbotProviderReady) ? 'otv-badge-success' : ''}`}>
+              {providers.some(aiapbotProviderReady) ? mc.accountReadyBadge : mc.accountMissingBadge}
+            </span>
+          </div>
+        </div>
+      ) : (
       <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-10)' }}>
         <div className="otv-form-row">
           <div>
@@ -280,6 +315,7 @@ export function ModelManagerPanel() {
           </span>
         </div>
       </div>
+      )}
 
       {/* Local MiniMax H3 (Free) Card */}
       <LocalH3Card />
@@ -288,7 +324,7 @@ export function ModelManagerPanel() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-10)' }}>
         <div className="otv-form-row">
           <div style={{ fontWeight: 600, fontSize: 'var(--od-text-body)' }}>
-            {locale === 'zh-CN' ? '模型供应商 (AtlasCloud & BYOK)' : 'Model Providers (AtlasCloud & BYOK)'}
+            {maasOnly ? mc.accountTitle : locale === 'zh-CN' ? '模型供应商 (AtlasCloud & BYOK)' : 'Model Providers (AtlasCloud & BYOK)'}
           </div>
           <Button
             type="button"
@@ -329,13 +365,7 @@ export function ModelManagerPanel() {
                   disabled={creatingSubmitting}
                   ariaLabel={locale === 'zh-CN' ? '协议类型' : 'Protocol Kind'}
                   onValueChange={(val) => setNewKind(val as ProviderKind)}
-                  options={[
-                    { value: 'openai-compatible', label: 'OpenAI-Compatible' },
-                    { value: 'local-video', label: 'Local Video (MiniMax H3 / h3.c / ComfyUI)' },
-                    { value: 'atlascloud', label: 'AtlasCloud' },
-                    { value: 'fal', label: 'Fal.ai' },
-                    { value: 'wavespeed', label: 'WaveSpeed' },
-                  ]}
+                  options={buildProviderProtocolOptions(maasOnly, locale)}
                 />
               </div>
               <div className="otv-form-stack">
@@ -383,7 +413,7 @@ export function ModelManagerPanel() {
           </div>
         )}
 
-        {providers.map((p) => {
+        {(maasOnly ? providers.filter(isAllowedProviderInMaasOnly) : providers).map((p) => {
           const d = getDraft(p);
           const saving = savingId === p.id;
           const revealed = revealedKeys[p.id] === true;
@@ -436,7 +466,7 @@ export function ModelManagerPanel() {
                     {saving ? (locale === 'zh-CN' ? '保存中...' : 'Saving...') : t.settings.saveProvider}
                   </Button>
 
-                  {p.id !== 'atlascloud' && p.id !== 'opendesign-account' && (
+                  {p.id !== 'atlascloud' && p.id !== 'opendesign-account' && p.id !== 'aiapbot' && p.id !== 'comfyui' && (
                     <IconButton
                       type="button"
                       variant="ghost"
@@ -484,10 +514,11 @@ export function ModelManagerPanel() {
                     <label className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>Base URL</label>
                     <input
                       className="otv-input"
-                      value={d.baseUrl}
+                      value={p.kind === 'aiapbot' ? AIAPBOT_BASE_URL : d.baseUrl}
+                      readOnly={p.kind === 'aiapbot'}
                       disabled={saving}
                       onChange={(e) => setDraft(p, { baseUrl: e.target.value })}
-                      placeholder={p.kind === 'atlascloud' ? 'https://api.atlascloud.ai' : 'https://api.openai.com/v1'}
+                      placeholder={p.kind === 'aiapbot' ? AIAPBOT_BASE_URL : p.kind === 'atlascloud' ? 'https://api.atlascloud.ai' : maasOnly ? 'http://127.0.0.1:8000/v1' : 'https://api.openai.com/v1'}
                     />
                   </div>
                 </div>
