@@ -3,7 +3,7 @@ import RiInformationLine from 'open-design-ui/icons/information-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { Slider } from 'open-design-ui/slider';
-import { getModelPresentation } from '@shared/model-presentation';
+import { getModelPresentation, type VideoAudioCapability } from '@shared/model-presentation';
 import type { AspectRatio, CanvasNode, ModelDescriptor, NodeTake } from '@shared/types';
 import { RatioGlyph } from './RatioGlyph';
 
@@ -70,6 +70,16 @@ interface SharedSpecProps {
   takeSpecsContent?: React.ReactNode;
   onUpdateNode: (patch: Partial<CanvasNode['data']>) => void;
   onSelectAspectRatio: (ar: AspectRatio) => void;
+}
+
+export function resolveVideoAudioOffPatch(
+  audioCap: VideoAudioCapability,
+  generateAudio?: boolean,
+): Partial<CanvasNode['data']> | undefined {
+  if (audioCap === 'toggle' || (audioCap === 'unsupported' && generateAudio)) {
+    return { generateAudio: false };
+  }
+  return undefined;
 }
 
 export interface VideoSpecPopoverProps extends SharedSpecProps {
@@ -314,7 +324,8 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                 disabled={audioCap === 'always-on'}
                 data-active={!effectiveAudioOn ? 'true' : undefined}
                 onClick={() => {
-                  if (audioCap !== 'always-on') onUpdateNode({ generateAudio: false });
+                  const patch = resolveVideoAudioOffPatch(audioCap, node.data.generateAudio);
+                  if (patch) onUpdateNode(patch);
                 }}
               >
                 {isZh ? '关闭' : 'Off'}

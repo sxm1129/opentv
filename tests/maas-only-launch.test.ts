@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { mock, test, type TestContext } from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { createServer } from './fixtures/server.ts';
+import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import { installDesktopNetwork } from '../server/desktop-proxy.ts';
 import { createFreefallCommandStream, listAvailableVisionModels } from '../server/freefall-engine.ts';
 import { isFakeIpV4, isIpBlocked } from '../server/net/public-ip.ts';
@@ -689,4 +694,170 @@ test('Opt cleanups: desktop-proxy populates proxyOptions on early env-proxy retu
   });
   assert.equal(upperPidPending.ready, false);
   assert.equal(upperPidPending.kind, 'catalog_pending');
+});
+
+test('desktop-proxy covers !setGlobalProxyFromEnv fallback and OPENTV_INSTALL_ENV_PROXY repeat IPC', async (t) => {
+  await t.test('falls back to configureCompatibleProxy when setGlobalProxyFromEnv is absent', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(http, 'setGlobalProxyFromEnv');
+    if (descriptor) Reflect.deleteProperty(http, 'setGlobalProxyFromEnv');
+    try {
+      configureCompatibleProxy({});
+      const readProxy = () => proxyOptions;
+      let listenerCount = 0;
+      let sent = false;
+      const fakeParent = {
+        connected: true,
+        platform: process.platform,
+        env: { OPENTV_DESKTOP_APP: '1', NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:7891' },
+        on: () => { listenerCount += 1; },
+        send: () => { sent = true; },
+      } as unknown as NodeJS.Process;
+      installDesktopNetwork(fakeParent);
+      assert.equal(readProxy()?.httpsProxy, 'http://127.0.0.1:7891');
+      assert.equal(listenerCount, 0);
+      assert.equal(sent, false);
+    } finally {
+      if (descriptor) Object.defineProperty(http, 'setGlobalProxyFromEnv', descriptor);
+      configureCompatibleProxy({});
+    }
+  });
+
+  await t.test('OPENTV_INSTALL_ENV_PROXY initial install populates proxyOptions and identical repeat IPC skips reinstall', {
+    skip: !('setGlobalProxyFromEnv' in http),
+  }, (st) => {
+    const api = http as typeof http & { setGlobalProxyFromEnv: (value: NodeJS.ProcessEnv) => () => void };
+    let installCalls = 0;
+    let restoreCalls = 0;
+    st.mock.method(api, 'setGlobalProxyFromEnv', () => {
+      installCalls += 1;
+      return () => { restoreCalls += 1; };
+    });
+    try {
+      configureCompatibleProxy({});
+      const readProxy = () => proxyOptions;
+      const env: NodeJS.ProcessEnv = {
+        OPENTV_DESKTOP_APP: '1',
+        OPENTV_INSTALL_ENV_PROXY: '1',
+        HTTPS_PROXY: 'http://127.0.0.1:7892',
+        NO_PROXY: 'localhost',
+      };
+      const fakeParent = Object.assign(new EventEmitter(), {
+        connected: true,
+        platform: process.platform,
+        env,
+        send: () => {},
+      });
+      installDesktopNetwork(fakeParent as unknown as NodeJS.Process);
+      assert.equal(env.OPENTV_INSTALL_ENV_PROXY, undefined);
+      assert.equal(env.NODE_USE_ENV_PROXY, '1');
+      assert.equal(installCalls, 1);
+      assert.equal(readProxy()?.httpsProxy, 'http://127.0.0.1:7892');
+
+      fakeParent.emit('message', {
+        type: 'opentv:proxy',
+        HTTPS_PROXY: 'http://127.0.0.1:7892',
+        NO_PROXY: 'localhost',
+      });
+      assert.equal(installCalls, 1);
+      assert.equal(restoreCalls, 0);
+      assert.equal(readProxy()?.httpsProxy, 'http://127.0.0.1:7892');
+    } finally {
+      configureCompatibleProxy({});
+    }
+  });
+});
+
+test('nodeModelAvailability forwards effectiveMaasOnly into videoSpec reconciliation', () => {
+  const providers: ProviderConfig[] = [
+    { id: 'opendesign-account', kind: 'opendesign-account', name: 'OpenDesign', enabled: true, hasApiKey: true },
+    { id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, hasApiKey: false, baseUrl: AIAPBOT_BASE_URL },
+  ];
+  const odVideo: ModelDescriptor = {
+    id: 'opendesign:test-video',
+    providerId: 'opendesign-account',
+    providerKind: 'opendesign-account',
+    modality: 'video',
+    name: 'Test OD Video',
+    displayName: 'Test OD Video',
+    categories: ['video'],
+    costTier: 'standard',
+    supportedModes: ['text-to-video'],
+    capabilities: { durations: [8, 12], resolutions: ['1080p'], defaultDuration: 8, defaultResolution: '1080p' },
+  };
+  const signedIn: AccountStatus = { signedIn: true, mode: 'opendesign', connectorInstalled: true, checkedAt: '' };
+  const node = {
+    id: 'vspec',
+    type: 'video' as const,
+    position: { x: 0, y: 0 },
+    data: { label: 'V', nodeType: 'video' as const, status: 'idle' as const, mode: 'text-to-video', durationSec: 5, resolution: '720p' },
+  };
+  const multiAvail = evaluateCanvasNodeAvailability({
+    forExecution: true, maasOnly: false, providers, models: [odVideo], accountStatus: signedIn,
+    node, modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(multiAvail.ready, true);
+  assert.deepEqual(multiAvail.videoSpec, { durationSec: 8, resolution: '1080p' });
+
+  const maasAvail = evaluateCanvasNodeAvailability({
+    forExecution: true, maasOnly: true, providers, models: [odVideo], accountStatus: signedIn,
+    node, modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(maasAvail.ready, true);
+  assert.deepEqual(maasAvail.videoSpec, { durationSec: 5, resolution: '720p' });
+});
+
+test('DockSpecControls clears stale generateAudio on unsupported without redundant writes', async (t) => {
+  const vite = await createTestViteModuleLoader(t);
+  const { VideoSpecPopoverContent, resolveVideoAudioOffPatch } = await vite.ssrLoadModule('/src/components/canvas/DockSpecControls.tsx');
+
+  assert.deepEqual(resolveVideoAudioOffPatch('toggle', true), { generateAudio: false });
+  assert.deepEqual(resolveVideoAudioOffPatch('toggle', false), { generateAudio: false });
+  assert.deepEqual(resolveVideoAudioOffPatch('unsupported', true), { generateAudio: false });
+  assert.equal(resolveVideoAudioOffPatch('unsupported', false), undefined);
+  assert.equal(resolveVideoAudioOffPatch('unsupported', undefined), undefined);
+  assert.equal(resolveVideoAudioOffPatch('always-on', true), undefined);
+  assert.equal(resolveVideoAudioOffPatch('always-on', false), undefined);
+
+  const mkModel = (id: string, supportsAudioOutput?: boolean): ModelDescriptor => ({
+    id,
+    providerId: 'aiapbot',
+    providerKind: 'aiapbot',
+    modality: 'video',
+    name: id,
+    displayName: id,
+    categories: ['video'],
+    costTier: 'standard',
+    supportedModes: ['text-to-video'],
+    supportsAudioOutput,
+  });
+  const renderDock = (model: ModelDescriptor, generateAudio?: boolean) => renderToStaticMarkup(
+    React.createElement(VideoSpecPopoverContent, {
+      isZh: false,
+      node: {
+        id: 'vdock',
+        type: 'video',
+        position: { x: 0, y: 0 },
+        data: { label: 'V', nodeType: 'video', status: 'idle', generateAudio },
+      },
+      effectiveModel: model,
+      takes: [],
+      currentTake: 0,
+      isRunning: false,
+      onSelectTake: () => {},
+      allowedAspectRatios: ['16:9'],
+      allowedResolutions: ['720p'],
+      invalidUpscale: false,
+      allowedDurations: [5],
+      onUpdateNode: () => {},
+      onSelectAspectRatio: () => {},
+    }),
+  );
+
+  const unsupportedHtml = renderDock(mkModel('lf/silent-video', false), true);
+  assert.match(unsupportedHtml, /<button[^>]*disabled=""[^>]*>On<\/button>/);
+  assert.match(unsupportedHtml, /<button(?![^>]*disabled=)[^>]*>Off<\/button>/);
+
+  const alwaysOnHtml = renderDock(mkModel('lf/minimax-h3', true), false);
+  assert.match(alwaysOnHtml, /<button(?![^>]*disabled=)[^>]*>On<\/button>/);
+  assert.match(alwaysOnHtml, /<button[^>]*disabled=""[^>]*>Off<\/button>/);
 });
