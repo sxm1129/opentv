@@ -73,10 +73,9 @@ jobs:
         # PRs and pushes to main: Linux + Windows. macOS runners are scarce
         # (jobs get cancelled before starting under capacity pressure), so macOS
         # runs only on the nightly schedule and manual dispatch.
-        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-latest"]') }}
     runs-on: >-
       ${{
-        matrix.os == 'ubuntu-latest' && 'blacksmith-4vcpu-ubuntu-2404' ||
         matrix.os == 'macos-latest' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'opentv-macos-arm64' || 'macos-latest') ||
         matrix.os
       }}

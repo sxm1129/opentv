@@ -16,13 +16,13 @@ concurrency:
   group: opentv-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Separate Chromium from the Node pool on 4-core runners. Keep one required
+# Separate Chromium from the Node pool. Keep one required
 # status, including on PRs whose scope intentionally skips the browser jobs.
 jobs:
   scope:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     name: Plan checks
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       run_core: ${{ steps.scope.outputs.run_core }}
@@ -196,7 +196,7 @@ jobs:
   core:
     name: Core, desktop and product
     needs: scope
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - name: Checkout repository
@@ -535,7 +535,7 @@ jobs:
     name: Browser tests (${{ matrix.shard }}/2)
     needs: scope
     if: needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_browser != 'false'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -614,7 +614,7 @@ jobs:
       actions: read
     needs: [scope, core, browser]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Verify all in-scope checks

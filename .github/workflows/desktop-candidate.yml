@@ -87,7 +87,6 @@ on:
         default: macos-15
         options:
           - opentv-macos-arm64
-          - blacksmith-6vcpu-macos-15
           - macos-15
           - macos-26
       include_linux:
@@ -185,7 +184,7 @@ jobs:
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
           node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
-          [[ "$SIGNING_READY" == true ]]
+          [[ "$SIGNING_READY" == true ]] || exit 1
       - name: Require the validated main rehearsal and both signing environments
         if: inputs.rehearsal_sha || inputs.rehearsal_tag
         env:
@@ -198,8 +197,8 @@ jobs:
                 inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
                 inputs.sign && inputs.notarize && inputs.include_mac_x64 && inputs.mac_arm64_runner == 'macos-15' }}
         run: |
-          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/desktop-rehearsal.yml@refs/heads/main" ]]
-          [[ "$STABLE" == true && "$READY" == true && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/desktop-rehearsal.yml@refs/heads/main" ]] || exit 1
+          [[ "$STABLE" == true && "$READY" == true && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 1
       - name: Check signing options and build matrix
         id: plan
         env:
@@ -215,8 +214,8 @@ jobs:
           INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
         run: |
           if [[ -n "$PREVIEW_SHA" || -n "$PREVIEW_ID" ]]; then
-            [[ "$PREVIEW_ID" =~ ^(nightly|pr-[1-9][0-9]*)$ ]]
-            [[ "$PREVIEW_SHA" =~ ^[0-9a-f]{40}$ && "$PROFILE" == test && "$PREVIEW_ENV" == test && "$MAC_ARM64_RUNNER" == macos-15 ]]
+            [[ "$PREVIEW_ID" =~ ^(nightly|pr-[1-9][0-9]*)$ ]] || exit 1
+            [[ "$PREVIEW_SHA" =~ ^[0-9a-f]{40}$ && "$PROFILE" == test && "$PREVIEW_ENV" == test && "$MAC_ARM64_RUNNER" == macos-15 ]] || exit 1
           fi
           if [[ "$NOTARIZE" == "true" && "$SIGN" != "true" ]]; then
             echo "::error::Notarization requires sign=true."
@@ -233,7 +232,7 @@ jobs:
               throw new Error("WINDOWS_SIGNER must be none or ssign.");
             }
             const macHost = process.env.MAC_ARM64_RUNNER;
-            if (!["opentv-macos-arm64", "blacksmith-6vcpu-macos-15", "macos-15", "macos-26"].includes(macHost)) {
+            if (!["opentv-macos-arm64", "macos-15", "macos-26"].includes(macHost)) {
               throw new Error("Unsupported Apple silicon runner.");
             }
             // Keep artifact names and prewarmed R2 keys tied to the OS image.
@@ -760,17 +759,17 @@ jobs:
           BRAND_DISPLAY_NAME: ${{ steps.brand.outputs.brand_display_name }}
           MAC_HELPERS: ${{ steps.brand.outputs.mac_helpers }}
         run: |
-          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || exit 1
           developer_id='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "'$APPLE_TEAM_ID'"'
           apps=(release/mac*/"$MAC_APP_NAME")
           app="${apps[0]}"
           plist="$app/Contents/Info.plist"
           bundle_id="$(node -p 'require("./scripts/channel.cjs")().appId')"
-          [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$bundle_id" ]]
+          [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$bundle_id" ]] || exit 1
           codesign --verify --deep --strict -R="identifier \"$bundle_id\" and $developer_id" "$app"
-          [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OpenTV ]]
-          [[ "$(plutil -extract CFBundleName raw "$plist")" == "${MAC_APP_NAME%.app}" ]]
-          [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "$BRAND_DISPLAY_NAME" ]]
+          [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == OpenTV ]] || exit 1
+          [[ "$(plutil -extract CFBundleName raw "$plist")" == "${MAC_APP_NAME%.app}" ]] || exit 1
+          [[ "$(plutil -extract CFBundleDisplayName raw "$plist")" == "$BRAND_DISPLAY_NAME" ]] || exit 1
           test -x "$app/Contents/MacOS/OpenTV"
           test -x "$app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt"
           server="$app/Contents/Resources/app-server"
@@ -812,7 +811,7 @@ jobs:
         run: |
           shopt -s nullglob
           images=(desktop/release/*.dmg)
-          [[ ${#images[@]} -eq 1 ]]
+          [[ ${#images[@]} -eq 1 ]] || exit 1
           node desktop/e2e/install.mjs "${images[0]}"
       - name: Collect Playwright and NSIS evidence
         if: always()
@@ -981,7 +980,7 @@ jobs:
   screenshots:
     needs: [package, release_package]
     if: ${{ !cancelled() && !inputs.preview_sha && (needs.package.result != 'skipped' || needs.release_package.result != 'skipped') && !(inputs.profile == 'test' && inputs.test_platform == 'linux') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - name: Collect UI screenshots from the package matrix
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

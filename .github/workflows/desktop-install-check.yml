@@ -65,8 +65,8 @@ jobs:
         env:
           CANDIDATE_RUN: ${{ inputs.candidate_run }}
         run: |
-          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/desktop-rehearsal.yml@refs/heads/main" ]]
-          [[ "$CANDIDATE_RUN" == "$GITHUB_RUN_ID" ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/desktop-rehearsal.yml@refs/heads/main" ]] || exit 1
+          [[ "$CANDIDATE_RUN" == "$GITHUB_RUN_ID" ]] || exit 1
       - name: Pin the public installer release for both platforms
         id: latest
         env:
@@ -76,7 +76,7 @@ jobs:
           id=$(jq -r '.id' release.json)
           key=$(node scripts/release/installer-key.ts)
           echo "key=$key" >> "$GITHUB_OUTPUT"
-          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   verify:
@@ -133,11 +133,11 @@ jobs:
           fi
           # Only the reusable rehearsal consumes artifacts in the still-running caller.
           if [[ -n "$REHEARSAL_SHA" ]]; then
-            [[ "$(git rev-parse HEAD)" == "$REHEARSAL_SHA" ]]
+            [[ "$(git rev-parse HEAD)" == "$REHEARSAL_SHA" ]] || exit 1
             exit 0
           fi
           if [[ -n "$CANDIDATE_RUN" ]]; then
-            [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]]
+            [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]] || exit 1
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" > run.json
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN/jobs?per_page=100" > jobs.json
             node --input-type=module <<'JS'
@@ -172,7 +172,7 @@ jobs:
             read -r -a prefixes <<< "$legacy"
             patterns=(--pattern "$PATTERN")
             for prefix in "${prefixes[@]}"; do
-              [[ "$prefix" =~ ^[A-Za-z0-9-]+$ ]]
+              [[ "$prefix" =~ ^[A-Za-z0-9-]+$ ]] || exit 1
               patterns+=(--pattern "$prefix-${PATTERN#*-}")
             done
             gh run download "$CANDIDATE_RUN" "${patterns[@]}" --dir candidate
@@ -204,7 +204,7 @@ jobs:
               dirs+=("$(dirname "$marker")")
             done
             if [[ -f candidate/candidate-api-env.txt ]]; then dirs+=(candidate); fi
-            [[ ${#dirs[@]} -eq 1 ]]
+            [[ ${#dirs[@]} -eq 1 ]] || exit 1
             args=()
             if [[ "$RUNNER_OS" == macOS ]]; then args+=(--allow-legacy-quit); fi
             if [[ "$RUNNER_OS" == macOS && "$LEGACY" == true ]]; then args+=(--legacy); fi

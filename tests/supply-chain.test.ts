@@ -170,9 +170,9 @@ test('release preflight rejects self-hosted substitutes before checkout or signi
   assert.equal(guard.if, "needs.validate.outputs.attest == 'true' || inputs.rehearsal_sha != ''");
   assert.equal(guard.shell, 'bash');
   assert.equal(guard['continue-on-error'], undefined);
-  const blacksmith = 'blacksmith-6vcpu-macos-15';
-  const mac = { runner: 'macos-15', host: blacksmith, arch: 'arm64' };
-  const runner = { environment: 'self-hosted', name: blacksmith + '-example', os: 'macOS', arch: 'ARM64' };
+  const selfHosted = 'unlisted-macos-15';
+  const mac = { runner: 'macos-15', host: selfHosted, arch: 'arm64' };
+  const runner = { environment: 'self-hosted', name: selfHosted + '-example', os: 'macOS', arch: 'ARM64' };
   function check(matrix: object, override: Partial<typeof runner> = {}) {
     const approved = runInNewContext(guard.env.APPROVED.slice(3, -2), {
       matrix, runner: { ...runner, ...override },
@@ -195,7 +195,7 @@ test('release preflight rejects self-hosted substitutes before checkout or signi
   assert.equal(check(mac, { os: 'Linux' }), 1);
   assert.equal(check(mac, { arch: 'X64' }), 1);
   assert.equal(check({ ...mac, arch: 'x64' }), 1);
-  assert.equal(check({ ...mac, host: blacksmith + '-other' }), 1);
+  assert.equal(check({ ...mac, host: selfHosted + '-other' }), 1);
   assert.equal(check({ ...mac, host: 'opentv-macos-arm64' }), 1);
 });
 
@@ -498,7 +498,7 @@ test('signed candidates never plan a build on the persistent Mac mini', { skip: 
   const unsigned = run({ SIGN: 'false' });
   assert.equal(unsigned.status, 0, unsigned.stderr);
   assert.match(unsigned.stdout, /"host":"opentv-macos-arm64"/);
-  for (const host of ['blacksmith-6vcpu-macos-15', 'macos-15', 'macos-26']) {
+  for (const host of ['macos-15', 'macos-26']) {
     assert.equal(run({ MAC_ARM64_RUNNER: host }).status, 0, host);
   }
 });
@@ -510,7 +510,7 @@ test('the persistent Mac mini cannot write release or GitHub Actions caches from
     needs: { validate: { outputs: { signing_ready: 'true' } } },
     inputs: { profile: 'release' }, github: { ref: 'refs/heads/main' },
   });
-  assert.equal(environment('blacksmith-6vcpu-macos-15'), 'ci-cache-write');
+  assert.equal(environment('macos-15'), 'ci-cache-write');
   assert.equal(environment('opentv-macos-arm64'), '');
   for (const name of ['Save native media tools to R2', 'Save Electron cache to R2']) {
     const step = pkg.steps.find((s: { name?: string }) => s.name === name);
@@ -523,7 +523,7 @@ test('the persistent Mac mini cannot write release or GitHub Actions caches from
   const npmCache = (host: string) => runInNewContext(setup.with.cache.slice(3, -2), {
     inputs: { preview_sha: '', sign: false }, matrix: { certum: false, host }, runner: { os: 'macOS' },
   });
-  assert.equal(npmCache('blacksmith-6vcpu-macos-15'), 'npm');
+  assert.equal(npmCache('macos-15'), 'npm');
   assert.equal(npmCache('opentv-macos-arm64'), '');
 });
 
