@@ -100,12 +100,12 @@
 
 [macOS (Apple 芯片)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
-[查看全部版本、更新说明和备用下载](https://github.com/nexu-io/opentv/releases)
+[查看全部版本、更新说明和备用下载](https://github.com/sxm1129/opentv/releases)
 
 从源码运行需先安装 **Node.js `>= 22.19.0`** 与 **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）。
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
@@ -137,7 +137,7 @@ npm run mcp:check
 ### 4. 源码启动 Web Studio（浏览器模式）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install
 cp .env.example .env.local   # 填入 ATLASCLOUD_API_KEY（或在设置中登录 OpenDesign Go）
 npm run build && npm start   # 访问 http://127.0.0.1:41730（开发热更新用 npm run dev）

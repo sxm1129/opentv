@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   sign:
-    if: github.repository_id == '1496612577' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '1501536807' && github.ref == 'refs/heads/main'
     # The stable signing key waits for approval. The test channel does not.
     environment: ${{ inputs.channel == 'stable' && 'runtime-config-stable' || '' }}
     runs-on: ubuntu-24.04

@@ -105,6 +105,12 @@ test('automatic publication requires a tagged candidate with signed Windows and 
   assert.throws(() => checkPublication(run, jobs, 'refs/heads/other', false), /same tag/);
   assert.throws(() => checkPublication({ ...run, head_branch: 'other' }, jobs, tagRef, false), /same tag/);
   assert.throws(() => checkPublication(run, [mac, win], tagRef, false), /notarized/);
+  // macOS-only GitHub Releases mode accepts two notarized macOS jobs without Windows, still rejecting a single arch or extra platform.
+  checkPublication(run, [mac, mac], tagRef, false, false, { includeWindows: false });
+  assert.throws(() => checkPublication(run, [mac, mac, win], tagRef, false, false, { includeWindows: false }), /attestations/);
+  assert.throws(() => checkPublication(run, [mac], tagRef, false, false, { includeWindows: false }), /arm64 and x64/);
+  const noMacSmoke = { ...mac, steps: mac.steps.filter(({ name }: { name: string }) => !name.startsWith('Smoke test')) };
+  assert.throws(() => checkPublication(run, [mac, noMacSmoke], tagRef, false, false, { includeWindows: false }), /UI smoke/);
   const unsigned = { ...win, steps: win.steps.filter(({ name }: { name: string }) => !name.startsWith('Attest')) };
   assert.throws(() => checkPublication(run, [mac, mac, unsigned], tagRef, false), /attestations/);
   checkPublication(run, [mac, mac, unsigned], tagRef, false, true);
@@ -728,6 +734,29 @@ test('test updates are independent of API selection and reject cross-channel art
   await build();
 });
 
+test('macOS-only GitHub Releases assemble arm64 and x64 with update_channel=none and reject missing arch, mixed channels, or non-macOS artifacts', async t => {
+  const { arm, intel, win, options, output, build } = fixture(t, false, '0.2.0');
+  writeFileSync(join(arm.path, 'candidate-update-channel.txt'), 'none');
+  writeFileSync(join(intel.path, 'candidate-update-channel.txt'), 'none');
+  writeFileSync(join(win.path, 'candidate-update-channel.txt'), 'none');
+  Object.assign(options, { macOsOnly: true, allowNoneUpdateChannel: true });
+  await assert.rejects(build(), /Unexpected non-macOS artifact/);
+  rmSync(win.path, { recursive: true, force: true });
+  writeFileSync(join(intel.path, 'candidate-update-channel.txt'), 'stable');
+  await assert.rejects(build(), /single update channel/);
+  writeFileSync(join(intel.path, 'candidate-update-channel.txt'), 'none');
+  Object.assign(options, { allowNoneUpdateChannel: false });
+  await assert.rejects(build(), /Update channel mismatch/);
+  Object.assign(options, { allowNoneUpdateChannel: true });
+  await build();
+  assert.ok(readFileSync(join(output, 'latest-mac.yml'), 'utf8').includes('0.2.0'));
+  assert.ok(readFileSync(join(output, sums), 'utf8').includes('mac-arm64.dmg'));
+  assert.ok(readFileSync(join(output, sums), 'utf8').includes('mac-x64.dmg'));
+  rmSync(intel.path, { recursive: true, force: true });
+  rmSync(output, { recursive: true, force: true });
+  await assert.rejects(build(), /Expected mac-x64 and mac-arm64/);
+});
+
 test('workflow requires an existing tag and waits for full promotion to set Latest', () => {
   const path = new URL('../.github/workflows/desktop-release.yml', import.meta.url);
   const workflow = parse(readFileSync(path, 'utf8'));
@@ -738,12 +767,13 @@ test('workflow requires an existing tag and waits for full promotion to set Late
   const steps = workflow.jobs.release.steps;
   const draft = steps.find((step: { run?: string }) => step.run?.includes('gh release create'));
   const record = steps.find((step: { name?: string }) => step.name === 'Record stable upgrade evidence');
-  assert.equal(record?.if, "!inputs.dry_run && env.PRERELEASE == 'false'");
+  assert.equal(record?.if, "!inputs.dry_run && env.PRERELEASE == 'false' && vars.OPENTV_RELEASE_TARGET == 'r2'");
   assert.ok(steps.indexOf(record) < steps.indexOf(draft));
   assert.equal(record.with.name, 'upgrade-${{ steps.prepare.outputs.evidence }}-${{ github.run_attempt }}');
   assert.equal(record.with['if-no-files-found'], 'error');
   assert.equal(draft.if, '!inputs.dry_run');
-  assert.match(draft.run, /--latest=false/);
+  assert.equal(draft.env.IS_LATEST, "${{ needs.candidate.outputs.prerelease == 'false' && vars.OPENTV_RELEASE_TARGET != 'r2' && 'true' || 'false' }}");
+  assert.match(draft.run, /--latest="\$IS_LATEST"/);
   assert.match(draft.run, /if \[\[ -s "\$RUNNER_TEMP\/notes\.md" \]\]; then notes=\(--notes-file "\$RUNNER_TEMP\/notes\.md"\)/);
   const syncFile = new URL('../.github/workflows/release-sync.yml', import.meta.url);
   assert.equal(parse(readFileSync(syncFile, 'utf8')).permissions.actions, 'read');
@@ -753,7 +783,7 @@ test('workflow requires an existing tag and waits for full promotion to set Late
   assert.ok(draft.run.indexOf('tagCommit(process.env.RELEASE_TAG') < draft.run.indexOf('gh release create'));
   const { sync } = workflow.jobs;
   assert.equal(sync.needs, 'release');
-  assert.equal(sync.if, '!inputs.dry_run');
+  assert.equal(sync.if, "!inputs.dry_run && vars.OPENTV_RELEASE_TARGET == 'r2'");
   assert.equal(sync.uses, './.github/workflows/release-sync.yml');
   assert.deepEqual(sync.with, { tag: '${{ github.ref_name }}', dry_run: false, notify: true,
     staging_percentage: '${{ inputs.staging_percentage }}', mac_percentage: '${{ inputs.mac_percentage }}',

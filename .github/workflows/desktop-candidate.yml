@@ -11,6 +11,9 @@ on:
         type: string
       include_mac_x64:
         type: boolean
+      include_windows:
+        type: boolean
+        default: true
       notarize:
         type: boolean
       preview_sha:
@@ -97,6 +100,10 @@ on:
         description: Build for Intel Macs (x64). This must be enabled for stable releases.
         type: boolean
         default: false
+      include_windows:
+        description: Build and sign Windows x64 installer (disable for macOS-only releases).
+        type: boolean
+        default: true
       sign:
         description: Sign macOS and enable Windows signing when WINDOWS_SIGNER is configured
         type: boolean
@@ -126,11 +133,14 @@ jobs:
     outputs:
       # Public attestations are permanent. Limit them to publishable production builds.
       attest: &stable_candidate >-
-        ${{ github.repository_id == '1496612577' && github.ref_type == 'tag' && steps.tag.outcome == 'success' &&
+        ${{ github.repository_id == '1501536807' && github.ref_type == 'tag' && steps.tag.outcome == 'success' &&
+            steps.tag.outputs.prerelease == 'false' &&
             github.event_name == 'workflow_dispatch' && !inputs.preview_sha && !inputs.validate_only &&
-            inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
+            inputs.profile == 'release' && inputs.api_env == 'prod' &&
             inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
-            vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true' &&
+            ((inputs.include_windows != false && steps.channel.outputs.channel == 'stable' &&
+              vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true') ||
+             (inputs.include_windows == false && steps.channel.outputs.channel == 'none' && inputs.include_linux != true)) &&
             (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') }}
       matrix: ${{ steps.plan.outputs.matrix }}
       update_channel: ${{ steps.channel.outputs.channel }}
@@ -139,7 +149,7 @@ jobs:
       # GitHub would silently create an unprotected environment if it did not exist.
       - name: Check for the Windows signing environment
         id: signing
-        if: inputs.profile == 'release' && inputs.sign && vars.WINDOWS_SIGNER == 'ssign'
+        if: inputs.profile == 'release' && inputs.sign && inputs.include_windows != false && vars.WINDOWS_SIGNER == 'ssign'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -181,10 +191,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_CHANNEL: ${{ steps.channel.outputs.channel }}
           SIGNING_READY: ${{ steps.signing.outputs.ready }}
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+          ALLOW_NONE_UPDATE_CHANNEL: ${{ inputs.include_windows == false && 'true' || 'false' }}
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
           node --input-type=module -e "import { verifyTag } from './scripts/release/tag.ts'; verifyTag(process.env)"
-          [[ "$SIGNING_READY" == true ]] || exit 1
+          [[ "$INCLUDE_WINDOWS" == false || "$SIGNING_READY" == true ]] || exit 1
       - name: Require the validated main rehearsal and both signing environments
         if: inputs.rehearsal_sha || inputs.rehearsal_tag
         env:
@@ -192,7 +204,7 @@ jobs:
           TAG: ${{ inputs.rehearsal_tag }}
           READY: ${{ steps.signing.outputs.ready }}
           STABLE: >-
-            ${{ github.repository_id == '1496612577' && github.ref == 'refs/heads/main' &&
+            ${{ github.repository_id == '1501536807' && github.ref == 'refs/heads/main' &&
                 github.event_name == 'workflow_dispatch' && !inputs.preview_sha && !inputs.preview_id &&
                 inputs.profile == 'release' && inputs.api_env == 'prod' && steps.channel.outputs.channel == 'stable' &&
                 inputs.sign && inputs.notarize && inputs.include_mac_x64 && inputs.mac_arm64_runner == 'macos-15' }}
@@ -212,6 +224,7 @@ jobs:
           MAC_ARM64_RUNNER: ${{ inputs.mac_arm64_runner }}
           INCLUDE_LINUX: ${{ inputs.include_linux }}
           INCLUDE_MAC_X64: ${{ inputs.include_mac_x64 }}
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
         run: |
           if [[ -n "$PREVIEW_SHA" || -n "$PREVIEW_ID" ]]; then
             [[ "$PREVIEW_ID" =~ ^(nightly|pr-[1-9][0-9]*)$ ]] || exit 1
@@ -246,7 +259,8 @@ jobs:
               if (!Object.hasOwn(platforms, process.env.TEST_PLATFORM)) throw new Error("Invalid test platform");
               include.push(platforms[process.env.TEST_PLATFORM]);
             } else {
-              include.push(platforms.windows, platforms["mac-arm64"]);
+              if (process.env.INCLUDE_WINDOWS !== "false") include.push(platforms.windows);
+              include.push(platforms["mac-arm64"]);
               if (process.env.INCLUDE_MAC_X64 === "true") include.push({ runner: "macos-15-intel", arch: "x64" });
               if (process.env.INCLUDE_LINUX === "true") include.push(platforms.linux);
             }

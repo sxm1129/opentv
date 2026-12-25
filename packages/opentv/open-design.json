@@ -2,7 +2,7 @@
   "specVersion": "1",
   "name": "opentv",
   "title": "OpenTV",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "od": {
     "kind": "product",
     "capabilities": ["session@1", "billing@1", "i18n@1", "storage@1", "events@1"],

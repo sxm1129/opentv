@@ -31,7 +31,8 @@ if (!['prod', 'test'].includes(apiEnv)) throw new Error('Expected OPENTV_API_ENV
 const candidate = apiEnv === 'test';
 // A switchable test binary stays on test even after switching its account to prod.
 const channel = signedConfigChannel(process.env);
-const rootSpki = roots[channel];
+// Default remote signed-config off unless explicitly opted in with your own Ed25519 root & config CDN.
+const rootSpki = process.env.OPENTV_SIGNED_CONFIG_ENABLED === '1' ? roots[channel] : null;
 if (rootSpki !== null) {
   const key = createPublicKey({ key: Buffer.from(rootSpki, 'base64'), format: 'der', type: 'spki' });
   if (key.asymmetricKeyType !== 'ed25519' || key.export({ format: 'der', type: 'spki' }).toString('base64') !== rootSpki) {

@@ -24,15 +24,24 @@ export function candidateCommit(run: Run, repo: string, id: string) {
   return run.head_sha;
 }
 
-export function checkPublication(run: Run, jobs: Job[], workflowRef: string, dryRun: boolean, prerelease = false) {
+export function checkPublication(
+  run: Run,
+  jobs: Job[],
+  workflowRef: string,
+  dryRun: boolean,
+  prerelease = false,
+  options: { includeWindows?: boolean } = {},
+) {
+  const includeWindows = options.includeWindows ?? true;
   if (!run.head_branch || workflowRef !== 'refs/tags/' + run.head_branch) {
     throw new Error('CI publication requires a candidate from the same tag');
   }
-  checkSignedPackages(jobs, dryRun);
+  checkSignedPackages(jobs, dryRun, { includeWindows });
   if (!prerelease && !dryRun) {
     const packages = jobs.filter(job => job.steps.some(step =>
       step.name === 'Upload candidates and update metadata' && step.conclusion === 'success'));
-    if (packages.length < 3 || packages.some(job =>
+    const requiredCount = includeWindows ? 3 : 2;
+    if ((includeWindows ? packages.length < requiredCount : packages.length !== requiredCount) || packages.some(job =>
       ['Attest desktop build provenance', 'Attest desktop SBOM'].some(name =>
         !job.steps.some(step => step.name === name && step.conclusion === 'success')))) {
       throw new Error('Stable publication requires build provenance and SBOM attestations on every platform');
@@ -128,10 +137,23 @@ if (import.meta.main) {
   const run: Run = JSON.parse(api(`actions/runs/${id}`));
   const sha = candidateCommit(run, repo, id);
   if (sha !== env.GITHUB_SHA) throw new Error('Candidate commit does not match release tag');
+  const parseFlag = (name: string) => {
+    const raw = env[name] ?? '';
+    if (raw !== '' && raw !== 'true' && raw !== 'false') throw new Error(`Invalid boolean env ${name}: ${raw}`);
+    return raw === 'true';
+  };
+  const macOsOnly = parseFlag('MACOS_ONLY');
+  const githubReleaseOnly = parseFlag('GITHUB_RELEASE_ONLY');
+  if (githubReleaseOnly && !macOsOnly) throw new Error('GITHUB_RELEASE_ONLY requires MACOS_ONLY=true');
+  const includeWindows = !macOsOnly;
   const { jobs } = JSON.parse(api(`actions/runs/${id}/jobs?per_page=100`));
-  checkPublication(run, jobs, env.GITHUB_REF, dryRun, prerelease);
+  checkPublication(run, jobs, env.GITHUB_REF, dryRun, prerelease, { includeWindows });
   requireTagRules(tag, repo, api);
-  const baseline = dryRun ? undefined : checkReleaseEvidence(run, prerelease ? 'prerelease' : 'stable', api);
+  let baseline: number | undefined;
+  if (!dryRun) {
+    if (githubReleaseOnly) requireMainCI(repo, sha, api);
+    else baseline = checkReleaseEvidence(run, prerelease ? 'prerelease' : 'stable', api);
+  }
   if (tagCommit(tag, api) !== sha) throw new Error('Release tag moved');
 
   const temp = env.RUNNER_TEMP!;
@@ -151,7 +173,7 @@ if (import.meta.main) {
   writeFileSync(join(temp, 'notes.md'), notes);
   execFileSync('gh', ['run', 'download', id, '--repo', repo, '--dir', source], { stdio: 'inherit' });
   await assemble(source, output, {
-    tag, prerelease, dryRun,
+    tag, prerelease, dryRun, macOsOnly, allowNoneUpdateChannel: githubReleaseOnly,
     resolverSources() {
       const archive = join(temp, 'resolver-sources.tar');
       execFileSync('python3', ['scripts/release/resolver-sources.py', archive], {
@@ -170,7 +192,9 @@ if (import.meta.main) {
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `evidence=${evidenceHash(record)}\n`);
   }
   const summary = [`### ${tag} from candidate ${id} at ${sha}`, '', '```', checksums.trim(), '```', '',
-    'Keep all GitHub assets until R2 sync and public verification succeed.', ''].join('\n');
+    githubReleaseOnly
+      ? 'Published directly to GitHub Releases (R2 sync and remote signed-config disabled).'
+      : 'Keep all GitHub assets until R2 sync and public verification succeed.', ''].join('\n');
   console.log(summary);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`);

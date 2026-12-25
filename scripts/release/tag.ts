@@ -61,9 +61,12 @@ export function requireTagRules(tag: string, repo: string, read = (path: string)
 export function verifyTag(env: NodeJS.ProcessEnv) {
   const tag = env.GITHUB_REF_NAME!;
   const { channel, prerelease } = releaseTarget(tag);
+  const channelOk = env.CANDIDATE_CHANNEL === undefined ||
+    env.CANDIDATE_CHANNEL === channel ||
+    (env.ALLOW_NONE_UPDATE_CHANNEL === 'true' && env.INCLUDE_WINDOWS === 'false' && env.CANDIDATE_CHANNEL === 'none');
   if (env.GITHUB_REF !== 'refs/tags/' + tag ||
       (env.REQUESTED_TAG !== undefined && env.REQUESTED_TAG !== tag) ||
-      (env.CANDIDATE_CHANNEL !== undefined && env.CANDIDATE_CHANNEL !== channel)) {
+      !channelOk) {
     throw new Error('Expected a protected release tag matching the request and channel');
   }
   const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim();

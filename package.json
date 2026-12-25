@@ -1,14 +1,14 @@
 {
   "name": "opentv",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Open-source alternative to Higgsfield & LibTV — the best tool to make & watch hit short dramas and motion comics for ReelShort, DramaBox & PineDrama at 10x lower cost",
-  "homepage": "https://github.com/nexu-io/opentv#readme",
+  "homepage": "https://github.com/sxm1129/opentv#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nexu-io/opentv.git"
+    "url": "https://github.com/sxm1129/opentv.git"
   },
   "bugs": {
-    "url": "https://github.com/nexu-io/opentv/issues"
+    "url": "https://github.com/sxm1129/opentv/issues"
   },
   "license": "Apache-2.0",
   "keywords": [

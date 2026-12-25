@@ -100,12 +100,12 @@
 
 [macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
-[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opentv/releases)
+[모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/sxm1129/opentv/releases)
 
 소스에서 실행하려면 **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`)가 필요합니다.
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
@@ -137,7 +137,7 @@ OpenTV MCP 도구와 opentv://skills/short-drama를 사용해 9:16 사이버펑�
 ### 4. 소스에서 Web Studio 실행 (브라우저 모드)
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY 입력 (또는 설정에서 OpenDesign Go 로그인)
 npm run build && npm start   # http://127.0.0.1:41730 접속 (개발 모드는 npm run dev)

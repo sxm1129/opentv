@@ -183,7 +183,7 @@ test('manual publication is main-only, dry by default, and checks the channel pi
   assert.equal(inputs.publish.default, false);
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   const job = workflow.jobs.sign;
-  assert.equal(job.if, "github.repository_id == '1496612577' && github.ref == 'refs/heads/main'");
+  assert.equal(job.if, "github.repository_id == '1501536807' && github.ref == 'refs/heads/main'");
   const steps: { uses?: string; run?: string; if?: string; env?: Record<string, string> }[] = job.steps;
   assert.match(steps[0].run!, /test "\$GITHUB_REF" = refs\/heads\/main/);
   for (const step of steps) if (step.uses) assert.match(step.uses, /@[0-9a-f]{40}$/);

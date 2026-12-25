@@ -1,15 +1,15 @@
 {
   "name": "opentv",
   "displayName": "OpenTV",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "icon": "./web/public/icon-512.png",
   "description": "Local-first, Agent-native infinite-canvas AI video, 9:16 short drama, motion comic, and 3D spatial blocking studio with headless MCP tools and FFmpeg mastering.",
   "author": {
     "name": "OpenTV Contributors",
-    "url": "https://github.com/nexu-io/opentv"
+    "url": "https://github.com/sxm1129/opentv"
   },
   "homepage": "https://opendesign.tv",
-  "repository": "https://github.com/nexu-io/opentv",
+  "repository": "https://github.com/sxm1129/opentv",
   "license": "Apache-2.0",
   "keywords": [
     "ai-video",

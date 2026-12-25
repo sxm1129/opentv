@@ -60,7 +60,7 @@ jobs:
 
   deploy:
     needs: stage
-    if: github.repository_id == '1496612577' && github.ref == 'refs/heads/main' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
+    if: github.repository_id == '1501536807' && github.ref == 'refs/heads/main' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
     runs-on: ubuntu-latest
     environment: ${{ vars.OPENTV_TEMPLATE_ENVIRONMENT }}
     steps:

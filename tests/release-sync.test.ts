@@ -876,7 +876,7 @@ test('release and preview scripts get repository names and IDs from shared brand
       if (!entry.isFile() || entry.name.includes('.test.')) continue;
       const file = join(entry.parentPath, entry.name);
       const source = readFileSync(file, 'utf8');
-      for (const value of [BRAND.repositoryId, BRAND.repositorySlug, ...BRAND.legacy.repositorySlugs]) {
+      for (const value of [BRAND.repositoryId, BRAND.repositorySlug, ...BRAND.legacy.repositorySlugs, 'nexu-io/opentv']) {
         assert.ok(!source.includes(value), `${file} hardcodes ${value}`);
       }
       assert.doesNotMatch(source, /\b(?:process\.env|env)\.GITHUB_REPOSITORY\b/, file);
@@ -1398,7 +1398,7 @@ test('only sync downstream of the approved desktop release skips a second produc
   const { release, sync: caller } = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8')).jobs;
   assert.equal(release.environment, "${{ !inputs.dry_run && 'desktop-production-release' || '' }}");
   assert.equal(caller.needs, 'release');
-  assert.equal(caller.if, '!inputs.dry_run');
+  assert.equal(caller.if, "!inputs.dry_run && vars.OPENTV_RELEASE_TARGET == 'r2'");
   assert.equal(caller.uses, './.github/workflows/release-sync.yml');
   assert.equal(caller.with.dry_run, false);
   assert.equal(caller.with.tag, '${{ github.ref_name }}');

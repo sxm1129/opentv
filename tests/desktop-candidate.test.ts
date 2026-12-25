@@ -156,17 +156,17 @@ test('only the approved runners for the signed protected tag production matrix c
   assert.equal(changelog.if, validate.outputs.attest);
   const gate = validate.outputs.attest.slice(3, -2);
   const allow = (override = {}, {
-    ref = 'refs/tags/v0.1.4', protectedTag = true, signer = 'ssign', repositoryId = '1496612577', ready = 'true', channel = 'stable',
-    event = 'workflow_dispatch',
+    ref = 'refs/tags/v0.1.4', protectedTag = true, signer = 'ssign', repositoryId = '1501536807', ready = 'true', channel = 'stable',
+    event = 'workflow_dispatch', prerelease = 'false',
   } = {}) =>
     runInNewContext(gate, {
       github: { repository_id: repositoryId, ref_type: ref.startsWith('refs/tags/') ? 'tag' : 'branch', ref_protected: false, event_name: event },
       inputs: {
-        profile: 'release', api_env: 'prod', sign: true, notarize: true, include_mac_x64: true,
+        profile: 'release', api_env: 'prod', sign: true, notarize: true, include_mac_x64: true, include_linux: false,
         mac_arm64_runner: workflow.on.workflow_dispatch.inputs.mac_arm64_runner.default, ...override,
       },
       vars: { WINDOWS_SIGNER: signer },
-      steps: { tag: { outcome: protectedTag ? 'success' : 'failure' }, signing: { outputs: { ready } }, channel: { outputs: { channel } } },
+      steps: { tag: { outcome: protectedTag ? 'success' : 'failure', outputs: { prerelease } }, signing: { outputs: { ready } }, channel: { outputs: { channel } } },
     });
   assert.equal(allow(), true);
   assert.equal(allow({}, { protectedTag: false }), false);
@@ -179,6 +179,13 @@ test('only the approved runners for the signed protected tag production matrix c
   }
   assert.equal(allow({}, { channel: 'test' }), false);
   assert.equal(allow({}, { channel: 'none' }), false);
+  assert.equal(allow({ include_windows: false }, { channel: 'none', signer: 'none', ready: '' }), true);
+  assert.equal(allow({ include_windows: false }, { channel: 'none', signer: 'none', ready: '', prerelease: 'true' }), false);
+  assert.equal(allow({ include_windows: false }, { channel: 'stable', signer: 'none', ready: '' }), false);
+  assert.equal(allow({ include_windows: false, include_linux: true }, { channel: 'none', signer: 'none', ready: '' }), false);
+  assert.equal(allow({ include_windows: false }, { channel: 'test', signer: 'none', ready: '' }), false);
+  assert.equal(allow({ include_windows: false, notarize: false }, { channel: 'none', signer: 'none', ready: '' }), false);
+  assert.equal(allow({ include_windows: false, include_mac_x64: false }, { channel: 'none', signer: 'none', ready: '' }), false);
   for (const mac_arm64_runner of ['macos-15', 'macos-26']) {
     assert.equal(allow({ mac_arm64_runner }), true, mac_arm64_runner);
   }

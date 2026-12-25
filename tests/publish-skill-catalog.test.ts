@@ -35,7 +35,7 @@ test('skill publication is manual, main-only and keeps credentials out of the de
   assert.equal(inputs.dry_run.default, true);
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   const job = workflow.jobs.publish;
-  assert.equal(job.if, "github.repository_id == '1496612577' && github.ref == 'refs/heads/main'");
+  assert.equal(job.if, "github.repository_id == '1501536807' && github.ref == 'refs/heads/main'");
   assert.equal(job.env.OPENTV_SKILLS_PREFIX, 'open-tv/skills');
   assert.equal(job.env.OPENTV_SKILLS_PUBLIC_ORIGIN, 'https://releases.open-design.ai');
   const commands = steps.filter(step => step.run?.includes('skills:publish:r2'));

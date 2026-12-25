@@ -36,7 +36,7 @@ import { aiapbotProviderReady } from '@shared/aiapbot-models'; import type { Age
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { buildWorkspacePath } from '../../router/paths';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
+import { agentDraftScope, homeDraftKey, isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { useSkillsStore } from '../../store/useSkillsStore';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import slashSkillsCss from './slash-skills.css?inline';
@@ -76,7 +76,7 @@ export function HomeView() {
   const t = useI18n();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
-  const isZh = locale === 'zh-CN';
+  const isZh = locale === 'zh-CN'; const maasOnly = useAppStore(isMaasOnly);
   const defaultAspectRatio = useAppStore((s) => s.defaultAspectRatio);
   const { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
   const allLocalAgents = useAppStore((s) => s.allLocalAgents);
@@ -1395,7 +1395,7 @@ export function HomeView() {
         </div>
       </section>
 
-      <HomeSeedanceBanner busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />
+      {!maasOnly && <HomeSeedanceBanner busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />}
       <FeaturedTemplateWall busy={busy} openingCaseId={openingCaseId} onOpeningChange={setOpeningCaseId} />
     </div>
   );

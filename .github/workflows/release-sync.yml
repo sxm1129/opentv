@@ -90,7 +90,8 @@ concurrency:
 jobs:
   sync:
     if: >-
-      github.repository_id == '1496612577' && (inputs.dry_run || github.ref == 'refs/heads/main' ||
+      github.repository_id == '1501536807' &&
+      (github.event_name != 'release' || vars.OPENTV_RELEASE_TARGET == 'r2') && (inputs.dry_run || github.ref == 'refs/heads/main' ||
       (github.ref_type == 'tag' && github.ref_name == (github.event.release.tag_name || inputs.tag)))
     # workflow_ref identifies the caller, including for a manual retry of desktop-release.
     # Only that tag's release job has already gated sync. Direct dispatches and release events still need approval.

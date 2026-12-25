@@ -10,8 +10,8 @@
     "maintainer": "OpenTV <maintainers@opentv.dev>"
   },
   "repository": {
-    "id": "1496612577",
-    "defaultSlug": "nexu-io/opentv"
+    "id": "1501536807",
+    "defaultSlug": "sxm1129/opentv"
   },
   "internal": {
     "appId": "io.opentv.desktop",
@@ -60,6 +60,6 @@
       "od.opendesign.v1.",
       "od.opendesign-tv.v1."
     ],
-    "repositorySlugs": ["nexu-io/opendesign-tv", "nexu-io/opentv"]
+    "repositorySlugs": ["nexu-io/opendesign-tv"]
   }
 }

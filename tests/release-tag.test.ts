@@ -110,6 +110,11 @@ esac
         SIGNING_READY: 'true', REQUESTED_TAG: 'v0.1.4', CANDIDATE_CHANNEL: 'stable', ...env },
     });
     assert.equal(check({}).status, 0);
+    if (job === validate) {
+      assert.equal(check({ CANDIDATE_CHANNEL: 'none', INCLUDE_WINDOWS: 'false', ALLOW_NONE_UPDATE_CHANNEL: 'true', SIGNING_READY: '' }).status, 0);
+      assert.notEqual(check({ CANDIDATE_CHANNEL: 'none', INCLUDE_WINDOWS: 'false', ALLOW_NONE_UPDATE_CHANNEL: 'false', SIGNING_READY: '' }).status, 0);
+      assert.notEqual(check({ CANDIDATE_CHANNEL: 'none', INCLUDE_WINDOWS: 'true', ALLOW_NONE_UPDATE_CHANNEL: 'true', SIGNING_READY: 'true' }).status, 0);
+    }
     for (const change of [{ ANCESTOR: 'false' }, { GITHUB_REF_PROTECTED: 'true', RULES: 'unavailable' }, { GITHUB_SHA: 'b'.repeat(40) },
       { GITHUB_REF: 'refs/heads/v0.1.4' }, { REQUESTED_TAG: 'v0.1.5' }, { COLLISION: 'origin/v0.1.4' }, { CANDIDATE_CHANNEL: 'test' }]) {
       assert.notEqual(check(change).status, 0, JSON.stringify(change));
@@ -134,16 +139,23 @@ test('dispatch follows returned run IDs and only rehearses stable upgrades', () 
       *) return 1 ;;
     esac
   }`;
-  const run = (channel: string, result = '0', dry = 'false', existing = '') =>
+  const run = (channel: string, result = '0', dry = 'false', existing = '', releaseTarget = 'github') =>
     spawnSync('bash', ['-eo', 'pipefail', '-c', stub + '\n' + build.run], {
       encoding: 'utf8', env: { CHANNEL: channel, BUILD_RESULT: result, GITHUB_OUTPUT: '/dev/null',
-        GITHUB_REF_NAME: channel === 'test' ? 'v0.1.4-test.0' : 'v0.1.4', DRY_RUN: dry, EXISTING_ID: existing },
+        GITHUB_REF_NAME: channel === 'test' ? 'v0.1.4-test.0' : 'v0.1.4', DRY_RUN: dry, EXISTING_ID: existing, RELEASE_TARGET: releaseTarget },
     });
-  const stable = run('stable');
+  const ghOnly = run('stable');
+  assert.equal(ghOnly.status, 0, ghOnly.stderr);
+  assert.match(ghOnly.stderr, /ref=v0\.1\.4 .*inputs\[update_channel\]=none.*inputs\[include_mac_x64\]=true.*inputs\[include_windows\]=false/);
+  assert.doesNotMatch(ghOnly.stderr, /install-check/);
+  const r2Upper = run('stable', '0', 'false', '', 'R2');
+  assert.equal(r2Upper.status, 0, r2Upper.stderr);
+  assert.match(r2Upper.stderr, /inputs\[update_channel\]=stable.*inputs\[include_windows\]=true/);
+  const stable = run('stable', '0', 'false', '', 'r2');
   assert.equal(stable.status, 0, stable.stderr);
-  assert.match(stable.stderr, /ref=v0.1.4 .*inputs\[update_channel\]=stable.*inputs\[include_mac_x64\]=true/);
+  assert.match(stable.stderr, /ref=v0.1.4 .*inputs\[update_channel\]=stable.*inputs\[include_mac_x64\]=true.*inputs\[include_windows\]=true/);
   assert.match(stable.stderr, /watch 123 .*--exit-status[\s\S]*inputs\[candidate_run\]=123[\s\S]*watch 456 .*--exit-status/);
-  const preview = run('test');
+  const preview = run('test', '0', 'false', '', 'r2');
   assert.equal(preview.status, 0);
   assert.match(preview.stderr, /ref=v0\.1\.4-test\.0 .*inputs\[update_channel\]=test/);
   assert.doesNotMatch(preview.stderr, /install-check/);

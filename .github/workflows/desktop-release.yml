@@ -38,7 +38,7 @@ concurrency:
 jobs:
   candidate:
     if: >-
-      github.repository_id == '1496612577' && github.ref_type == 'tag' &&
+      github.repository_id == '1501536807' && github.ref_type == 'tag' &&
       (github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted && !github.event.forced))
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -86,6 +86,7 @@ jobs:
           CHANNEL: ${{ steps.target.outputs.channel }}
           EXISTING_ID: ${{ inputs.candidate_run_id }}
           DRY_RUN: ${{ inputs.dry_run || false }}
+          RELEASE_TARGET: ${{ vars.OPENTV_RELEASE_TARGET || 'github' }}
         run: |
           dispatch() {
             local workflow=$1
@@ -95,17 +96,24 @@ jobs:
               -f ref="$GITHUB_REF_NAME" "$@" --jq .workflow_run_id
           }
           id=$EXISTING_ID
+          target=$(printf '%s' "$RELEASE_TARGET" | tr '[:upper:]' '[:lower:]')
           if [[ -z "$id" ]]; then
             [[ "$DRY_RUN" == false ]] || { echo "::error::Dry run needs candidate_run_id"; exit 1; }
-            id=$(dispatch desktop-candidate.yml -f 'inputs[profile]=release' -f 'inputs[api_env]=prod' \
-              -f "inputs[update_channel]=$CHANNEL" -f 'inputs[mac_arm64_runner]=macos-15' \
-              -f 'inputs[include_mac_x64]=true' -f 'inputs[sign]=true' -f 'inputs[notarize]=true')
+            if [[ "$target" == r2 ]]; then
+              id=$(dispatch desktop-candidate.yml -f 'inputs[profile]=release' -f 'inputs[api_env]=prod' \
+                -f "inputs[update_channel]=$CHANNEL" -f 'inputs[mac_arm64_runner]=macos-15' \
+                -f 'inputs[include_mac_x64]=true' -f 'inputs[include_windows]=true' -f 'inputs[sign]=true' -f 'inputs[notarize]=true')
+            else
+              id=$(dispatch desktop-candidate.yml -f 'inputs[profile]=release' -f 'inputs[api_env]=prod' \
+                -f 'inputs[update_channel]=none' -f 'inputs[mac_arm64_runner]=macos-15' \
+                -f 'inputs[include_mac_x64]=true' -f 'inputs[include_windows]=false' -f 'inputs[sign]=true' -f 'inputs[notarize]=true')
+            fi
             [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
             gh run watch "$id" --interval 30 --exit-status
           fi
           [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          if [[ "$CHANNEL" == stable && "$DRY_RUN" == false ]]; then
+          if [[ "$target" == r2 && "$CHANNEL" == stable && "$DRY_RUN" == false ]]; then
             upgrade=$(dispatch desktop-install-check.yml -f "inputs[candidate_run]=$id")
             [[ "$upgrade" =~ ^[1-9][0-9]*$ ]] || exit 1
             gh run watch "$upgrade" --interval 30 --exit-status
@@ -141,10 +149,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_RUN_ID: ${{ needs.candidate.outputs.id }}
           DRY_RUN: ${{ inputs.dry_run || false }}
+          MACOS_ONLY: ${{ vars.OPENTV_RELEASE_TARGET != 'r2' && 'true' || 'false' }}
+          GITHUB_RELEASE_ONLY: ${{ vars.OPENTV_RELEASE_TARGET != 'r2' && 'true' || 'false' }}
         run: node scripts/release/prepare-draft.ts
 
       - name: Record stable upgrade evidence
-        if: "!inputs.dry_run && env.PRERELEASE == 'false'"
+        if: "!inputs.dry_run && env.PRERELEASE == 'false' && vars.OPENTV_RELEASE_TARGET == 'r2'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upgrade-${{ steps.prepare.outputs.evidence }}-${{ github.run_attempt }}
@@ -201,6 +211,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ steps.prepare.outputs.sha }}
           BRAND_DISPLAY_NAME: ${{ steps.brand.outputs.brand_display_name }}
+          IS_LATEST: ${{ needs.candidate.outputs.prerelease == 'false' && vars.OPENTV_RELEASE_TARGET != 'r2' && 'true' || 'false' }}
         run: |
           # Reject alternate spellings and existing drafts, including partial uploads.
           version=${RELEASE_TAG#v}
@@ -223,12 +234,12 @@ jobs:
           JS
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/assets/* \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$BRAND_DISPLAY_NAME $RELEASE_TAG" --latest=false --prerelease="$PRERELEASE" "${notes[@]}"
+            --title "$BRAND_DISPLAY_NAME $RELEASE_TAG" --latest="$IS_LATEST" --prerelease="$PRERELEASE" "${notes[@]}"
 
   # GITHUB_TOKEN publication does not trigger release.published.
   sync:
     needs: release
-    if: "!inputs.dry_run"
+    if: "!inputs.dry_run && vars.OPENTV_RELEASE_TARGET == 'r2'"
     permissions:
       actions: read
       contents: write

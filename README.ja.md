@@ -100,12 +100,12 @@
 
 [macOS (Apple シリコン)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
-[すべてのバージョン、リリースノート、予備のダウンロード先](https://github.com/nexu-io/opentv/releases)
+[すべてのバージョン、リリースノート、予備のダウンロード先](https://github.com/sxm1129/opentv/releases)
 
 ソースから実行するには **Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）が必要です。
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
@@ -137,7 +137,7 @@ OpenTV MCP ツールと opentv://skills/short-drama を使って、9:16 サイ�
 ### 4. ソースから Web Studio を起動（ブラウザモード）
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install
 cp .env.example .env.local   # ATLASCLOUD_API_KEY を設定（または設定画面で OpenDesign Go にログイン）
 npm run build && npm start   # http://127.0.0.1:41730 を開く（開発時は npm run dev）

@@ -100,12 +100,12 @@ Includes a bundled local engine, native folder picker, and automatic local CLI a
 
 [macOS (Apple silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
-[All versions, release notes, and backup downloads](https://github.com/nexu-io/opentv/releases)
+[All versions, release notes, and backup downloads](https://github.com/sxm1129/opentv/releases)
 
 To run from source, install **Node.js `>= 22.19.0`** and **FFmpeg / FFprobe** (`brew install ffmpeg` on macOS).
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install && npm run build
 cd desktop && npm install && npm run dev
 ```
@@ -137,7 +137,7 @@ Located in [`skills/`](skills/) and exposed as 5 MCP Resources (plus live canvas
 ### 4. Run Web Studio from Source (Browser Mode)
 
 ```sh
-git clone https://github.com/nexu-io/opentv.git
+git clone https://github.com/sxm1129/opentv.git
 cd opentv && npm install
 cp .env.example .env.local   # add ATLASCLOUD_API_KEY (or sign in to OpenDesign Go in Settings)
 npm run build && npm start   # open http://127.0.0.1:41730 (`npm run dev` for hot reload)

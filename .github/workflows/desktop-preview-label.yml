@@ -13,7 +13,7 @@ permissions: {}
 jobs:
   signal:
     if: >-
-      github.repository_id == '1496612577' &&
+      github.repository_id == '1501536807' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(fromJSON('["preview:mac","preview:win","preview:all"]'), github.event.label.name)
     runs-on: ubuntu-24.04

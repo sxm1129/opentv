@@ -13,18 +13,23 @@ export function releaseApi(repo: string): Api {
   return path => execFileSync('gh', ['api', `repos/${repo}/${path}`], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
 }
 
-export function checkSignedPackages(jobs: Job[], dryRun: boolean) {
+export function checkSignedPackages(jobs: Job[], dryRun: boolean, options: { includeWindows?: boolean } = {}) {
+  const includeWindows = options.includeWindows ?? true;
   // A successful candidate alone can be unsigned or skip notarization.
   const count = (...names: string[]) => jobs.filter(job => job.conclusion === 'success' &&
     names.every(name => job.steps.some(step => step.name === name && step.conclusion === 'success'))).length;
   const mac = 'Sign and notarize macOS app and DMG';
   const windows = 'Verify NSIS installer and every installed Windows executable and DLL';
-  if (count(mac) !== 2 || count(windows) !== 1) {
-    throw new Error('CI publication requires both notarized Macs and verified Windows signing');
+  if (count(mac) !== 2 || (includeWindows && count(windows) !== 1)) {
+    throw new Error(includeWindows
+      ? 'CI publication requires both notarized Macs and verified Windows signing'
+      : 'macOS-only CI publication requires both notarized macOS builds (arm64 and x64)');
   }
   if (!dryRun && (count(mac, 'Smoke test the packaged macOS UI') !== 2 ||
-      count(windows, 'Smoke test the installed Windows UI') !== 1)) {
-    throw new Error('Publication requires successful UI smoke tests on both notarized Macs and signed Windows');
+      (includeWindows && count(windows, 'Smoke test the installed Windows UI') !== 1))) {
+    throw new Error(includeWindows
+      ? 'Publication requires successful UI smoke tests on both notarized Macs and signed Windows'
+      : 'macOS-only publication requires successful UI smoke tests on both notarized Macs');
   }
 }
 

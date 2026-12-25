@@ -175,6 +175,7 @@ test('login fails offline, local canvas still saves and retry recovers without l
     const blockedLogin = await page.request.post(origin + '/api/account/login', { headers: { 'X-OpenTV-Token': runtime.apiToken, Origin: origin }, data: {} });
     expect(blockedLogin.status()).toBe(403);
     await expect(ui('sidebar-quick-signin-btn')).toHaveCount(0);
+    await expect(ui('home-seedance-banner')).toHaveCount(0);
     await page.goto(origin + '/settings/account');
     await expect(page.locator('body')).toContainText(/Aiapbot|MaaS/);
     await expect(ui('opendesign-login')).toHaveCount(0);

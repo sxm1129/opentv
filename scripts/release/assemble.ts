@@ -33,12 +33,24 @@ async function checkUpdate(dir: string, name: string, version: string, payload: 
   return { primary, releaseDate: update.releaseDate };
 }
 
-type Options = { tag: string; prerelease: boolean; dryRun: boolean; resolverSources?: () => string };
+type Options = {
+  tag: string;
+  prerelease: boolean;
+  dryRun: boolean;
+  macOsOnly?: boolean;
+  allowNoneUpdateChannel?: boolean;
+  resolverSources?: () => string;
+};
 
-export async function assemble(source: string, output: string, { tag, prerelease, dryRun, resolverSources }: Options) {
+export async function assemble(
+  source: string,
+  output: string,
+  { tag, prerelease, dryRun, macOsOnly = false, allowNoneUpdateChannel = false, resolverSources }: Options,
+) {
   const version = versionOf(tag);
   if (!prerelease && version.includes('-')) throw new Error('Prerelease versions require the test channel');
   let candidatePrefix: string | undefined;
+  let candidateUpdateChannel: string | undefined;
   // Keep the two latest-mac.yml files in their respective artifact directories until verified.
   const mac = new Map<string, Awaited<ReturnType<typeof checkUpdate>>>();
   const assets = new Map<string, string>();
@@ -65,8 +77,14 @@ export async function assemble(source: string, output: string, { tag, prerelease
 
     const updateMarker = 'candidate-update-channel.txt';
     if (files.delete(updateMarker)) {
-      if (readFileSync(join(dir, updateMarker), 'utf8').trim() !== (prerelease ? 'test' : 'stable')) {
+      const actualChannel = readFileSync(join(dir, updateMarker), 'utf8').trim();
+      const expectedChannel = prerelease ? 'test' : 'stable';
+      if (actualChannel !== expectedChannel && !(allowNoneUpdateChannel && actualChannel === 'none')) {
         throw new Error('Update channel mismatch: ' + artifact);
+      }
+      candidateUpdateChannel ??= actualChannel;
+      if (candidateUpdateChannel !== actualChannel) {
+        throw new Error('Expected a single update channel across all artifacts: ' + artifact);
       }
     } else if (!prerelease && apiEnv === 'prod' && /^0\.1\.[012]$/.test(version)) {
       console.warn(`Legacy production candidate ${artifact}: assuming stable update channel for ${version}`);
@@ -117,6 +135,9 @@ export async function assemble(source: string, output: string, { tag, prerelease
       if (files.has(dmg + '.blockmap')) add(dmg + '.blockmap');
       mac.set(arch, await checkUpdate(dir, 'latest-mac.yml', version, zip, dmg));
     } else {
+      if (macOsOnly) {
+        throw new Error('Unexpected non-macOS artifact in macOS-only release: ' + artifact);
+      }
       const linux = files.has('latest-linux.yml');
       const name = linux ? 'latest-linux.yml' : 'latest.yml';
       const payload = prefix + (linux ? 'linux-x86_64.AppImage' : 'win-x64-setup.exe');
@@ -131,8 +152,10 @@ export async function assemble(source: string, output: string, { tag, prerelease
 
   const x64 = mac.get('x64');
   const arm64 = mac.get('arm64');
-  if (!x64 || !arm64 || !assets.has('latest.yml')) {
-    throw new Error('Expected mac-x64, mac-arm64 and Windows candidates. Enable include_mac_x64.');
+  if (!x64 || !arm64 || (!macOsOnly && !assets.has('latest.yml'))) {
+    throw new Error(macOsOnly
+      ? 'Expected mac-x64 and mac-arm64 candidates. Enable include_mac_x64.'
+      : 'Expected mac-x64, mac-arm64 and Windows candidates. Enable include_mac_x64.');
   }
   const merged = {
     version,
@@ -155,7 +178,7 @@ export async function assemble(source: string, output: string, { tag, prerelease
     verified.push({ name, size: lstatSync(join(output, name)).size, digest: 'sha256:' + digest });
   }
   writeFileSync(join(output, sums), lines.join(''));
-  if (!prerelease) {
+  if (!prerelease && !macOsOnly) {
     const assets = [...verified, {
       name: sums, size: lstatSync(join(output, sums)).size, digest: 'sha256:' + await sha256(join(output, sums)),
     }];
