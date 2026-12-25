@@ -95,7 +95,7 @@ test('the generated draft is bilingual, keeps internal changes out of sight and 
   const manifest = inspectRelease(JSON.parse(readFileSync(new URL('./fixtures/release-v0.1.1.json', import.meta.url), 'utf8')));
   const [first] = buildCard(manifest, true, draft).card.body.elements;
   assert.ok('content' in first);
-  assert.equal(first.content, '**本次更新**\n[查看完整说明](https://github.com/nexu-io/opentv/releases/tag/v0.1.1)');
+  assert.equal(first.content, '**本次更新**\n[查看完整说明](https://github.com/sxm1129/opentv/releases/tag/v0.1.1)');
 });
 
 test('changes are collected from the compare API between the previous release and the candidate', () => {
@@ -127,7 +127,7 @@ test('generated titles cannot become Feishu highlights even when published unedi
   const manifest = inspectRelease(JSON.parse(readFileSync(new URL('./fixtures/release-v0.1.1.json', import.meta.url), 'utf8')));
   const [first] = buildCard(manifest, true, draft).card.body.elements;
   assert.ok('content' in first);
-  assert.equal(first.content, '**本次更新**\n[查看完整说明](https://github.com/nexu-io/opentv/releases/tag/v0.1.1)');
+  assert.equal(first.content, '**本次更新**\n[查看完整说明](https://github.com/sxm1129/opentv/releases/tag/v0.1.1)');
 });
 
 test('stable publication requires edited release notes', () => {
