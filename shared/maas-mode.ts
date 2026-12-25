@@ -1,4 +1,5 @@
 import { AIAPBOT_PROVIDER_ID, sameAiapbotBaseUrl } from './aiapbot-models.ts';
+import { isArkProvider } from './compatible-provider.ts';
 import { canonicalizeAudioRequest, canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
 import type { ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
@@ -14,6 +15,7 @@ export const BLOCKED_EXTERNAL_PROVIDER_IDS = new Set([
   'openai',
   'gemini',
   'deepseek',
+  'volcengine-ark',
 ]);
 
 export const MAAS_UNSUPPORTED_MEDIA_MODES = new Set([
@@ -65,7 +67,8 @@ export function isAllowedProviderInMaasOnly(
   if (provider.kind === 'aiapbot') {
     return !provider.baseUrl?.trim() || sameAiapbotBaseUrl(provider.baseUrl);
   }
-  if (provider.id === AIAPBOT_PROVIDER_ID || BLOCKED_EXTERNAL_PROVIDER_IDS.has(provider.id)) return false;
+  const idLower = provider.id.trim().toLowerCase();
+  if (idLower === AIAPBOT_PROVIDER_ID || BLOCKED_EXTERNAL_PROVIDER_IDS.has(idLower) || isArkProvider(provider.id, provider.baseUrl ?? '')) return false;
   if (provider.kind === 'local-video') return true;
   if (provider.kind === 'openai-compatible') {
     return isLoopbackProviderBaseUrl(provider.baseUrl);
@@ -75,7 +78,9 @@ export function isAllowedProviderInMaasOnly(
 
 export function isExternalCloudModelPrefix(modelId?: string): boolean {
   const lower = modelId?.trim().toLowerCase() ?? '';
-  return lower.startsWith('opendesign:') || lower.startsWith('fal:') || lower.startsWith('wavespeed:');
+  if (lower.startsWith('opendesign:') || lower.startsWith('fal:') || lower.startsWith('wavespeed:')) return true;
+  const slash = lower.indexOf('/');
+  return slash > 0 && isArkProvider(lower.slice(0, slash), '');
 }
 
 export function isAllowedModelInMaasOnly(
@@ -83,11 +88,12 @@ export function isAllowedModelInMaasOnly(
   providers?: readonly Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>[],
 ): boolean {
   if (isExternalCloudModelPrefix(model.id)) return false;
-  if (BLOCKED_EXTERNAL_PROVIDER_IDS.has(model.providerId)) return false;
+  const idLower = model.providerId.trim().toLowerCase();
+  if (BLOCKED_EXTERNAL_PROVIDER_IDS.has(idLower) || isArkProvider(model.providerId, '')) return false;
   if (model.providerKind === 'aiapbot') {
-    return !model.providerId || model.providerId === AIAPBOT_PROVIDER_ID;
+    return !idLower || idLower === AIAPBOT_PROVIDER_ID;
   }
-  if (model.providerId === AIAPBOT_PROVIDER_ID) return false;
+  if (idLower === AIAPBOT_PROVIDER_ID) return false;
   if (model.providerKind === 'local-video') return true;
   if (model.providerKind === 'openai-compatible') {
     const match = providers?.find((p) => p.id === model.providerId);

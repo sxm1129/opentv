@@ -746,7 +746,7 @@ export class ProviderService {
     for (const def of defaults) { const existing = byId.get(def.id); byId.set(def.id, existing ? withDefaultKey(existing, def) : def); }
     return this.maasOnly ? filterProvidersForMaasOnly([...byId.values()]) : [...byId.values()];
   }
-  isMaasOnly(): boolean { return this.maasOnly; }
+  isMaasOnly(): boolean { return this.maasOnly; } private async rawProviders() { const c = await this.readConfigFile(); return Array.isArray(c.providers) ? c.providers : []; }
 
   async listProviders(): Promise<ProviderConfig[]> {
     return (await this.loadInternalProviders(true)).map(sanitizeProviderForClient);
@@ -1558,7 +1558,7 @@ export class ProviderService {
       throw localFailure(new ModelUnavailableError(rawId, `Local model does not support ${fallbackModality} generation.`), 'unsupported');
     }
     const providers = await this.loadInternalProviders();
-    if (this.maasOnly) { assertModelAllowedInMaasOnly(rawId, rawId ? resolveModelAlias(rawId) : '', explicitProviderId, providers); assertMediaCapabilityInMaasOnly({ modality: fallbackModality, mode: context?.mode, audioTrackKind: context?.audioTrackKind }, (id, msg) => new ModelUnavailableError(id, msg)); }
+    if (this.maasOnly) { assertModelAllowedInMaasOnly(rawId, rawId ? resolveModelAlias(rawId) : '', explicitProviderId, explicitProviderId ? await this.rawProviders() : providers); assertMediaCapabilityInMaasOnly({ modality: fallbackModality, mode: context?.mode, audioTrackKind: context?.audioTrackKind }, (id, msg) => new ModelUnavailableError(id, msg)); }
     checkSavedKey(providers, explicitProviderId);
     if (!rawId && (fallbackModality === 'image' || fallbackModality === 'video')) {
       const selected = providers.find(p => p.enabled && p.id === explicitProviderId);
@@ -2289,7 +2289,7 @@ export class ProviderService {
     }
 
     const providers = await this.loadInternalProviders();
-    if (this.maasOnly) assertModelAllowedInMaasOnly(rawModel, rawModel ? resolveModelAlias(rawModel) : '', rawProviderId || undefined, providers);
+    if (this.maasOnly) assertModelAllowedInMaasOnly(rawModel, rawModel ? resolveModelAlias(rawModel) : '', rawProviderId || undefined, rawProviderId ? await this.rawProviders() : providers);
     checkSavedKey(providers, rawProviderId);
     const enabled = providers.filter((p) => p.enabled);
 
@@ -2328,10 +2328,8 @@ export class ProviderService {
       }
       const match = input.graphMedia(input.nodeType, media);
       if (match.conflict) throw new ModelUnavailableError(rawModel, missingMediaModel(rawProviderId, modality, rawModel));
-      if (modality === 'audio' && !match.providerId && /^doubao-seed-audio-/i.test(rawModel)) {
-        if (this.maasOnly) throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage('volcengine-ark'));
-        return { providerId: 'volcengine-ark', model: rawModel };
-      }
+      if (modality === 'audio' && !match.providerId && /^doubao-seed-audio-/i.test(rawModel)) { if (this.maasOnly) throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage('volcengine-ark')); return { providerId: 'volcengine-ark', model: rawModel }; }
+      if (this.maasOnly) { if (match.entry?.providerKind === 'opendesign-account') throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage(match.model || 'opendesign-account')); assertModelAllowedInMaasOnly(match.model, match.model, match.providerId, match.providerId ? await this.rawProviders() : providers); }
       if (match.entry?.providerKind !== 'opendesign-account') return { model: match.model, providerId: match.providerId };
       rawModel = match.model;
     } else if (media) {

@@ -69,11 +69,14 @@ test('isMaasOnlyMode defaults strictly to true for real launches and respects te
   assert.equal(isAllowedProviderInMaasOnly({ id: 'aiapbot', kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1' }), false);
   assert.equal(isAllowedProviderInMaasOnly({ id: 'aiapbot', kind: 'aiapbot', baseUrl: 'https://evil.example.com/v1' }), false);
   assert.equal(isAllowedProviderInMaasOnly({ id: 'new-api', kind: 'openai-compatible', baseUrl: 'http://127.0.0.1:3000' }), false);
+  assert.equal(isAllowedProviderInMaasOnly({ id: 'volcengine-ark', kind: 'openai-compatible', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }), false);
+  assert.equal(isAllowedProviderInMaasOnly({ id: 'ark-cn', kind: 'openai-compatible', baseUrl: 'http://127.0.0.1:8000' }), false);
   assert.equal(isAllowedProviderInMaasOnly({ id: 'custom-cloud', kind: 'openai-compatible', baseUrl: 'https://api.openai.com/v1' }), false);
 
   assert.equal(isAllowedModelInMaasOnly({ id: 'lf/deepseek-v4-flash', providerId: 'aiapbot', providerKind: 'aiapbot' }), true);
   assert.equal(isAllowedModelInMaasOnly({ id: 'gpt-4o', providerId: 'aiapbot', providerKind: 'openai-compatible' }), false);
   assert.equal(isAllowedModelInMaasOnly({ id: 'gpt-4o', providerId: 'new-api', providerKind: 'openai-compatible' }), false);
+  assert.equal(isAllowedModelInMaasOnly({ id: 'volcengine-ark/doubao-seedance-2-0', providerId: '', providerKind: 'openai-compatible' }), false);
   assert.equal(isAllowedModelInMaasOnly({ id: 'opendesign:happywan', providerId: 'opendesign-account', providerKind: 'opendesign-account' }), false);
   assert.equal(isAllowedModelInMaasOnly({ id: 'fal:flux', providerId: 'fal', providerKind: 'fal' }), false);
 
@@ -191,6 +194,52 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
   await assert.rejects(() => providers.generateAudio({ prompt: 'orchestral theme', mode: 'music' }), /not yet available on the MaaS platform/);
   await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'video', model: 'opendesign:happywan' }), /disabled in MaaS-only mode/);
   await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'image', model: 'atlascloud/image-upscaler', mode: 'upscale' }), /disabled in MaaS-only mode/);
+  await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'audio', model: 'tts-1', providerId: 'relay-cloud' }), /disabled in MaaS-only mode/);
+  await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'video', model: 'v1', providerId: 'relay-cloud' }), /disabled in MaaS-only mode/);
+  await assert.rejects(() => providers.resolveModel('tts-1', 'audio', 'relay-cloud'), /disabled in MaaS-only mode/);
+  await assert.rejects(() => providers.resolveModel('doubao-seedance-2-0', 'video', 'volcengine-ark'), /disabled in MaaS-only mode/);
+  await assert.rejects(
+    () => providers.resolveNodeModelBinding({
+      nodeType: 'audio',
+      model: 'doubao-seed-audio-1',
+      providerId: 'volcengine-ark',
+      graphMedia: () => ({ entry: undefined, model: 'doubao-seed-audio-1', providerId: 'volcengine-ark', conflict: false }),
+    }),
+    /disabled in MaaS-only mode/,
+  );
+  await assert.rejects(
+    () => providers.resolveNodeModelBinding({
+      nodeType: 'video',
+      model: 'volcengine-ark/doubao-seedance-2-0',
+      providerId: '',
+      graphMedia: () => ({ entry: undefined, model: 'volcengine-ark/doubao-seedance-2-0', providerId: 'volcengine-ark', conflict: false }),
+    }),
+    /disabled in MaaS-only mode/,
+  );
+  await assert.rejects(
+    () => providers.resolveNodeModelBinding({
+      nodeType: 'video',
+      model: 'local-relay/happywan',
+      providerId: 'local-relay',
+      graphMedia: () => ({
+        model: 'opendesign:happywan',
+        providerId: 'opendesign-account',
+        conflict: false,
+        entry: {
+          id: 'opendesign:happywan',
+          name: 'HappyWan',
+          displayName: 'HappyWan',
+          providerId: 'opendesign-account',
+          providerKind: 'opendesign-account',
+          modality: 'video',
+          categories: [],
+          costTier: 'standard',
+          priceLabel: '',
+        },
+      }),
+    }),
+    /disabled in MaaS-only mode/,
+  );
 
   // 6) generateVideo rejects generateAudio: true when Aiapbot model lacks supportsAudioOutput
   await assert.rejects(
@@ -241,7 +290,7 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
   providers.clearModelCatalogCache();
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('network down'); });
   const fast = await providers.listModelsFast(100);
-  assert.ok(fast.every((m) => m.providerKind === 'aiapbot' && m.available === false));
+  assert.ok(fast.length > 0 && fast.every((m) => m.providerKind === 'aiapbot' && m.available === false));
 
   // 10) Localized error display maps MaaS-only errors cleanly in ZH and EN
   assert.match(formatUserError('External cloud provider "atlascloud" is disabled in MaaS-only mode. Use Aiapbot or a local provider.', 'zh-CN'), /MaaS-only/);

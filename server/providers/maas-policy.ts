@@ -1,3 +1,4 @@
+import { isArkProvider } from '../../shared/compatible-provider.ts';
 import {
   BLOCKED_EXTERNAL_PROVIDER_IDS,
   isAllowedProviderInMaasOnly,
@@ -110,7 +111,8 @@ export function assertModelAllowedInMaasOnly(
     throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage(rawId || resolvedId));
   }
   if (!explicitProviderId) return;
-  if (BLOCKED_EXTERNAL_PROVIDER_IDS.has(explicitProviderId)) {
+  const idLower = explicitProviderId.trim().toLowerCase();
+  if (BLOCKED_EXTERNAL_PROVIDER_IDS.has(idLower) || isArkProvider(explicitProviderId, '')) {
     throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage(explicitProviderId));
   }
   const match = allProviders.find((p) => p.id === explicitProviderId);
