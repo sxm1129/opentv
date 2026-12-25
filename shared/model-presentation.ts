@@ -58,7 +58,8 @@ export function supportsModelTransparentBackground(model?: Pick<ModelDescriptor,
 export function getVideoAudioCapability(model?: Pick<ModelDescriptor, 'id' | 'name' | 'displayName' | 'modality' | 'providerKind' | 'supportsAudioOutput'> | null): VideoAudioCapability {
   if (!model || model.modality !== 'video') return 'unsupported';
   if (model.providerKind === 'aiapbot') {
-    return model.supportsAudioOutput ? 'toggle' : 'unsupported';
+    // AiapbotVideoWire currently has no mute/unmute flag; live ffprobe confirmed native AAC audio output.
+    return model.supportsAudioOutput ? 'always-on' : 'unsupported';
   }
   const slug = bareSlug(model.id);
   const token = normalizeToken(model);

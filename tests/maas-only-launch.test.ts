@@ -24,7 +24,7 @@ import { getVideoAudioCapability } from '../shared/model-presentation.ts';
 import { initialRuntimeConfig } from '../shared/runtime-config.ts';
 import type { AccountStatus, CanvasDocument, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import { evaluateCanvasNodeAvailability, nodeUsesOpenDesignAccount } from '../web/src/components/canvas/nodeModelAvailability.ts';
-import { resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
+import { reconcileVideoAudioPatch, resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 
 async function setupMaasOnly(t: TestContext, configSeed?: Record<string, unknown>) {
@@ -87,10 +87,23 @@ test('isMaasOnlyMode defaults strictly to true for real launches and respects te
   assert.equal(isAllowedModelInMaasOnly({ id: 'opendesign:happywan', providerId: 'opendesign-account', providerKind: 'opendesign-account' }), false);
   assert.equal(isAllowedModelInMaasOnly({ id: 'fal:flux', providerId: 'fal', providerKind: 'fal' }), false);
 
-  // Aiapbot video models without supportsAudioOutput must NOT infer audio toggle from name regexes.
+  // Aiapbot video models without supportsAudioOutput stay 'unsupported'; models with native audio report 'always-on' (no mute wire flag yet).
   assert.equal(getVideoAudioCapability({ id: 'lf/minimax-h3', name: 'MiniMax H3', displayName: 'MiniMax H3', modality: 'video', providerKind: 'aiapbot' }), 'unsupported');
-  assert.equal(getVideoAudioCapability({ id: 'lf/happywan', name: 'HappyWan', displayName: 'HappyWan', modality: 'video', providerKind: 'aiapbot', supportsAudioOutput: true }), 'toggle');
+  assert.equal(getVideoAudioCapability({ id: 'lf/minimax-h3', name: 'MiniMax H3', displayName: 'MiniMax H3', modality: 'video', providerKind: 'aiapbot', supportsAudioOutput: true }), 'always-on');
+  assert.equal(getVideoAudioCapability({ id: 'lf/happywan', name: 'HappyWan', displayName: 'HappyWan', modality: 'video', providerKind: 'aiapbot', supportsAudioOutput: true }), 'always-on');
   assert.equal(getVideoAudioCapability({ id: 'h3-developer-t2v', name: 'MiniMax H3', displayName: 'MiniMax H3', modality: 'video', providerKind: 'atlascloud' }), 'toggle');
+  // Switching from always-on Aiapbot video model (after mode switch sets generateAudio: true) to an unsupported Aiapbot video model clears generateAudio.
+  const h3AudioModel: ModelDescriptor = { id: 'lf/minimax-h3', name: 'MiniMax H3', displayName: 'MiniMax H3', providerId: 'aiapbot', providerKind: 'aiapbot', modality: 'video', categories: [], costTier: 'standard', available: true, supportsAudioOutput: true, supportedModes: ['text-to-video', 'image-to-video'] };
+  const klingNoAudioModel: ModelDescriptor = { id: 'lf/kling-4.5-preview', name: 'Kling', displayName: 'Kling', providerId: 'aiapbot', providerKind: 'aiapbot', modality: 'video', categories: [], costTier: 'standard', available: true, supportedModes: ['image-to-video'] };
+  const atlasToggleModel: ModelDescriptor = { id: 'h3-developer-t2v', name: 'MiniMax H3', displayName: 'MiniMax H3', providerId: 'atlascloud', providerKind: 'atlascloud', modality: 'video', categories: [], costTier: 'standard', available: true };
+  const h3ModePatch = resolveNodeModeSwitchPatch({
+    maasOnly: true, nodeType: 'video', nodeData: { label: 'V', nodeType: 'video', status: 'idle', mode: 'text-to-video', model: 'lf/minimax-h3', providerId: 'aiapbot' },
+    modeId: 'image-to-video', models: [h3AudioModel, klingNoAudioModel], providers: [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, hasApiKey: true, baseUrl: AIAPBOT_BASE_URL }], accountStatus: null,
+  });
+  assert.equal(h3ModePatch.generateAudio, true);
+  assert.deepEqual(reconcileVideoAudioPatch(klingNoAudioModel), { generateAudio: false });
+  assert.deepEqual(reconcileVideoAudioPatch(h3AudioModel), { generateAudio: true });
+  assert.deepEqual(reconcileVideoAudioPatch(atlasToggleModel), {});
 
   // Corrupt SSR data-runtime-config must fail closed to MaaS-only.
   const prevDoc = (globalThis as { document?: unknown }).document;

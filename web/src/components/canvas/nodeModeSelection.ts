@@ -341,6 +341,14 @@ export function buildModeSwitchAutoModelToast({
   return copy.autoFallbackToast(prevName, modeLabel, nextName);
 }
 
+export function reconcileVideoAudioPatch(model?: ModelDescriptor): Partial<Pick<CanvasNodeData, 'generateAudio'>> {
+  if (!model || model.modality !== 'video') return {};
+  const audioCap = getModelPresentation(model).audioCapability;
+  if (audioCap === 'always-on') return { generateAudio: true };
+  if (audioCap === 'unsupported') return { generateAudio: false };
+  return {};
+}
+
 export function resolveNodeModeSwitchPatch({
   nodeType, nodeData, modeId, models, providers, accountStatus, defaultModels, maasOnly,
 }: ResolveNodeModeSwitchInput): Partial<CanvasNodeData> {
@@ -431,14 +439,7 @@ export function resolveNodeModeSwitchPatch({
         patch,
         reconcileNodeParamsForModel(nodeType, { ...nodeData, ...patch }, targetModel),
       );
-      if (nodeType === 'video') {
-        const audioCap = getModelPresentation(targetModel).audioCapability;
-        if (audioCap === 'always-on') {
-          patch.generateAudio = true;
-        } else if (audioCap === 'unsupported') {
-          patch.generateAudio = false;
-        }
-      }
+      if (nodeType === 'video') Object.assign(patch, reconcileVideoAudioPatch(targetModel));
     }
 
     return patch;

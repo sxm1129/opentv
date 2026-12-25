@@ -127,7 +127,7 @@ import {
   getGenerationModeLabel,
   isModelReadyForCurrentAccount,
   isStrictVideoTaskMode,
-  modelSupportsMode,
+  modelSupportsMode, reconcileVideoAudioPatch,
   resolveNodeModeSwitchPatch,
   resolveVideoModelSelectionPlan,
 } from './nodeModeSelection';
@@ -1344,7 +1344,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       ...(safeModel ? { option_value: safeModel } : {}),
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
     });
-    updateNode(node.id, patch);
+    updateNode(node.id, node.type === 'video' ? { ...patch, ...reconcileVideoAudioPatch(m) } : patch);
     setOpenPop(null);
   };
 
