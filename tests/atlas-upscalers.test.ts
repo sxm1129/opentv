@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, test } from 'node:test';
+import { afterEach, mock, test } from 'node:test';
+mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { ProjectStore } from '../server/projects/store.ts';
 import {
   clearAtlasCloudCaches,

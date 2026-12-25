@@ -19,6 +19,7 @@ import {
 import type { CanvasDocument, ProjectMetadata } from '../../shared/types.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import { remakeFormats, resolveMediaBinaries } from './ffmpeg.ts';
+import { repairStreamingWavFile } from '../providers/aiapbot-speech-format.ts';
 import { probeImageBufferDimensions, probeImageFileDimensions } from './image-dimensions.ts';
 
 export const MAX_TEMPLATE_MEDIA_BYTES = 256 * 1024 * 1024;
@@ -796,15 +797,11 @@ const healthCache = new FileCache<MediaFileValidationResult>(1024, check => chec
 export async function validateMediaFile(
   absPath: string,
   kind: MediaInputKind,
-  options: {
-    signal?: AbortSignal;
-    binaries?: { ffmpeg?: string | null; ffprobe?: string | null };
-    cacheHealth?: boolean;
-    templateMedia?: boolean;
-  } = {},
+  options: { signal?: AbortSignal; binaries?: { ffmpeg?: string | null; ffprobe?: string | null }; cacheHealth?: boolean; templateMedia?: boolean } = {},
 ): Promise<MediaFileValidationResult> {
   const { signal } = options;
   signal?.throwIfAborted();
+  if (kind === 'audio') await repairStreamingWavFile(absPath);
 
   let info;
   try {

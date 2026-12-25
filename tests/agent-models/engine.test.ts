@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { drifted, enable, preview, restore } from '../../server/agent-models/engine/index.ts';
 import { atomicWrite, hash, readBytes, restrictWindows, withConfigLock } from '../../server/agent-models/engine/io.ts';
-import { parseConfig, patch } from '../../server/agent-models/engine/patch.ts';
+import { parseConfig, parseConfigAsync, patch, patchAsync } from '../../server/agent-models/engine/patch.ts';
 import { locked, snapshotName, Transaction } from '../../server/agent-models/engine/transaction.ts';
 import { SwitchError } from '../../server/agent-models/error.ts';
 import { setupMcpHost } from '../../server/mcp/hosts.ts';
@@ -20,7 +20,7 @@ async function sandbox(t: TestContext) {
   return home;
 }
 
-test('patch preserves comments, unrelated tables, quoted keys, inline values, YAML anchors and CRLF', () => {
+test('patch preserves comments, unrelated tables, quoted keys, inline values, YAML anchors and CRLF', async () => {
   const edits = [{ path: ['model'], value: 'new' }];
   const json = patch('jsonc', '{\r\n  // keep\r\n  "model": "old",\r\n  "other": 1,\r\n}', edits);
   assert.ok(json.includes('// keep\r\n'));
@@ -32,13 +32,13 @@ test('patch preserves comments, unrelated tables, quoted keys, inline values, YA
   assert.equal(patch('toml', toml, edits), toml.replace('"old"', '"new"'));
   assert.equal(patch('toml', 'a = { "b.c" = 1, d = 2 }', [{ path: ['a', 'b.c'], value: 3 }]),
     'a = { "b.c" = 3, d = 2 }');
-  const yaml = patch('yaml', '# keep\nmodel: old\ninfo: &base\n  x: 1\ncopy: *base\n', edits);
+  const yaml = await patchAsync('yaml', '# keep\nmodel: old\ninfo: &base\n  x: 1\ncopy: *base\n', edits);
   assert.match(yaml, /# keep/);
   assert.match(yaml, /&base/);
   assert.match(yaml, /copy: \*base/);
   assert.throws(() => patch('json', '{"x":}', edits));
   assert.throws(() => patch('toml', 'x = [', edits));
-  assert.throws(() => patch('yaml', 'x: [', edits));
+  await assert.rejects(() => patchAsync('yaml', 'x: [', edits));
 });
 
 async function apply(home: string, edits: FileEdit[], ok = true, id: AgentId = 'codex') {
@@ -316,7 +316,7 @@ test('YAML promotes null parents, tolerates warnings and restores null around us
   assert.doesNotMatch(changed, /\r\r/);
   await writeFile(file, changed + 'user: true\r\n');
   assert.deepEqual(await restore(home, 'all'), []);
-  assert.deepEqual(parseConfig('yaml', await readFile(file, 'utf8')), { providers: null, legacy: 'value', user: true });
+  assert.deepEqual(await parseConfigAsync('yaml', await readFile(file, 'utf8')), { providers: null, legacy: 'value', user: true });
 });
 
 test('rollback continues past a missing snapshot and retains only failed intents for retry', async t => {

@@ -15,6 +15,7 @@ import {
   SafeDownloadError,
   createPinnedDispatcher,
   createProxyDispatcher,
+  resolveUndiciNamespace,
   decodeBoundedBase64,
   readStreamWithLimit,
   safeDownload,
@@ -264,6 +265,11 @@ test('real undici dispatchers work with native fetch and prevent NO_PROXY fallba
   await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>((resolve) => proxy.close(() => resolve())));
   const proxyUri = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+
+  const packagedUndici = { default: await import('undici') };
+  assert.equal(typeof packagedUndici.default.ProxyAgent, 'function');
+  assert.equal(resolveUndiciNamespace(packagedUndici).ProxyAgent, packagedUndici.default.ProxyAgent);
+  assert.throws(() => resolveUndiciNamespace({ default: {} as typeof packagedUndici.default }), /Media download transport is unavailable/);
 
   const proxyDisp = await createProxyDispatcher(proxyUri);
   try {

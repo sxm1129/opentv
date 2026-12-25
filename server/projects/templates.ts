@@ -1,5 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
-import { loadGraphModels, type BlockedNode } from './account-models.ts';
+import { loadGraphModels, rebindUnavailableTemplateModels, type BlockedNode } from './account-models.ts';
 import type { ProviderService } from '../providers/store.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -467,6 +467,7 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
     const directorNode = buildRemixDirectorNode(template);
     const routing = providers ? await loadGraphModels(providers, [{ ...directorNode.data, type: directorNode.type }]) : undefined;
     routing?.bind(directorNode.type, directorNode.data, true, true);
+    if (providers) await rebindUnavailableTemplateModels(providers, [directorNode]);
     return { nodes: [directorNode], edges: [] as CanvasEdge[], ...routing?.report([directorNode]) };
   }
   const routing = template.builtin && providers
@@ -502,8 +503,8 @@ async function cloneAndRemapTemplateGraph(template: WorkflowTemplate, providers?
       target: idMap.get(edge.target)!,
       animated: false,
     }));
-
   const { nodes: laidOutNodes } = ensureNonOverlappingLayout(nodes, edges);
+  if (providers) await rebindUnavailableTemplateModels(providers, laidOutNodes);
   return { nodes: laidOutNodes, edges, ...routing?.report(laidOutNodes) };
 }
 
@@ -735,13 +736,12 @@ export class TemplateStore {
       });
       if (opts.providers) {
         const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
-        if (routing) {
-          for (const ref of project.canvases) {
-            const doc = ref.id === canvas.id ? canvas : await projectStore.getCanvas(project.id, ref.id);
-            if (routing.bindTemplate(doc)) {
-              const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: doc.nodes });
-              if (ref.id === canvas.id) canvas = saved;
-            }
+        for (const ref of project.canvases) {
+          const doc = ref.id === canvas.id ? canvas : await projectStore.getCanvas(project.id, ref.id);
+          const rebound = Boolean(routing?.bindTemplate(doc)) || await rebindUnavailableTemplateModels(opts.providers, doc.nodes);
+          if (rebound) {
+            const saved = await projectStore.updateCanvas(project.id, ref.id, { nodes: doc.nodes });
+            if (ref.id === canvas.id) canvas = saved;
           }
         }
       }
@@ -798,7 +798,7 @@ export class TemplateStore {
       });
       if (opts.providers) {
         const routing = await loadGraphModels(opts.providers, [], { allowFallbackOnly: true });
-        if (routing?.bindTemplate(canvas)) {
+        if (Boolean(routing?.bindTemplate(canvas)) || await rebindUnavailableTemplateModels(opts.providers, canvas.nodes)) {
           canvas = await projectStore.updateCanvas(projectId, canvas.id, { nodes: canvas.nodes });
         }
       }

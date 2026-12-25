@@ -1,7 +1,6 @@
 import {
   applyEdits, createScanner, findNodeAtLocation, modify, parse, parseTree, SyntaxKind, type ParseError,
 } from 'jsonc-parser';
-import { isScalar, parseDocument, type Document } from 'yaml';
 import { parse as parseToml } from 'smol-toml';
 import type { FieldEdit, FileFormat } from '../types.ts';
 import { patchToml } from './toml.ts';
@@ -25,17 +24,11 @@ export function lookup(root: unknown, path: FieldEdit['path']): unknown {
   return node;
 }
 
-function yaml(text: string): Document {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('Invalid YAML');
-  return doc;
-}
-
 export function parseConfig(format: FileFormat, input: string): unknown {
   const text = input.replace(/^\uFEFF/, '');
   if (!text.trim()) return {};
   if (format === 'toml') return parseToml(text);
-  if (format === 'yaml') return yaml(text).toJS();
+  if (format === 'yaml') throw new Error('Use parseConfigAsync for YAML configuration');
   const errors: ParseError[] = [];
   const result = parse(text, errors, {
     allowTrailingComma: format === 'jsonc',
@@ -44,6 +37,13 @@ export function parseConfig(format: FileFormat, input: string): unknown {
   });
   if (errors.length) throw new Error('Invalid JSON configuration');
   return result;
+}
+
+export async function parseConfigAsync(format: FileFormat, input: string): Promise<unknown> {
+  if (format !== 'yaml') return parseConfig(format, input);
+  const text = input.replace(/^\uFEFF/, '');
+  if (!text.trim()) return {};
+  return (await import('./yaml-patch.ts')).parseYamlConfig(text);
 }
 
 // modify() can swallow the next property's leading comments or leave "{,}"
@@ -69,6 +69,7 @@ function removeJsonc(text: string, path: FieldEdit['path']) {
 }
 
 export function patch(format: FileFormat, input: string, edits: FieldEdit[]) {
+  if (format === 'yaml') throw new Error('Use patchAsync for YAML configuration');
   const bom = input.startsWith('\uFEFF') ? '\uFEFF' : '';
   const eol = input.includes('\r\n') ? '\r\n' : '\n';
   let text = input.slice(bom.length);
@@ -81,26 +82,6 @@ export function patch(format: FileFormat, input: string, edits: FieldEdit[]) {
     if (fingerprint(lookup(parsed, path)) === fingerprint(value)) continue;
     if (format === 'toml') {
       text = patchToml(text, edit, eol);
-    } else if (format === 'yaml') {
-      const doc = yaml(text);
-      if (value === undefined) doc.deleteIn(path);
-      else {
-        // A bare section or document marker can parse as a null scalar
-        // carrying comments. Keep them when materializing the mapping.
-        for (let i = 0; i < path.length; i++) {
-          const parent = path.slice(0, i);
-          const node = i === 0 ? doc.contents : doc.getIn(parent, true);
-          if (!isScalar(node) || node.value !== null) continue;
-          const map = doc.createNode({});
-          map.anchor = node.anchor;
-          map.comment = node.comment;
-          map.commentBefore = node.commentBefore;
-          if (i === 0) doc.contents = map;
-          else doc.setIn(parent, map);
-        }
-        doc.setIn(path, value);
-      }
-      text = doc.toString({ lineWidth: 0 }).replace(/\r?\n/g, eol);
     } else if (format === 'jsonc' && value === undefined) {
       text = removeJsonc(text, path);
     } else {
@@ -119,6 +100,29 @@ export function patch(format: FileFormat, input: string, edits: FieldEdit[]) {
       }));
     }
     parsed = parseConfig(format, text);
+  }
+  for (const edit of edits) {
+    if (fingerprint(lookup(parsed, edit.path)) !== fingerprint(edit.value)) {
+      throw new Error('Unexpected field after patch');
+    }
+  }
+  return bom + text;
+}
+
+export async function patchAsync(format: FileFormat, input: string, edits: FieldEdit[]): Promise<string> {
+  if (format !== 'yaml') return patch(format, input, edits);
+  const { parseYamlConfig, patchYamlConfig } = await import('./yaml-patch.ts');
+  const bom = input.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const eol = input.includes('\r\n') ? '\r\n' : '\n';
+  let text = input.slice(bom.length);
+  let parsed = text.trim() ? parseYamlConfig(text) : {};
+  for (const edit of edits) {
+    if (!edit.path.length || edit.path.some(k => k === '__proto__' || k === 'constructor' || k === 'prototype')) {
+      throw new Error('Invalid field path');
+    }
+    if (fingerprint(lookup(parsed, edit.path)) === fingerprint(edit.value)) continue;
+    text = patchYamlConfig(text, edit, eol);
+    parsed = text.trim() ? parseYamlConfig(text) : {};
   }
   for (const edit of edits) {
     if (fingerprint(lookup(parsed, edit.path)) !== fingerprint(edit.value)) {

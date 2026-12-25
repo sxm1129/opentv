@@ -188,7 +188,12 @@ export async function modelTransport(env: NodeJS.ProcessEnv): Promise<{ fetch: t
   if (env.NODE_USE_ENV_PROXY === '1' || !(env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY)) {
     return { fetch };
   }
-  const { EnvHttpProxyAgent, fetch: proxyRequest } = await import('undici');
+  const imported = await import('undici');
+  const undici = typeof imported.EnvHttpProxyAgent === 'function' ? imported : imported.default;
+  if (!undici || typeof undici.EnvHttpProxyAgent !== 'function' || typeof undici.fetch !== 'function') {
+    throw new Error('Model download transport is unavailable.');
+  }
+  const { EnvHttpProxyAgent, fetch: proxyRequest } = undici;
   const dispatcher = new EnvHttpProxyAgent({
     httpsProxy: env.https_proxy || env.HTTPS_PROXY,
     httpProxy: env.http_proxy || env.HTTP_PROXY,

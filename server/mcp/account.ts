@@ -14,6 +14,10 @@ export function accountHint(deps: McpDeps): string {
     : `Call opentv_account_login to sign in to OpenDesign, or add your own API key in ${BRAND.displayName} Settings → Model Providers (/settings/providers).`;
 }
 
+export function protectedCredentialHint(_deps: McpDeps): string {
+  return `Saved API keys are protected by ${BRAND.displayName} Desktop. Open the desktop app with the same profile before using CLI/MCP, or set a separate OPENTV_CONFIG_PATH.`;
+}
+
 export function needsLogin(error: unknown): boolean {
   return error instanceof Error &&
     /^(?:OpenDesign .*HTTP 401\b|OpenDesign account is not signed in\b)/i.test(error.message);

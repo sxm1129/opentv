@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { lookup, parseConfig } from '../server/agent-models/engine/patch.ts';
+import { lookup, parseConfigAsync } from '../server/agent-models/engine/patch.ts';
 import { bootstrapDetectedMcpHosts, inspectMcpHostStatuses, shouldAutoConnectMcpOnStartup, setupMcpHost, SUPPORTED_MCP_HOSTS, syncInstalledMcpHosts, uninstallMcpHost } from '../server/mcp/hosts.ts';
 
 test('sync rotates owned 0.1.2 and 0.1.3 HTTP hosts transactionally, leaving foreign entries and stdio alone', async t => {
@@ -31,7 +31,7 @@ test('sync rotates owned 0.1.2 and 0.1.3 HTTP hosts transactionally, leaving for
     const sync = await syncInstalledMcpHosts({ ...options, session });
     for (const host of ['codex', 'claude', 'cursor', 'opencode', 'hermes']) {
       const format = host === 'codex' ? 'toml' : host === 'hermes' ? 'yaml' : 'json';
-      const doc = parseConfig(format, await readFile(file(host), 'utf8'));
+      const doc = await parseConfigAsync(format, await readFile(file(host), 'utf8'));
       const key = host === 'opencode' ? 'mcp' : format === 'json' ? 'mcpServers' : 'mcp_servers';
       const entry = lookup(doc, [key, 'opentv']);
       assert.equal(lookup(entry, ['url']), session.endpoint, host);

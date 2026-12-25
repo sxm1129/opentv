@@ -1,6 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { parseDocument } from 'yaml';
 import { runCommand } from '../child-processes.ts';
 import { agentInvocation } from './invocation.ts';
 import { AgentTurnError } from './turn-error.ts';
@@ -21,6 +20,7 @@ export async function writeDshModelPatch(
     // A configured Cordis overlay can also contain plugin registrations.
     // Preserve its operations and never modify the user's original file.
     const source = flag < 0 ? '[]' : await readFile(path.resolve(projectDir, args[flag + 1]), 'utf8');
+    const { parseDocument } = await import('yaml');
     const document = parseDocument(source, { logLevel: 'silent' });
     if (document.errors.length) throw new Error();
     const entries: unknown = document.toJS();

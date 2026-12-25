@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { fingerprint, lookup, parseConfig } from '../server/agent-models/engine/patch.ts';
+import { fingerprint, lookup, parseConfigAsync } from '../server/agent-models/engine/patch.ts';
 import { inspectMcpHostStatuses, setupMcpHost, syncInstalledMcpHosts } from '../server/mcp/hosts.ts';
 import { InstallTransaction } from '../server/mcp/install-transaction.ts';
 
@@ -28,7 +28,7 @@ async function legacy(t: TestContext) {
     await writeFile(configFile, text);
     const format = host === 'codex' ? 'toml' : host === 'hermes' ? 'yaml' : host === 'opencode' ? 'jsonc' : 'json';
     const key = format === 'json' ? 'mcpServers' : host === 'opencode' ? 'mcp' : 'mcp_servers';
-    const entry = lookup(parseConfig(format, text), [key, 'opentv']);
+    const entry = lookup(await parseConfigAsync(format, text), [key, 'opentv']);
     hosts[host] = { configFile, launcherPath, endpoint, transport: host === 'claude-desktop' ? 'stdio' : 'http',
       entryHash: fingerprint(entry), updatedAt: new Date().toISOString() };
   }

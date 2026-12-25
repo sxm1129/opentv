@@ -1809,7 +1809,7 @@ exec sleep 30
     assert.equal(electronFallback.env?.ELECTRON_RUN_AS_NODE, '1');
 
     // Real stdio handshake against the generated managed launcher!
-    const probe = await checkStdioMcpTransport(codexRes.transportConfig as any);
+    const probe = await checkStdioMcpTransport({ ...(codexRes.transportConfig as { command: string; args: string[]; env?: Record<string, string> }), env: { ...Object.fromEntries(Object.entries(isolatedEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')), OPENTV_CONFIG_PATH: path.join(home, 'config.json'), OPENTV_PROJECTS_DIR: projectsDir } });
     assert.equal(probe.ok, true, `Managed launcher handshake failed: ${probe.error}`);
     assert.equal(probe.serverName, 'opentv');
     assert.ok((probe.toolCount ?? 0) >= 28);

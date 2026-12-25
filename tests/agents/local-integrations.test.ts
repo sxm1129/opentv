@@ -10,7 +10,7 @@ import fs, { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { parseConfig, lookup } from '../../server/agent-models/engine/patch.ts';
+import { parseConfig, parseConfigAsync, lookup } from '../../server/agent-models/engine/patch.ts';
 import { buildLocalCliInvocation } from '../../server/agents/runtime.ts';
 import { agentInvocation } from '../../server/agents/discovery.ts';
 import {
@@ -23,7 +23,7 @@ async function fixture(t: TestContext) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, '.opentv');
   const env = { HERMES_HOME: path.join(root, '.hermes'), HOME: root, USERPROFILE: root, PATH: '', OPENTV_HOME: home };
-  return { root, home, env, platform: process.platform };
+  return { root, home, env, platform: process.platform, applicationsDirs: [] as string[] };
 }
 
 test('stale configuration directories alone do not opt hosts into startup writes', async t => {
@@ -97,7 +97,7 @@ test('Hermes uses the active YAML profile', async t => {
   assert.equal(result.configFile, file);
   const after = await readFile(file, 'utf8');
   assert.match(after, /# keep/);
-  assert.deepEqual(lookup(parseConfig('yaml', after), ['mcp_servers', 'opentv', 'args']), [result.launcherPath]);
+  assert.deepEqual(lookup(await parseConfigAsync('yaml', after), ['mcp_servers', 'opentv', 'args']), [result.launcherPath]);
 });
 
 test('official npx.cmd bypasses cmd.exe and only the Electron fallback re-enables Node', async t => {
@@ -345,7 +345,7 @@ test('Hermes accepts comment-only YAML and empty sections but rejects non-mappin
     const result = await setupMcpHost(setup);
     const after = await readFile(configFile, 'utf8');
     assert.match(after, /# keep/);
-    assert.deepEqual(lookup(parseConfig('yaml', after), ['mcp_servers', 'opentv', 'args']), [result.launcherPath]);
+    assert.deepEqual(lookup(await parseConfigAsync('yaml', after), ['mcp_servers', 'opentv', 'args']), [result.launcherPath]);
     await uninstallMcpHost(setup);
     assert.equal(await readFile(configFile, 'utf8'), before);
   }

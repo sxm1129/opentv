@@ -2,16 +2,20 @@ import { isLegacyMacHelper } from '../shared/mac-helpers.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { installRunNodeErrorPersistence } from '../server/workflows/preflight-node-error.ts';
 import {
   createDefaultMcpDeps,
   createOpenTvMcpServer,
 } from '../server/mcp/tools.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from '../server/providers/opendesign.ts';
 import { getProviderService, loadLocalEnvOnce } from '../server/providers/store.ts';
+import { installStandaloneNetwork } from '../server/system-proxy.ts';
 import { OpenTvTracker } from '../server/tracking.ts';
 import { isStudioEndpoint } from '../server/mcp/session.ts';
 import { desktopBridge, desktopRequired, requiresDesktop } from './desktop-bridge.ts';
 import { startTurnBridge, studioTurnEndpoint } from './turn-bridge.ts';
+
+installRunNodeErrorPersistence();
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
@@ -33,6 +37,7 @@ async function main(): Promise<void> {
   }
 
   loadLocalEnvOnce(REPO_ROOT);
+  await installStandaloneNetwork(process);
   const configPath = getProviderService().configPath;
   const desktop = await desktopBridge(configPath);
   if (desktop) return startTurnBridge(desktop.url, { desktop });

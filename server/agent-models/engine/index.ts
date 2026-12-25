@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { AgentId, FileEdit, PreviewResult, RestoreResult } from '../types.ts';
 import { SwitchError } from '../error.ts';
 import { decode, hash, readBytes } from './io.ts';
-import { fingerprint, lookup, parseConfig, patch } from './patch.ts';
+import { fingerprint, lookup, parseConfigAsync, patchAsync } from './patch.ts';
 import { locked, snapshotName, type Agents, type Change, type Entry, type SavedFile, Transaction, digest } from './transaction.ts';
 
 const display = (value: unknown, secret?: boolean) =>
@@ -30,10 +30,10 @@ async function prepare(plan: FileEdit[], previous: SavedFile[], key: string) {
   for (const { file, format, edits, private: isPrivate } of mergeFiles(plan).values()) {
     const before = await readBytes(file);
     const text = decode(before);
-    const parsed = parseConfig(format, text);
+    const parsed = await parseConfigAsync(format, text);
     const last = saved.get(file);
     const fields = [...last?.fields ?? []];
-    const after = patch(format, text, edits);
+    const after = await patchAsync(format, text, edits);
     const change: Change = { file, before, after, private: isPrivate || last?.private };
     const baseline = !last ? (before === null ? null : snapshotName(change))
       : last.written === digest(before) ? last.baseline : undefined;
@@ -97,7 +97,7 @@ async function original(tx: Transaction, saved: SavedFile, field: Entry) {
   if (!field.existed || !field.secret) return field.original;
   if (!field.backup) throw new SwitchError('write_failed');
   const bytes = await tx.snapshot(field.backup);
-  const value = lookup(parseConfig(saved.format, decode(bytes)), field.path);
+  const value = lookup(await parseConfigAsync(saved.format, decode(bytes)), field.path);
   if (value === undefined) throw new SwitchError('write_failed');
   return value;
 }
@@ -105,7 +105,7 @@ async function original(tx: Transaction, saved: SavedFile, field: Entry) {
 async function restoreFields(tx: Transaction, saved: SavedFile, input: string, id: AgentId) {
   const { file, format } = saved;
   let after = input;
-  const parsed = parseConfig(format, after);
+  const parsed = await parseConfigAsync(format, after);
   const fields: Entry[] = [];
   const conflicts: RestoreResult['conflicts'] = [];
   let unavailable = false;
@@ -128,15 +128,15 @@ async function restoreFields(tx: Transaction, saved: SavedFile, input: string, i
       unavailable = true;
       continue;
     }
-    after = patch(format, after, [{ path: field.path, value }]);
+    after = await patchAsync(format, after, [{ path: field.path, value }]);
     for (const path of field.createdParents) parents.push({ path, value: undefined });
     for (const path of field.nullParents ?? []) parents.push({ path, value: null });
   }
   if (unavailable) return { unavailable: true as const, conflicts };
   for (const parent of parents.sort((a, b) => b.path.length - a.path.length)) {
-    const value = lookup(parseConfig(format, after), parent.path);
+    const value = lookup(await parseConfigAsync(format, after), parent.path);
     if (value && typeof value === 'object' && !Object.keys(value).length) {
-      after = patch(format, after, [parent]);
+      after = await patchAsync(format, after, [parent]);
     }
   }
   return { unavailable: false as const, fields, after, conflicts };
@@ -203,7 +203,7 @@ export async function drifted(files: SavedFile[]) {
       if (partial || !Array.isArray(fields) || !fields.length) return true;
       const bytes = await readBytes(file);
       if (bytes === null) return true;
-      const parsed = parseConfig(format, decode(bytes));
+      const parsed = await parseConfigAsync(format, decode(bytes));
       if (fields.some(f => fingerprint(lookup(parsed, f.path)) !== f.written)) return true;
     }
     return false;

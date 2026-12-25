@@ -3,6 +3,9 @@ import { autoConnectResult, observeConnection } from '../connection-tracking.ts'
 import type { OpenTvTracker } from '../tracking.ts';
 import { installManagedCliShim, shouldSyncCliShimOnStartup } from './cli-shim.ts';
 import { bootstrapDetectedMcpHosts, shouldAutoConnectMcpOnStartup, syncInstalledMcpHosts } from './hosts.ts';
+import { installRunNodeErrorPersistence } from '../workflows/preflight-node-error.ts';
+
+installRunNodeErrorPersistence();
 
 export async function syncStartupIntegrations(options: {
   repoRoot: string;

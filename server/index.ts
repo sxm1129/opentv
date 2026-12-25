@@ -8,9 +8,10 @@ import { apiSession, listenerOrigin, matchesToken, mcpSession, sessionToken } fr
 import { GenerationTrace } from './generation-tracking.ts';
 import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
 import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
+import { installStandaloneNetwork } from './system-proxy.ts';
 import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
-import { ArchiveTooLarge } from './projects/archive-errors.ts';
+import { registerArchiveRoutes, registerPromptRoutes } from './routes/archive-prompt-routes.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { defaultRuntimeConfig } from '../shared/runtime-config.ts';
@@ -65,12 +66,9 @@ import type {
   CanvasNode,
   EditorTimelineClip,
   EditorTimelineState,
-  ImportedBlockedNode,
   LocalAgentInfo,
   MaterialCategory,
   ModelModality,
-  NodeType,
-  ProjectExportOptions,
   ProjectMetadata,
   ProviderSaveInput,
   ProviderTestInput,
@@ -128,7 +126,6 @@ import { assetResponse, serializeAssets } from './asset-response.ts';
 import { isSafeRelativeAssetPath } from '../shared/asset-urls.ts';
 import { storedAsset } from './projects/asset-paths.ts';
 import { computeUsageAnalytics } from './projects/analytics.ts';
-import { MAX_ARCHIVE_BYTES } from '../shared/project-archive.ts';
 import { extractProjectEntities } from './projects/entities.ts';
 import {
   inferAssetKindFromFilename,
@@ -138,7 +135,7 @@ import {
   type UserDataScope,
   clientProject,
 } from './projects/store.ts';
-import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
+import { normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
 import { injectPrismBootstrapIntoHtml, type PrismTemplateCatalog, type PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
@@ -175,7 +172,7 @@ import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.t
 import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
 import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
-import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
+import { HttpJobs, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
@@ -771,50 +768,13 @@ export async function createServer(
     return c.json({ ...result, project: clientProject(result.project) }, 201);
   });
 
-  api.post('/projects/import', async (c) => {
-    const { receiveArchive } = await import('./projects/archive-upload.ts'); let upload;
-    try {
-      const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
-      upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
-    } catch (error) {
-      if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
-      return c.json({ error: 'Failed to receive ZIP file' }, 400);
-    }
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'import', message: '正在导入项目包', dispose: upload.dispose }, async ({ progress, signal }) => {
-      const result = await store.withProjectCreation(async () => (await import('./projects/archive.ts')).importProjectZip(store, upload.file, {
-        name: upload.name, signal,
-        onProgress: percent => progress(percent, percent < 70 ? '正在解压项目包' : '正在保存项目'),
-      }));
-      progress(90, '正在注册项目');
-      if (options.enableWatcher !== false) {
-        watcher.watchProject(result.project);
-      }
-      emitEvent({
-        type: 'project:updated',
-        projectId: result.project.id,
-        payload: { project: result.project },
-      });
-      tracker.trackWorkCreated({
-        workId: result.project.id,
-        source: 'import_zip',
-        kind: result.project.kind,
-        aspectRatio: result.project.aspectRatio,
-        caller: 'ui',
-        ctx,
-      });
-      let blockedNodes: ImportedBlockedNode[] | undefined;
-      try {
-        const graphModels = await loadGraphModels(providers, result.canvas.nodes.map((n) => n.data));
-        const report = graphModels?.report(result.canvas.nodes);
-        if (report?.blockedNodes?.length) {
-          blockedNodes = report.blockedNodes;
-        }
-      } catch {
-        // Non-fatal: import must still succeed if provider catalog check fails
-      }
-      return { ...result, ...(blockedNodes ? { blockedNodes } : {}) };
-    }, 201);
+  registerArchiveRoutes(api, {
+    store, providers, jobs, tracker, enableWatcher: options.enableWatcher !== false,
+    watchProject: project => watcher.watchProject(project), allowed,
+    messages: {
+      importingProject: '正在导入项目包', extractingArchive: '正在解压项目包', savingProject: '正在保存项目',
+      registeringProject: '正在注册项目', packingProject: '正在打包项目', compressingProject: '正在压缩项目',
+    },
   });
 
   api.get('/projects/:id', async (c) => {
@@ -845,70 +805,7 @@ export async function createServer(
   api.patch('/projects/:id', handleProjectUpdate);
   api.put('/projects/:id', handleProjectUpdate);
 
-  api.post('/prompt/optimize', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      prompt?: string;
-      nodeType?: NodeType;
-      mode?: string;
-      aspectRatio?: AspectRatio;
-      locale?: string;
-      styleHints?: string[];
-    };
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!prompt) {
-      return c.json({ error: 'Prompt is required' }, 400);
-    }
-    const validNodeTypes: NodeType[] = [
-      'text',
-      'script',
-      'image',
-      'video',
-      'director',
-      'editor',
-      'audio',
-      'stage3d',
-    ];
-    const nodeType: NodeType = validNodeTypes.includes(body.nodeType as NodeType)
-      ? (body.nodeType as NodeType)
-      : 'text';
-    const result = await (await import('./prompt-optimizer.ts')).optimizeNodePrompt(
-      createWorkflowProviderAdapter(providers),
-      {
-        prompt,
-        nodeType,
-        mode: typeof body.mode === 'string' ? body.mode : undefined,
-        aspectRatio: body.aspectRatio,
-        locale: typeof body.locale === 'string' ? body.locale : undefined,
-        styleHints: Array.isArray(body.styleHints)
-          ? body.styleHints.filter((h): h is string => typeof h === 'string' && h.trim().length > 0).slice(0, 6)
-          : undefined,
-      },
-      c.req.raw.signal,
-    );
-    return c.json(result);
-  });
-
-  api.post('/prompt/translate', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      prompt?: string;
-      nodeType?: NodeType;
-      targetLang?: 'zh' | 'en';
-    };
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!prompt) {
-      return c.json({ error: 'Prompt is required' }, 400);
-    }
-    const result = await (await import('./prompt-optimizer.ts')).translateNodePrompt(
-      createWorkflowProviderAdapter(providers),
-      {
-        prompt,
-        nodeType: body.nodeType,
-        targetLang: body.targetLang === 'zh' || body.targetLang === 'en' ? body.targetLang : undefined,
-      },
-      c.req.raw.signal,
-    );
-    return c.json(result);
-  });
+  registerPromptRoutes(api, providers);
 
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
@@ -949,55 +846,6 @@ export async function createServer(
       payload: { deleted: true },
     });
     return c.json({ ok: true });
-  });
-
-  api.on(['POST', 'GET'], '/projects/:id/export', async (c) => {
-    if (c.req.method !== 'POST' && c.req.query('wait') !== '1') {
-      return c.json({ error: 'Submit exports with POST' }, 405, { Allow: 'POST' });
-    }
-    const projectId = c.req.param('id');
-    const body = c.req.method === 'POST'
-      ? ((await c.req.json().catch(() => ({}))) as { mode?: unknown; includeSessions?: unknown })
-      : {};
-    const rawMode = body.mode ?? c.req.query('mode');
-    const rawIncludeSessions = body.includeSessions ?? c.req.query('includeSessions');
-    const exportOpts: ProjectExportOptions = {};
-    if (rawMode === 'lightweight' || rawMode === 'full') {
-      exportOpts.mode = rawMode;
-    }
-    if (typeof rawIncludeSessions === 'boolean') {
-      exportOpts.includeSessions = rawIncludeSessions;
-    } else if (rawIncludeSessions === '0' || rawIncludeSessions === 'false') {
-      exportOpts.includeSessions = false;
-    } else if (rawIncludeSessions === '1' || rawIncludeSessions === 'true') {
-      exportOpts.includeSessions = true;
-    }
-    const canAccessProject = (id: string) => allowed(c, id);
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'export', projectId, exportOptions: exportOpts, cancellable: true, message: '正在打包项目' }, async ({ jobId, progress, signal }) => {
-      const finishExport = tracker.startExport({ workId: projectId, exportKind: 'project_zip', ctx });
-      try {
-        let result;
-        if (jobId) {
-          const { filename, stream } = await (await import('./projects/archive.ts')).streamProjectZip(store, projectId, percent => progress(percent, '正在压缩项目'), exportOpts, canAccessProject, signal);
-          result = await jobs.archive(jobId, projectId, filename, stream, signal);
-        } else {
-          const { buffer, filename } = await (await import('./projects/archive.ts')).exportProjectZip(store, projectId, exportOpts, canAccessProject);
-          result = new Response(new Uint8Array(buffer), {
-            headers: {
-              'Content-Type': 'application/zip',
-              'Content-Disposition': archiveDisposition(filename, projectId),
-              'Content-Length': String(buffer.length),
-            },
-          });
-        }
-        finishExport({ outcome: 'success' });
-        return result;
-      } catch (error) {
-        finishExport({ outcome: signal.aborted ? 'cancelled' : 'failure', error });
-        throw error;
-      }
-    });
   });
 
   // ==================== CANVASES ====================
@@ -3855,12 +3703,13 @@ export async function startServer(options: ServerOptions = {}): Promise<OpenTvSe
 const entryArg = process.argv[1];
 if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
   const desktop = prepareDesktopEnvironment(process.env);
+  const standaloneProxy = desktop ? Promise.resolve() : installStandaloneNetwork(process);
   const initialProxy = installDesktopNetwork(process);
   monitorDesktopFaults();
   const env = process.env;
   const embedded = env.OPENTV_HOST === 'dsh' && !desktop;
   // A DSH panel does not own the desktop's discovery file or installed hosts.
-  const starting = startServer({ initialProxy, writeRuntimeState: !embedded });
+  const starting = standaloneProxy.then(() => startServer({ initialProxy, writeRuntimeState: !embedded }));
   const desktopShutdown = desktop
     ? watchDesktopParent(async () => (await starting).close(), () => {
       void starting.then(handle => handle.watcher.refresh(), () => {});

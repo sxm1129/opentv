@@ -830,6 +830,6 @@ async function importCanvas(
     name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
     nodes: remappedNodes,
     edges: remappedEdges,
-    agentSource: opts.agentSource,
+    agentSource: opts.agentSource, preserveLipsyncConflicts: true,
   });
 }

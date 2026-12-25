@@ -1,3 +1,4 @@
+import { AiapbotImageAspectError } from '../server/providers/errors.ts';
 import { ModelUnavailableError } from '../server/providers/store.ts';
 import { NodeValidationError } from '../shared/node-validation.ts';
 import { generateViaH3NcnnCli } from '../server/providers/h3-ncnn.ts';
@@ -365,6 +366,33 @@ for (const transport of ['http', 'stdio'] as const) {
     const post = await f.call(3, 'opentv_run_node', { nodeId: 'n' });
     assert.equal(post.structuredContent.retryable, false);
     assert.equal(run.mock.callCount(), 1);
+  });
+
+  test(transport + ' run_node keeps the Aiapbot unsupported aspect-ratio reason', async t => {
+    const err = new AiapbotImageAspectError('lf/gpt-image-2', '9:16');
+    const f = await fixture(t, transport, async () => { throw err; });
+    await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'img', type: 'image', data: { prompt: 'blue', aspectRatio: '9:16' },
+    });
+    const result = await f.call(2, 'opentv_run_node', { nodeId: 'img' });
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, err.message);
+    assert.equal(result.structuredContent.code, 'aiapbot_aspect_unsupported');
+    assert.equal(result.structuredContent.modelId, 'lf/gpt-image-2');
+    assert.equal(result.structuredContent.aspectRatio, '9:16');
+  });
+
+  test(transport + ' run_node keeps the Aiapbot unavailable-model reason', async t => {
+    const err = new ModelUnavailableError('lf/missing-image', 'Aiapbot catalog does not list this model, so it was not sent to another provider.');
+    const f = await fixture(t, transport, async () => { throw err; });
+    await f.deps.projectStore.addNode(f.base.projectId, f.base.canvasId, {
+      id: 'img', type: 'image', data: { prompt: 'draw', model: 'lf/missing-image', providerId: 'aiapbot' },
+    });
+    const result = await f.call(2, 'opentv_run_node', { nodeId: 'img' });
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, 'Aiapbot model lf/missing-image is not available. Choose an available Aiapbot model.');
+    assert.equal(result.structuredContent.code, 'model_unavailable');
+    assert.equal(result.structuredContent.modelId, 'lf/missing-image');
   });
 }
 

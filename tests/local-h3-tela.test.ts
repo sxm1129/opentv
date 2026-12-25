@@ -263,7 +263,7 @@ describe('Local MiniMax H3 BYO Tela Server Suite', () => {
     assert.equal(savedLocal?.apiKey, API_KEY);
     assert.equal(savedLocal?.notes, 'engine=tela');
 
-    const srv = await createServer();
+    const srv = await createServer({ configPath: cfgPath, projectsDir: path.join(regDir, 'projects') });
     try {
       const badUrlRes = await srv.app.request('/api/local-h3/connect', {
         method: 'POST',

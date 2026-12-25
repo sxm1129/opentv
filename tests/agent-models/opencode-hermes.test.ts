@@ -10,7 +10,7 @@ import { ADAPTERS } from '../../server/agent-models/adapters/index.ts';
 import { hermesAdapter as hermes } from '../../server/agent-models/adapters/hermes.ts';
 import { opencodeAdapter as opencode } from '../../server/agent-models/adapters/opencode.ts';
 import { enable, preview, restore } from '../../server/agent-models/engine/index.ts';
-import { patch } from '../../server/agent-models/engine/patch.ts';
+import { patchAsync } from '../../server/agent-models/engine/patch.ts';
 import type { AgentContext, FileEdit, SwitchTarget } from '../../server/agent-models/types.ts';
 
 const target: SwitchTarget = {
@@ -49,7 +49,7 @@ async function apply(ctx: AgentContext, plan: FileEdit) {
   assert.equal(plan.private, true);
   assert.equal(plan.edits.filter(edit => edit.secret).length, 1);
   assert.ok(plan.edits.every(edit => !!edit.secret === (edit.value === target.apiKey)));
-  const text = patch(plan.format, await ctx.readText(plan.file) ?? '', plan.edits);
+  const text = await patchAsync(plan.format, await ctx.readText(plan.file) ?? '', plan.edits);
   await put(plan.file, text);
   return text;
 }
@@ -72,7 +72,7 @@ test('engine redacts both keys, restricts permissions, restores prior settings a
     const old = randomUUID();
     const plan = () => adapter.planEnable(ctx, target);
     const [{ file, format, edits }] = await plan();
-    const original = patch(format, '', edits.map(edit => ({ ...edit, value: edit.secret ? old : 'original' })));
+    const original = await patchAsync(format, '', edits.map(edit => ({ ...edit, value: edit.secret ? old : 'original' })));
     await put(file, original);
     const verify = async () => (await adapter.verify(ctx, target)).ok;
     const { files, signature } = await preview(ctx.home, adapter.id, plan, target.apiKey);
@@ -84,7 +84,7 @@ test('engine redacts both keys, restricts permissions, restores prior settings a
     assert.ok(await verify());
     const changed = edits.find(edit => edit.path[0] === 'model' && edit.path.at(-1) !== 'provider')!;
     const current = await readFile(file, 'utf8');
-    await put(file, patch(format, current, [{ path: changed.path, value: 'user-edit' }]));
+    await put(file, await patchAsync(format, current, [{ path: changed.path, value: 'user-edit' }]));
     const conflicts = await restore(ctx.home, adapter.id);
     assert.deepEqual(conflicts.map(item => item.field), [changed.path.join('.')]);
     const restored = await readFile(file, 'utf8');
@@ -109,7 +109,7 @@ test('registered adapters detect an absent install, plan a new file and verify e
     assert.ok((await adapter.verify(ctx, target)).ok);
     assert.ok((await adapter.verify(ctx, { ...target, model: 'b' })).problems.length);
     for (const edit of plan.edits) {
-      await put(plan.file, patch(plan.format, text, [{ path: edit.path, value: 'changed' }]));
+      await put(plan.file, await patchAsync(plan.format, text, [{ path: edit.path, value: 'changed' }]));
       const result = await adapter.verify(ctx, target);
       assert.ok(!result.ok && result.problems.includes(edit.path.join('.')));
       assert.ok(!JSON.stringify(result).includes(target.apiKey));
@@ -290,7 +290,7 @@ test('Hermes projects the full catalog, removes stale routing and restores prior
   assert.deepEqual(go.models, { b: { context_length: 1000 }, 'vendor/a.1': {} });
   for (const key of obsolete) {
     assert.ok(!Object.hasOwn(go, key));
-    await put(file, patch('yaml', text, [{ path: ['providers', 'opentv-go', key], value: 'override' }]));
+    await put(file, await patchAsync('yaml', text, [{ path: ['providers', 'opentv-go', key], value: 'override' }]));
     assert.equal((await hermes.verify(ctx, target)).ok, false);
   }
   await put(file, text + '\ntheme: dark\n');

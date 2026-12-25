@@ -4,7 +4,7 @@ import { authorization, isStudioEndpoint, sessionProfile, type McpSession } from
 import { SwitchError } from '../agent-models/error.ts';
 import { isLegacyMacHelper, macHelperNames } from '../../shared/mac-helpers.ts';
 import { decode, hash, readBytes, withConfigLock } from '../agent-models/engine/io.ts';
-import { fingerprint, lookup, parseConfig, patch } from '../agent-models/engine/patch.ts';
+import { fingerprint, lookup, parseConfig, parseConfigAsync, patch, patchAsync } from '../agent-models/engine/patch.ts';
 import { snapshotName, type Change } from '../agent-models/engine/transaction.ts';
 import { hermesProfile, hermesRoot } from '../agent-models/adapters/hermes.ts';
 import { searchDirs } from '../toolchain.ts';
@@ -538,13 +538,13 @@ function hostEntry(host: SupportedMcpHost, transport: Transport, session?: McpSe
   };
 }
 
-function hostDocument(host: SupportedMcpHost, before: Buffer | null) {
+async function hostDocument(host: SupportedMcpHost, before: Buffer | null) {
   const format = host === 'codex' ? 'toml' : host === 'hermes' ? 'yaml' : host === 'opencode' ? 'jsonc' : 'json';
   const key = host === 'opencode' ? 'mcp' : host === 'codex' || host === 'hermes' ? 'mcp_servers' : 'mcpServers';
   const field = [key, MCP_SERVER_NAME];
   try {
     const text = decode(before);
-    const root = parseConfig(format, text);
+    const root = await parseConfigAsync(format, text);
     const container = lookup(root, [key]);
     if ([root, container].some(v => v != null && (typeof v !== 'object' || Array.isArray(v)))) {
       throw new Error('Invalid configuration structure');
@@ -804,7 +804,7 @@ async function setupMcpHostUnlocked(
   if (!options.launcherOnly && isSupportedMcpHost(host)) {
     configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
     const before = await readBytes(configFile);
-    const { field, format, text, entry } = hostDocument(host, before);
+    const { field, format, text, entry } = await hostDocument(host, before);
     const previous = saved?.configFile === configFile ? saved : undefined;
     const owned = entry === undefined || (previous?.entryHash ? previous.entryHash === fingerprint(entry)
       : isOwnedEntry(entry, saved, launcherPath, endpoint, repoRoot));
@@ -819,8 +819,8 @@ async function setupMcpHostUnlocked(
     const edits = [{ path: field, value: next }];
     // Repair just runtime fields. Keep user flags, timeouts, comments and environment.
     const after = repair && transportConfig.type === 'stdio'
-      ? repairRuntime(format, text, field, entry, transportConfig, saved!.launcherPath)
-      : patch(format, text, edits);
+      ? await repairRuntime(format, text, field, entry, transportConfig, saved!.launcherPath)
+      : await patchAsync(format, text, edits);
     const config = { file: configFile, before, after, private: true };
     record.configFile = configFile;
     record.createdConfig = previous ? previous.createdConfig : before === null;
@@ -919,7 +919,7 @@ interface ParsedHostEntry {
   url?: string;
 }
 
-function repairRuntime(format: ReturnType<typeof hostDocument>['format'], text: string, field: string[],
+async function repairRuntime(format: Awaited<ReturnType<typeof hostDocument>>['format'], text: string, field: string[],
   entry: unknown, transport: StdioMcpTransportConfig, previousLauncher: string) {
   const raw = entry as { command: unknown };
   const array = Array.isArray(raw.command);
@@ -939,13 +939,13 @@ function repairRuntime(format: ReturnType<typeof hostDocument>['format'], text: 
   } else {
     edits.push({ path: [...field, envKey, 'ELECTRON_RUN_AS_NODE'], value: transport.env?.ELECTRON_RUN_AS_NODE });
   }
-  return patch(format, text, edits);
+  return patchAsync(format, text, edits);
 }
 
 async function readExistingHostEntry(host: SupportedMcpHost, configFile: string): Promise<ParsedHostEntry> {
   let raw: unknown;
   try {
-    raw = hostDocument(host, await readBytes(configFile)).entry;
+    raw = (await hostDocument(host, await readBytes(configFile))).entry;
   } catch {
     return { present: false, raw: null, invalid: true };
   }
@@ -1251,7 +1251,7 @@ async function uninstallMcpHostUnlocked(
   if (isSupportedMcpHost(host)) {
     configFile = path.resolve(options.configFile ?? saved?.configFile ?? defaultHostConfigPath(host, env, platform));
     const before = await readBytes(configFile);
-    const { field, format, text, entry } = hostDocument(host, before);
+    const { field, format, text, entry } = await hostDocument(host, before);
     if (before && entry !== undefined) {
       const same = saved?.configFile === configFile ? saved : undefined;
       const owned = same?.entryHash ? fingerprint(entry) === same.entryHash
@@ -1269,11 +1269,11 @@ async function uninstallMcpHostUnlocked(
         // displaced user entry without explicit permission.
         if ((error instanceof SwitchError && error.code === 'lock_lost') || (same?.restoreEntry && !force)) throw error;
       }
-      const value = same?.restoreEntry && original ? hostDocument(host, original).entry : undefined;
+      const value = same?.restoreEntry && original ? (await hostDocument(host, original)).entry : undefined;
       if (entryReferencesPath(value, launcherPath)) launcherReferences.push({ host, configFile });
       const unchanged = same?.written === hash(before);
       const after = unchanged && (original || (same?.createdConfig && !same.snapshot && !same.restoreEntry))
-        ? original : patch(format, text, [{ path: field, value }]);
+        ? original : await patchAsync(format, text, [{ path: field, value }]);
       changes.push({ file: configFile, before, after, private: true });
       removedConfig = true;
     }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { mock, test, type TestContext } from 'node:test';
+mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { AgentRuntime } from '../server/agents/runtime.ts';
 import { callOpenTvMcpTool, OPENTV_MCP_TOOL_MAP } from '../server/mcp/tools.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';

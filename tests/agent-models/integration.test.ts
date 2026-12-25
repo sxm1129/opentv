@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { createServer } from '../../server/index.ts';
 import { ADAPTERS } from '../../server/agent-models/adapters/index.ts';
-import { parseConfig } from '../../server/agent-models/engine/patch.ts';
+import { parseConfigAsync } from '../../server/agent-models/engine/patch.ts';
 import type {
   AgentContext, AgentId, AgentModelsStatus, AgentStatus, FileFormat, PreviewResult, RestoreResult,
 } from '../../server/agent-models/types.ts';
@@ -144,8 +144,8 @@ test('all five adapters round trip over the local server and preserve independen
         const bytes = await readFile(file);
         if (edited) {
           // Equality of the entire tree rules out stale keys and empty tables.
-          const expected = parseConfig(format, original.replace('before', 'after'));
-          assert.ok(isDeepStrictEqual(parseConfig(format, bytes.toString()), expected));
+          const expected = await parseConfigAsync(format, original.replace('before', 'after'));
+          assert.ok(isDeepStrictEqual(await parseConfigAsync(format, bytes.toString()), expected));
         } else {
           assert.ok(bytes.equals(Buffer.from(original)));
         }

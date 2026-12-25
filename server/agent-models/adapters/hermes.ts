@@ -1,5 +1,4 @@
 import { posix, win32 } from 'node:path';
-import { isMap, parseDocument } from 'yaml';
 import type { AgentAdapter, AgentContext, FieldEdit, SwitchTarget } from '../types.ts';
 import { ConfigIssue, detectCli, reason } from './opencode.ts';
 
@@ -42,6 +41,7 @@ export async function location(ctx: AgentContext) {
 }
 
 async function config(ctx: AgentContext, file: string) {
+  const { isMap, parseDocument } = await import('yaml');
   const doc = parseDocument(await ctx.readText(file) ?? '');
   if (doc.errors.length || (doc.contents && !isMap(doc.contents))) {
     throw new ConfigIssue('Hermes 配置不是有效的 YAML 映射。');
@@ -94,6 +94,7 @@ export const hermesAdapter: AgentAdapter = {
     }
   },
   async planEnable(ctx, target) {
+    const { isMap } = await import('yaml');
     const { file } = await location(ctx);
     const doc = await config(ctx, file);
     const edits = fields(target).filter(({ path, value }) => {
@@ -105,6 +106,7 @@ export const hermesAdapter: AgentAdapter = {
   },
   async verify(ctx, target) {
     try {
+      const { isMap } = await import('yaml');
       const { file } = await location(ctx);
       const doc = await config(ctx, file);
       const problems = fields(target)

@@ -77,6 +77,7 @@ import {
   modelUpdateModes,
   normalizeCanvasMedia,
   prepareAudioModelUpdate,
+  reconcileAiapbotImageAspect,
   reconcileAudioNodeModelUpdate,
 } from '../projects/account-models.ts';
 import { TemplateStore } from '../projects/templates.ts';
@@ -88,11 +89,10 @@ import { CancelledNodeRun, WorkflowExecutor } from '../workflows/executor.ts';
 import { normalizeTrackingHostId } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
-import { accountHint, accountResult, accountSummary, needsLogin } from './account.ts';
+import { accountHint, accountResult, accountSummary, needsLogin, protectedCredentialHint } from './account.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
-
 function buildStudioPreviewUrl(deps: McpDeps, opts: Parameters<typeof studioPreview>[1]) {
   return studioPreview(process.env, opts, deps.studioOrigin, deps.dshPanel);
 }
@@ -1084,7 +1084,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         kind: p.kind,
         name: p.name,
         enabled: p.enabled,
-        hasApiKey: Boolean(p.hasApiKey || p.apiKey),
+        hasApiKey: Boolean(p.hasApiKey || p.apiKey), ...(p.credentialError ? { credentialError: p.credentialError } : {}),
       }));
       const enabledReadyProviders = providerList.filter((p) => {
         if (!p.enabled) return false;
@@ -1142,7 +1142,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         media,
         providers: sanitizedProviders,
         readyProviderCount: enabledReadyProviders.length,
-        ...(!account?.signedIn ? { accountHint: accountHint(deps) } : {}),
+        ...(providerList.some(p => p.credentialError === 'KEYCHAIN_UNAVAILABLE') ? { accountHint: protectedCredentialHint(deps) } : !account?.signedIn ? { accountHint: accountHint(deps) } : {}),
         account: account
           ? {
               ...accountSummary(account.signedIn, sanitizedProviders),
@@ -1727,10 +1727,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               if (resolvedBinding.reconciledParams) Object.assign(dataPatch, resolvedBinding.reconciledParams);
             }
           }
-          if (existing.type === 'audio') {
-            if (args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
-            reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
-          }
+          if (existing.type === 'audio' && args.speakerVoice !== undefined && args.voiceId === undefined) dataPatch.voiceId = args.speakerVoice;
+          if (existing.type === 'audio') reconcileAudioNodeModelUpdate(existing.data, dataPatch, models);
+          if (existing.type === 'image') await reconcileAiapbotImageAspect(deps.providers, existing.data, dataPatch, args.aspectRatio !== undefined || rawDataObj?.aspectRatio !== undefined, deps.signal);
           const nextNode: CanvasNode = {
             ...existing,
             position: args.position ?? existing.position,
@@ -2042,7 +2041,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const { canvas: updated, meta } = await deps.projectStore.mutateCanvas(
         projectId,
         args.canvasId,
-        (canvas) => {
+        async (canvas) => {
           const baseNodes: CanvasNode[] = args.replaceExisting ? [] : [...canvas.nodes];
           const baseEdges: CanvasEdge[] = args.replaceExisting ? [] : [...canvas.edges];
 
@@ -2108,6 +2107,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               }
             }
             if (nodeType === 'audio' && (binding?.model || binding?.providerId)) routing?.bind(nodeType, nodeData, false);
+            if (nodeType === 'image') await reconcileAiapbotImageAspect(deps.providers, undefined, nodeData, rawNode.aspectRatio !== undefined || (rawNode.data as { aspectRatio?: unknown } | undefined)?.aspectRatio !== undefined, deps.signal);
             const node: CanvasNode = {
               id: nodeId,
               type: nodeType,

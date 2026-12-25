@@ -4,7 +4,7 @@ import { CANVAS_REVISION_PATTERN, CanvasRevisionConflictError } from '../project
 import { NodeValidationError } from '../workflows/executor.ts';
 import type { McpToolResultPayload } from './tools.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
-import { MissingProviderCredentialsError, ProviderRequestError } from '../providers/errors.ts';
+import { AiapbotImageAspectError, MissingProviderCredentialsError, ProviderRequestError } from '../providers/errors.ts';
 
 const checkJob = 'Check the job and provider status before submitting again. Do not retry automatically.';
 const cancelled = 'Stopped locally. Charges may still apply. ' + checkJob;
@@ -37,6 +37,10 @@ export function mutationMessage(error: unknown, action: McpRetryAction, importin
     return `Provider ${error.providerId} ${reason} (HTTP ${error.status}). Check Model Providers.`;
   }
   if (error instanceof ModelUnavailableError) {
+    const modelId = error.modelId?.trim() || '';
+    if (modelId === 'aiapbot' || modelId.toLowerCase().startsWith('lf/')) {
+      return `Aiapbot model ${modelId} is not available. Choose an available Aiapbot model.`;
+    }
     const models = ['opendesign:happywan-lite', 'opendesign:nano-banana-3-lite', 'opendesign:nano-banana-2-lite']
       .filter(id => error.alternatives.includes(id));
     return 'Select an available model or switch workspaces.' + (models.length ? ' Available: ' + models.join(', ') : '');
@@ -48,6 +52,7 @@ export function mutationMessage(error: unknown, action: McpRetryAction, importin
   if (importing) return 'Import failed. Check project assets, file access, format and attachment target before importing again.';
   if (missingWeights(error)) return 'Local H3 weights are missing. Install or repair the weights in Model Providers. ' + checkJob;
   if (error instanceof Error && error.name === 'TimeoutError') return 'The request timed out. ' + checkJob;
+  if (error instanceof AiapbotImageAspectError) return error.message;
   return failedJob;
 }
 
@@ -105,6 +110,23 @@ export function toolFailure(error: unknown, message: string, retry: Record<strin
       content: [{ type: 'text', text: message }],
       structuredContent: payload,
     };
+  }
+  if (error instanceof AiapbotImageAspectError) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: message }],
+      structuredContent: { ...retry, error: message, code: error.code, modelId: error.modelId, aspectRatio: error.aspectRatio },
+    };
+  }
+  if (error instanceof ModelUnavailableError) {
+    const modelId = error.modelId?.trim() || '';
+    if (modelId === 'aiapbot' || modelId.toLowerCase().startsWith('lf/')) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: message }],
+        structuredContent: { ...retry, error: message, code: 'model_unavailable', modelId },
+      };
+    }
   }
   return {
     isError: true,

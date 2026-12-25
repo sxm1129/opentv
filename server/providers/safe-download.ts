@@ -218,8 +218,27 @@ async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
   }
 }
 
+type UndiciModule = typeof import('undici');
+
+/** Packaged sidecar chunks re-export undici as `{ default }` only. */
+export function resolveUndiciNamespace(mod: UndiciModule | { default?: UndiciModule }): UndiciModule {
+  const named = mod as UndiciModule;
+  if (typeof named.ProxyAgent === 'function' && typeof named.Agent === 'function' && typeof named.Dispatcher1Wrapper === 'function') {
+    return named;
+  }
+  const nested = (mod as { default?: UndiciModule }).default;
+  if (nested && typeof nested.ProxyAgent === 'function' && typeof nested.Agent === 'function' && typeof nested.Dispatcher1Wrapper === 'function') {
+    return nested;
+  }
+  throw new Error('Media download transport is unavailable.');
+}
+
+async function loadUndici(): Promise<UndiciModule> {
+  return resolveUndiciNamespace(await import('undici'));
+}
+
 export async function createPinnedDispatcher(address: string, family: 4 | 6) {
-  const { Agent, Dispatcher1Wrapper } = await import('undici');
+  const { Agent, Dispatcher1Wrapper } = await loadUndici();
   const pinned: LookupAddress = { address, family };
   return new Dispatcher1Wrapper(new Agent({
     connect: {
@@ -236,7 +255,7 @@ export async function createPinnedDispatcher(address: string, family: 4 | 6) {
 
 export async function createProxyDispatcher(proxyUri: string) {
   // Always use ProxyAgent for a hop classified as proxied so it can never fall back to kNoProxyAgent.
-  const { Dispatcher1Wrapper, ProxyAgent } = await import('undici');
+  const { Dispatcher1Wrapper, ProxyAgent } = await loadUndici();
   return new Dispatcher1Wrapper(new ProxyAgent({ uri: proxyUri }));
 }
 
