@@ -1,6 +1,9 @@
+import dns from 'node:dns/promises';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
+import { envProxyForUrl, isFakeIpV4, normalizeHostname, type DnsResolver } from '../net/public-ip.ts';
 import { ProviderRequestError, type ByokErrorCode } from './errors.ts';
 import {
   SAFE_DOWNLOAD_LIMITS,
@@ -217,6 +220,44 @@ export async function readBoundedText(response: Response, signal: AbortSignal): 
   return (await readStreamWithLimit(response.body, SAFE_DOWNLOAD_LIMITS.error, SAFE_DOWNLOAD_LIMITS.idleMs, signal, true)).toString('utf8');
 }
 
+export async function assertNotFakeIpGateway(
+  baseUrl: string,
+  opts: { env?: Readonly<Record<string, string | undefined>>; resolve?: DnsResolver } = {},
+): Promise<void> {
+  const parsed = new URL(baseUrl);
+  if (envProxyForUrl(parsed, opts.env)) return;
+  const host = normalizeHostname(parsed.hostname);
+  const literal = isIP(host);
+  let addresses: Array<{ address: string; family: number }>;
+  if (literal === 4) {
+    addresses = [{ address: host, family: 4 }];
+  } else if (literal === 6) {
+    return;
+  } else {
+    const resolve = opts.resolve ?? ((name, options) => dns.lookup(name, options));
+    try {
+      addresses = await resolve(host, { all: true, order: 'ipv4first' });
+    } catch (error) {
+      // Let normal fetch surface offline/DNS outages; only block confirmed TUN Fake-IP addresses.
+      console.warn('[aiapbot] fake-ip preflight dns lookup skipped:', error instanceof Error ? error.name : 'unknown');
+      return;
+    }
+  }
+  if (addresses.some((entry) => isFakeIpV4(entry.address))) {
+    throw new Error(
+      'Aiapbot gateway resolved to a TUN Fake-IP address (198.18.0.0/15), which blocks media result downloads. Enable NODE_USE_ENV_PROXY=1 with HTTPS_PROXY, or add api.aiapbot.com, *.aliyuncs.com, and *.minimax.cn to Fake-IP bypass (or disable Fake-IP mode) before submitting billable image or video jobs.',
+    );
+  }
+}
+
+function hasActiveEnvProxy(env?: Readonly<Record<string, string | undefined>>): boolean {
+  return Boolean(
+    env &&
+    env.NODE_USE_ENV_PROXY === '1' &&
+    (env.HTTPS_PROXY?.trim() || env.https_proxy?.trim() || env.HTTP_PROXY?.trim() || env.http_proxy?.trim()),
+  );
+}
+
 export async function downloadResult(
   request: AiapbotFetch | undefined,
   url: string,
@@ -225,6 +266,7 @@ export async function downloadResult(
   prompt?: string,
   maxBytes: number = SAFE_DOWNLOAD_LIMITS.video,
   taskId?: string,
+  env?: Readonly<Record<string, string | undefined>>,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   try {
     const res = await safeDownload(url, {
@@ -235,6 +277,7 @@ export async function downloadResult(
       maxBytes,
       signal,
       request,
+      ...(hasActiveEnvProxy(env) ? { env: env as NodeJS.ProcessEnv } : {}),
     });
     return { buffer: res.buffer, mimeType: res.mimeType };
   } catch (error) {
@@ -289,6 +332,7 @@ export async function imageBuffers(
   signal: AbortSignal,
   prompt?: string,
   taskId?: string,
+  env?: Readonly<Record<string, string | undefined>>,
 ): Promise<Array<{ buffer: Buffer; mimeType: string }>> {
   if (!body || typeof body !== 'object') return [];
   const { data } = body as { data?: unknown };
@@ -308,7 +352,7 @@ export async function imageBuffers(
       }
     }
     if (!image && href) {
-      const { buffer } = await downloadResult(request, href, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image, taskId);
+      const { buffer } = await downloadResult(request, href, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image, taskId, env);
       image = await checkedImage(buffer, signal);
     }
     if (image) out.push(image);

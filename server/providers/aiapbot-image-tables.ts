@@ -13,7 +13,7 @@ export const H3_PIXEL_SIZES: Readonly<Record<'2K' | '4K', Readonly<Record<string
 
 export const MODEL_PIXEL_SIZES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'lf/doubao-seedream-5.0-pro': { '1:1': '2048x2048', '9:16': '1440x2560', '16:9': '2560x1440' },
-  'lf/doubao-seedream-5.0-flash': { '9:16': '1440x2560', '16:9': '2560x1440' },
+  'lf/doubao-seedream-5.0-flash': { '1:1': '2048x2048', '9:16': '1440x2560', '16:9': '2560x1440' },
   'lf/doubao-seedream-5.5': { '9:16': '1440x2560', '16:9': '2560x1440' },
   'lf/gpt-image-2.6-flare': { '1:1': '1024x1024', '9:16': '864x1536', '16:9': '1536x864' },
   'lf/gpt-image-2.5-flare': { '9:16': '1008x1792', '16:9': '1792x1008' },

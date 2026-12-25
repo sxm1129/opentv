@@ -23,8 +23,8 @@ import {
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { isModelAvailable, modelMatchesMediaMode, speechVoiceState } from '../../shared/model-capabilities.ts';
-import {
-  AiapbotPortalError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, cancelResponseBody, downloadResult,
+import type { DnsResolver } from '../net/public-ip.ts'; import {
+  AiapbotPortalError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody, downloadResult,
   errorText, httpError, imageBuffers, inferMediaMime, raceAbort, readBoundedBytes, readBoundedJson, readBoundedText,
   readId, readJson, readStatus, readVideoUrl, redactAiapbotError, submitSignal, type AiapbotFetch,
 } from './aiapbot-http.ts';
@@ -316,11 +316,11 @@ export async function videoFromSuccess(
   body: unknown,
   apiKey: string,
   signal: AbortSignal,
-  prompt?: string,
+  prompt?: string, env?: Readonly<Record<string, string | undefined>>,
 ): Promise<Buffer> {
   const direct = readVideoUrl(body);
   if (direct) {
-    const downloaded = await downloadResult(request, direct, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id);
+    const downloaded = await downloadResult(request, direct, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
     await validateVideo(downloaded.buffer, signal);
     return downloaded.buffer;
   }
@@ -337,7 +337,7 @@ export async function videoFromSuccess(
     if (!location) throw new Error('Aiapbot result URL must be a public https address.');
     let nextUrl: string;
     try { nextUrl = new URL(location, resultUrl).href; } catch { throw new Error('Aiapbot result URL must be a public https address.'); }
-    const downloaded = await downloadResult(request, nextUrl, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id);
+    const downloaded = await downloadResult(request, nextUrl, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
     await validateVideo(downloaded.buffer, signal);
     return downloaded.buffer;
   }
@@ -348,7 +348,7 @@ export async function videoFromSuccess(
     const json = await readBoundedJson(response, apiKey, signal, prompt);
     const url = readVideoUrl(json);
     if (!url) throw new Error('Aiapbot result did not include a video URL.');
-    const downloaded = await downloadResult(request, url, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id);
+    const downloaded = await downloadResult(request, url, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
     await validateVideo(downloaded.buffer, signal);
     return downloaded.buffer;
   }
@@ -363,8 +363,8 @@ export async function generateAiapbotVideo(
   options: {
     request?: AiapbotFetch;
     clock?: AiapbotClock;
-    manifest?: readonly AiapbotManifestModel[];
-    descriptor?: ModelDescriptor;
+    manifest?: readonly AiapbotManifestModel[]; descriptor?: ModelDescriptor;
+    env?: Readonly<Record<string, string | undefined>>; resolve?: DnsResolver;
   } = {},
 ): Promise<{ predictionId: string; outputs: Array<{ buffer: Buffer; mimeType: string }> }> {
   const model = runtimeModel(req.model, 'video', options.manifest, options.descriptor);
@@ -396,6 +396,7 @@ export async function generateAiapbotVideo(
   let existing = key ? accepted.get(key) : undefined;
   if (!existing) {
     signal.throwIfAborted();
+    if (!options.request || options.resolve) await assertNotFakeIpGateway(baseUrl, { env: options.env, resolve: options.resolve });
     await req.beforeDispatch?.();
     signal.throwIfAborted();
     existing = key ? accepted.get(key) : undefined;
@@ -442,7 +443,7 @@ export async function generateAiapbotVideo(
       if (kind === 'success') {
         await req.onReceipt?.({ ...receipt, status: 'succeeded' });
         videoSucceeded = true;
-        const buffer = await videoFromSuccess(options.request, baseUrl, id, body, req.apiKey, signal, req.prompt);
+        const buffer = await videoFromSuccess(options.request, baseUrl, id, body, req.apiKey, signal, req.prompt, options.env);
         return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
       }
       if (kind === 'progress') {
@@ -489,8 +490,8 @@ export async function generateAiapbotImage(
   options: {
     request?: AiapbotFetch;
     clock?: AiapbotClock;
-    manifest?: readonly AiapbotManifestModel[];
-    tasks?: Map<string, Promise<string>>;
+    manifest?: readonly AiapbotManifestModel[]; tasks?: Map<string, Promise<string>>;
+    env?: Readonly<Record<string, string | undefined>>; resolve?: DnsResolver;
   } = {},
 ): Promise<{ predictionId?: string; outputs: Array<{ buffer: Buffer; mimeType: string }> }> {
   const model = runtimeModel(req.model, 'image', options.manifest);
@@ -503,7 +504,7 @@ export async function generateAiapbotImage(
   const resume = req.resumeImageOrder?.taskId?.trim() ? req.resumeImageOrder : undefined;
   if (resume && resume.accountHash !== accountHash) throw new VideoRecoveryAccessError(403);
   signal.throwIfAborted();
-  const readImages = (body: unknown, taskId?: string) => imageBuffers(options.request, body, req.apiKey, signal, req.prompt, taskId);
+  const readImages = (body: unknown, taskId?: string) => imageBuffers(options.request, body, req.apiKey, signal, req.prompt, taskId, options.env);
   const accepted = options.tasks;
   let key = '';
   let task: Promise<string> | undefined;
@@ -541,6 +542,7 @@ export async function generateAiapbotImage(
     let existing = !task ? inflight?.get(key) : undefined;
     if (!task && !existing) {
       signal.throwIfAborted();
+      if (!options.request || options.resolve) await assertNotFakeIpGateway(baseUrl, { env: options.env, resolve: options.resolve });
       await req.beforeDispatch?.();
       signal.throwIfAborted();
       task = key ? accepted?.get(key) : undefined;
@@ -774,16 +776,16 @@ export async function runAiapbotText(req: TextGenerationRequest, modelId: string
   return { ...res, modelId, providerId: provider.id, estimatedCostUsd: 0 };
 }
 
-export async function runAiapbotImage(req: ImageGenerationRequest, modelId: string, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, clock?: AiapbotClock) {
+export async function runAiapbotImage(req: ImageGenerationRequest, modelId: string, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, clock?: AiapbotClock, env?: Readonly<Record<string, string | undefined>>) {
   const res = await generateAiapbotImage(
     { ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: modelId },
-    { tasks, clock },
+    { tasks, clock, env },
   );
   return { modelId, providerId: provider.id, predictionId: res.predictionId, estimatedCostUsd: 0, outputs: await save(res.outputs, req.saveToPath) };
 }
 
-export async function runAiapbotVideo(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>) {
-  const result = await generateAiapbotVideo({ ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: model.id }, tasks, { descriptor: model });
+export async function runAiapbotVideo(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, env?: Readonly<Record<string, string | undefined>>) {
+  const result = await generateAiapbotVideo({ ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: model.id }, tasks, { descriptor: model, env });
   return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs: await save(result.outputs, req.saveToPath) };
 }
 

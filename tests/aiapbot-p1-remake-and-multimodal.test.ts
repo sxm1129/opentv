@@ -418,3 +418,43 @@ test('P1-4: t2v-only video skip, secondary VISION fallback, and OpenDesign accou
   ]);
   assert.deepEqual(odCandidates, ['deepseek-v4.1-flash-1214']);
 });
+
+test('staged Aiapbot draft defaults audioSyncMode to native in buildWorkflow instead of failing SCENE_DURATION', async (t) => {
+  const catalogRows = [
+    { id: AIAPBOT_DEFAULT_TEXT_MODEL, output_modality: 'text', input_modality: 'text' },
+    { id: AIAPBOT_DEFAULT_IMAGE_MODEL, output_modality: 'image', input_modality: 'text,image' },
+    { id: 'lf/minimax-h3', output_modality: 'video', input_modality: 'text,image' },
+    { id: AIAPBOT_DEFAULT_AUDIO_MODEL, output_modality: 'audio', input_modality: 'text' },
+  ];
+  const { store, adapt } = await setupRemakeAiapbot(t, catalogRows, () =>
+    Response.json({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            sourceTitle: '实拍测试', logline: '双人对白',
+            viralFormula: { openingHook: '钩子', coreConflict: '冲突', turningPoint: '转折', pacingNote: '快' },
+            characters: [{ id: 'c1', name: '林深', archetype: '主角', traits: ['冷静'], motivation: '破案', appearance: '黑风衣' }],
+            relationships: [],
+            beats: [{ index: 1, stage: 'hook', summary: '开场', camera: '近景', emotion: '紧张', keyLine: '开始' }],
+            suggestions: [{ id: 'sug_1', title: '改编版', genreTag: '悬疑', hookPitch: '强钩子', characterShifts: [], keptStructure: '三幕', visualStyle: '实拍', recommendedKind: 'short-drama' }],
+          }),
+        },
+        finish_reason: 'stop',
+      }],
+    }),
+  );
+  const { analysis } = await adapt.analyzeReference({ storyText: '雨夜悬疑故事', title: '实拍测试' });
+  const wf = await adapt.buildWorkflow({
+    analysisId: analysis.id,
+    draft: {
+      analysisId: analysis.id, adaptedTitle: '雨夜对白', logline: '接电话', genreTag: '悬疑', visualStyle: '电影级短剧',
+      recommendedKind: 'short-drama', recommendedVideoModel: 'lf/minimax-h3', aspectRatio: '9:16', modelUsed: AIAPBOT_DEFAULT_TEXT_MODEL,
+      characters: [{ id: 'c1', name: '林深', role: '主角', description: '侦探', visualPrompt: '黑风衣侦探', voiceStyle: '沉稳女声' }],
+      scenes: [{ id: 'sc1', name: '天台', description: '雨夜天台', visualPrompt: '雨夜天台' }],
+      shots: [{ index: 1, title: '接电话', sceneId: 'sc1', characterIds: ['c1'], camera: '近景', visualPrompt: '雨夜天台', motionPrompt: '接起电话', dialogue: '林深：喂，你是谁？', durationSec: 5, lines: [{ speakerName: '林深', text: '喂，你是谁？', startSec: 0.5, endSec: 2.5 }] }],
+    },
+  });
+  const canvas = await store.getCanvas(wf.projectId, wf.canvasId);
+  assert.equal(canvas.nodes.find((n) => n.id === 'adapt-shot-1-vid')?.data.providerId, 'aiapbot');
+  assert.equal(canvas.nodes.find((n) => n.id === 'adapt-shot-1-tts'), undefined);
+});

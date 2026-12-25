@@ -7,6 +7,8 @@ import { mock, test, type TestContext } from 'node:test';
 mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { createServer } from './fixtures/server.ts';
 import { createFreefallCommandStream, listAvailableVisionModels } from '../server/freefall-engine.ts';
+import { isFakeIpV4, isIpBlocked } from '../server/net/public-ip.ts';
+import { generateAiapbotImage, generateAiapbotVideo } from '../server/providers/aiapbot.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { reviewKeyframes } from '../server/remake/keyframe-review.ts';
 import { buildEffectiveRuntimeConfig } from '../server/routes/maas-guards.ts';
@@ -121,6 +123,8 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
           { id: AIAPBOT_DEFAULT_TEXT_MODEL, output_modality: 'text', input_modality: 'text' },
           { id: 'lf/vision-check', output_modality: 'text', input_modality: 'text,image' },
           { id: 'lf/minimax-h3', output_modality: 'video', input_modality: 'text,image' },
+          { id: 'lf/happywan', output_modality: 'video', input_modality: 'text,image' },
+          { id: 'lf/kling-4.5-preview', output_modality: 'video', input_modality: 'text,image' },
         ],
       });
     }
@@ -246,9 +250,13 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
     /disabled in MaaS-only mode/,
   );
 
-  // 6) generateVideo rejects generateAudio: true when Aiapbot model lacks supportsAudioOutput
+  // 6) Live-verified H3 & HappyWan declare supportsAudioOutput; models lacking it still reject generateAudio: true
+  const listedModels = await providers.listModels({ modality: 'video' });
+  assert.equal(listedModels.find((m) => m.id === 'lf/minimax-h3')?.supportsAudioOutput, true);
+  assert.equal(listedModels.find((m) => m.id === 'lf/happywan')?.supportsAudioOutput, true);
+  assert.notEqual(listedModels.find((m) => m.id === 'lf/kling-4.5-preview')?.supportsAudioOutput, true);
   await assert.rejects(
-    () => providers.generateVideo({ model: 'lf/minimax-h3', prompt: 'hello', generateAudio: true }),
+    () => providers.generateVideo({ model: 'lf/kling-4.5-preview', prompt: 'hello', generateAudio: true }),
     /Capability "generate_audio" is not yet available on the MaaS platform/,
   );
 
@@ -572,4 +580,69 @@ test('maasOnly closes residual runtime, freefall, checkRun, canvas availability,
     assert.equal(effective.featureFlags.maasOnly, true, name);
     assert.equal(effective.featureFlags.pricingPageEnabled, false, name);
   }
+});
+
+test('Aiapbot preflight blocks TUN Fake-IP (198.18.0.0/15) before billing unless env proxy is enabled', async (t) => {
+  assert.equal(isFakeIpV4('198.18.0.46'), true);
+  assert.equal(isFakeIpV4('198.19.255.254'), true);
+  assert.equal(isFakeIpV4('93.184.216.34'), false);
+  assert.equal(isFakeIpV4('127.0.0.1'), false);
+  assert.equal(isIpBlocked('198.18.0.1'), true);
+
+  const fakeDns = async () => [{ address: '198.18.0.46', family: 4 }];
+  let imgSubmitted = false;
+  let imgDispatched = false;
+  const imgManifest = [{ id: 'lf/test-img', modality: 'image' as const, displayName: 'Test', supportedModes: ['text-to-image'], pollBudgetMs: 1_000, aliases: [] }];
+  await assert.rejects(
+    () => generateAiapbotImage({
+      model: 'lf/test-img', apiKey: 'test-key', prompt: 'hello',
+      beforeDispatch: async () => { imgDispatched = true; },
+    }, {
+      manifest: imgManifest, env: {}, resolve: fakeDns,
+      request: async () => { imgSubmitted = true; return Response.json({ status: 'succeeded', data: [] }); },
+    }),
+    /TUN Fake-IP address \(198\.18\.0\.0\/15\)/,
+  );
+  assert.equal(imgDispatched, false);
+  assert.equal(imgSubmitted, false);
+
+  let vidSubmitted = false;
+  let vidDispatched = false;
+  await assert.rejects(
+    () => generateAiapbotVideo({
+      model: 'lf/minimax-h3', apiKey: 'test-key', prompt: 'hello', aspectRatio: '16:9',
+      beforeDispatch: async () => { vidDispatched = true; },
+    }, new Map(), {
+      env: {}, resolve: fakeDns,
+      request: async () => { vidSubmitted = true; return Response.json({ id: 'v1', status: 'processing' }, { status: 201 }); },
+    }),
+    /TUN Fake-IP address \(198\.18\.0\.0\/15\)/,
+  );
+  assert.equal(vidDispatched, false);
+  assert.equal(vidSubmitted, false);
+
+  // Explicit env proxy bypasses local Fake-IP preflight AND is forwarded to downloadResult -> safeDownload (skipping local DNS).
+  const dnsMock = t.mock.method(dns, 'lookup', async () => [{ address: '198.18.0.46', family: 4 }]);
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  let proxiedSubmit = false;
+  let proxiedUrlFetched = false;
+  const imgResult = await generateAiapbotImage({
+    model: 'lf/test-img', apiKey: 'test-key', prompt: 'hello',
+  }, {
+    manifest: imgManifest,
+    env: { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:7890' },
+    resolve: fakeDns,
+    request: async (url) => {
+      if (String(url).startsWith('https://cdn.example.com/')) {
+        proxiedUrlFetched = true;
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      proxiedSubmit = true;
+      return Response.json({ status: 'succeeded', data: [{ url: 'https://cdn.example.com/out.png' }] });
+    },
+  });
+  assert.equal(proxiedSubmit, true);
+  assert.equal(proxiedUrlFetched, true);
+  assert.equal(imgResult.outputs.length, 1);
+  dnsMock.mock.restore();
 });

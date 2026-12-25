@@ -28,6 +28,7 @@ export interface AiapbotManifestModel {
   defaultDuration?: number;
   defaultResolution?: string;
   priceLabel?: string;
+  supportsAudioOutput?: boolean;
   pollBudgetMs: number;
   /** Maximum encoded data-URL length, in characters, for one reference image. */
   maxDataUrlChars?: number;
@@ -67,6 +68,7 @@ export const AIAPBOT_PRODUCTION_MODELS: readonly AiapbotManifestModel[] = [
     durationMax: 45,
     defaultDuration: 5,
     priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
+    supportsAudioOutput: true,
     pollBudgetMs: 360_000,
     aliases: HAPPYWAN_ALIASES,
   },
@@ -81,6 +83,7 @@ export const AIAPBOT_PRODUCTION_MODELS: readonly AiapbotManifestModel[] = [
     defaultDuration: 5,
     defaultResolution: '768P',
     priceLabel: AIAPBOT_H3_PRICE_LABEL,
+    supportsAudioOutput: true,
     pollBudgetMs: 360_000,
     maxDataUrlChars: 6_000_000,
     aliases: H3_ALIASES,
@@ -454,6 +457,7 @@ export function aiapbotModelDescriptor(
     supportsFirstLastFrame: model.supportedModes.includes('first-last-frame'),
     supportsReferenceImages: model.supportedModes.includes('reference-to-video')
       || model.supportedModes.includes('image-to-image'),
+    ...(model.supportsAudioOutput ? { supportsAudioOutput: true } : {}),
     capabilities: {
       ...(model.resolutions ? { resolutions: [...model.resolutions], defaultResolution: model.defaultResolution } : {}),
       ...(durations ? { durations, defaultDuration: model.defaultDuration } : {}),

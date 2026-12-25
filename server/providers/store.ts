@@ -664,10 +664,10 @@ export class ProviderService {
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
-  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock; private readonly maasOnly: boolean;
+  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock; private readonly maasOnly: boolean; private readonly env: Readonly<Record<string, string | undefined>>;
 
   constructor(configPath?: string, secrets = desktopSecrets, aiapbotClock?: AiapbotClock, env: Readonly<Record<string, string | undefined>> = process.env) {
-    this.secrets = secrets; this.aiapbotClock = aiapbotClock; this.maasOnly = isMaasOnlyMode(env, process.execArgv);
+    this.secrets = secrets; this.aiapbotClock = aiapbotClock; this.env = env; this.maasOnly = isMaasOnlyMode(env, process.execArgv);
     loadLocalEnvOnce();
     this.configPath = configPath || getOpenTvConfigPath();
   }
@@ -2720,7 +2720,7 @@ export class ProviderService {
       }
     }
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock, this.env);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;
@@ -2884,7 +2884,7 @@ export class ProviderService {
     if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested, this.env);
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });

@@ -1351,14 +1351,13 @@ export class AdaptService {
     if (input.audioSyncMode === 'native' && !native) {
       throw new RemakeError(400, 'AUDIO_UNSUPPORTED', '当前视频模型未声明支持原声，请选择独立配音或更换视频模型。');
     }
-    const audioSyncMode = input.audioSyncMode ?? (native ? 'native' : 'tts');
+    const staged = draft.shots.some(shot => shot.lines !== undefined); const audioSyncMode = input.audioSyncMode ?? (native && (video?.providerKind !== 'aiapbot' || staged) ? 'native' : 'tts');
 
     const adaptedTitle = draft.adaptedTitle || chosenSuggestion?.title || `改编 · ${analysis.sourceTitle}`;
     const logline = draft.logline || chosenSuggestion?.hookPitch || analysis.logline;
     const modelUsed = draft.modelUsed;
     const characters = draft.characters;
     const scenes = draft.scenes;
-    const staged = draft.shots.some(shot => shot.lines !== undefined);
     const directVideo = input.directVideo ?? (preferDirectScene(draft.shots, video, !!imageModel) && !characters.some(c => c.photoUrl || c.libraryItemId));
     if ((videoModelMode === 'auto' || (!videoModelMode && !input.videoModel)) &&
         editedPortraitRisk(video ?? videoModel, hasLiveCast(draft), directVideo)) {

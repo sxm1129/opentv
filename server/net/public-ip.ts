@@ -64,6 +64,14 @@ export function isBlockedHostname(hostname: string): boolean {
   return !host || /(?:^|\.)(?:localhost|local|internal)$/.test(host);
 }
 
+const fakeIpV4 = new BlockList();
+fakeIpV4.addSubnet('198.18.0.0', 15, 'ipv4');
+
+export function isFakeIpV4(address: string): boolean {
+  const normalized = normalizeHostname(address);
+  return isIP(normalized) === 4 && fakeIpV4.check(normalized, 'ipv4');
+}
+
 export function isIpBlocked(address: string): boolean {
   const normalized = normalizeHostname(address);
   const family = isIP(normalized);

@@ -124,6 +124,9 @@ test('Seedream, GPT Image, and Gemini map node ratios to live WIDTHxHEIGHT sizes
     modelId: 'lf/doubao-seedream-5.0-pro', aspectRatio: '9:16',
   }), '1440x2560');
   assert.equal(mapAiapbotUndeclaredImagePixelSize({
+    modelId: 'lf/doubao-seedream-5.0-flash', aspectRatio: '1:1',
+  }), '2048x2048');
+  assert.equal(mapAiapbotUndeclaredImagePixelSize({
     modelId: 'lf/gpt-image-2.6-flare', aspectRatio: '16:9',
   }), '1536x864');
   assert.equal(mapAiapbotUndeclaredImagePixelSize({
