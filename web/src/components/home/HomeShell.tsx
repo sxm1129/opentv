@@ -31,7 +31,9 @@ import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
-import { showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
+import { aiapbotProviderReady } from '@shared/aiapbot-models';
+import { maasCopy } from '../../i18n/maas';
+import { isMaasOnly, showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
 import { pricingLabels } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
@@ -95,6 +97,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const setTheme = useAppStore((s) => s.setTheme);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const providers = useAppStore((s) => s.providers);
+  const maasOnly = useAppStore(isMaasOnly);
   const accountAction = useAppStore(showAccountAction);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const logoutOpenDesign = useAppStore((s) => s.logoutOpenDesign);
@@ -140,6 +143,8 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   ];
 
   const isZh = locale === 'zh-CN';
+  const mc = maasCopy(locale);
+  const aiapbotReady = providers.some(aiapbotProviderReady);
   const hasLocalByokKey = providers.some(
     (p) => p.enabled && p.kind !== 'opendesign-account' && Boolean(p.hasApiKey || p.apiKey?.trim()),
   );
@@ -147,16 +152,18 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const accountPlan = accountStatus?.signedIn ? sidebarPlanLabel(plan, isZh) : null;
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
-    : 'L';
+    : maasOnly ? 'M' : 'L';
   const userLabel = accountStatus?.signedIn
     ? accountStatus.displayName || accountStatus.email || 'OpenDesign'
-    : standalone
-      ? hasLocalByokKey
-        ? t.app.byokMode
-        : isZh
-          ? '未登录 / 配置模型'
-          : 'Not signed in · Connect models'
-      : t.app.signIn;
+    : maasOnly
+      ? (aiapbotReady ? mc.accountReadyBadge : mc.accountMissingBadge)
+      : standalone
+        ? hasLocalByokKey
+          ? t.app.byokMode
+          : isZh
+            ? '未登录 / 配置模型'
+            : 'Not signed in · Connect models'
+        : t.app.signIn;
 
   return (
     <div className="otv-home-shell" data-testid="home-shell">
@@ -248,7 +255,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </Button>
           ))}
 
-          {!accountStatus?.signedIn && (
+          {!maasOnly && !accountStatus?.signedIn && (
             <Button
               type="button"
               variant="primary"
@@ -287,11 +294,13 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       <span className="otv-sidebar-name" title={userLabel}>
                         {accountStatus?.signedIn
                           ? userLabel
-                          : standalone
-                            ? hasLocalByokKey
-                              ? t.app.localKeys
-                              : t.app.connectModels
-                            : userLabel}
+                          : maasOnly
+                            ? mc.accountTitle
+                            : standalone
+                              ? hasLocalByokKey
+                                ? t.app.localKeys
+                                : t.app.connectModels
+                              : userLabel}
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>

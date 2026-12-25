@@ -1141,7 +1141,7 @@ interface StoreHost {
 // Project bundles include drafts, even when there is no rendered media to stitch.
 export const canOpenExport = (state: AppState) => Boolean(state.getActiveCanvas()?.nodes.length);
 export const isMaasOnly = (state: AppState) => state.runtimeConfig.featureFlags.maasOnly === true; export const showPricing = (state: AppState) => !isMaasOnly(state) && (state.standalone ? state.runtimeConfig.featureFlags.pricingPageEnabled : state.billing.available);
-export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : state.canLogin;
+export const showAccountAction = (state: AppState) => state.accountStatus?.signedIn ? state.canLogout : (!isMaasOnly(state) && state.canLogin);
 export const planLabel = (state: AppState) =>
   state.standalone ? state.accountStatus?.plan ?? state.accountStatus?.billing?.planTier
     : state.billing.available ? state.billing.plan : undefined;

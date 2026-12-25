@@ -157,8 +157,9 @@ test('second launch restores the original window, imports bundles and rejects un
 
 test('login fails offline, local canvas still saves and retry recovers without live auth', async ({ desktop }) => {
   const { app, origin, runtime, page, ui, stop } = await desktop.start();
+  const runtimeConfig = await (await page.request.get(origin + '/api/runtime-config?wake=1', { headers: { 'X-OpenTV-Token': runtime.apiToken } })).json();
+  const maasOnly = runtimeConfig.featureFlags?.maasOnly === true;
   const { account } = await (await page.request.get(origin + '/api/account/status?refresh=true', { headers: { 'X-OpenTV-Token': runtime.apiToken } })).json();
-  expect(account).toMatchObject({ signedIn: false, connectorInstalled: true, connectorVersion: '0.1.14' });
   if (candidate) {
     const prompt = await app.evaluateHandle(({ dialog }) => {
       const calls = [];
@@ -169,6 +170,27 @@ test('login fails offline, local canvas still saves and retry recovers without l
     expect(await prompt.jsonValue()).toMatchObject([{ message: 'Restart in PROD?', cancelId: 0 }]);
     await expect(ui('api-environment-badge')).toBeVisible();
   }
+  if (maasOnly) {
+    expect(account).toMatchObject({ signedIn: false, connectorInstalled: false });
+    const blockedLogin = await page.request.post(origin + '/api/account/login', { headers: { 'X-OpenTV-Token': runtime.apiToken, Origin: origin }, data: {} });
+    expect(blockedLogin.status()).toBe(403);
+    await expect(ui('sidebar-quick-signin-btn')).toHaveCount(0);
+    await page.goto(origin + '/settings/account');
+    await expect(page.locator('body')).toContainText(/Aiapbot|MaaS/);
+    await expect(ui('opendesign-login')).toHaveCount(0);
+    await page.goto(origin);
+    await ui('new-canvas-card').click();
+    await expect(page.locator('.react-flow')).toBeVisible();
+    await expect(ui('canvas-header-signin-btn')).toHaveCount(0);
+    await expect(ui('canvas-cost-pill')).not.toContainText('$0.0000');
+    const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().includes('/canvases/'));
+    await page.locator('.otv-rail').getByRole('button', { name: 'Add', exact: true }).click();
+    await page.locator('.otv-menu-node-item').getByText('Video', { exact: true }).click();
+    expect((await (await saved).json()).canvas.nodes.length).toBe(1);
+    await stop();
+    return;
+  }
+  expect(account).toMatchObject({ signedIn: false, connectorInstalled: true, connectorVersion: '0.1.14' });
   const login = origin + '/api/account/login';
   const button = ui('opendesign-login');
   const requests = [];

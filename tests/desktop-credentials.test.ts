@@ -344,6 +344,7 @@ test('managed stdio uses desktop keys and login after migration, isolates profil
       HOME: dir, USERPROFILE: dir, OPENTV_HOME: home, OPENTV_PROJECTS_DIR: projectsDir,
       OPENTV_CONFIG_PATH: file, OPENTV_API_ENV: 'prod', AMR_HOME: path.join(dir, '.amr'),
       OPENTV_TELEMETRY: '0', OPENTV_PRISM_ENV: 'off', OPENTV_AUTO_CONNECT_MCP: '0',
+      OPENTV_TEST_MODE: '1',
     };
     const connect = async (overrides = {}) => {
       const client = new Client({ name: 'desktop-bridge-test', version: '1' });

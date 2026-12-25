@@ -216,7 +216,7 @@ describe('OpenDesign TV Stage C MCP, Local Agent & Stitch Gate', () => {
       env: {
         PATH: dir, HOME: dir, AMR_HOME: dir, XDG_DATA_HOME: dir, LOCALAPPDATA: dir,
         VELA_BIN: '', OPENTV_VELA_BIN: '', OPENTV_HOME: dir, OPENTV_TELEMETRY: '0',
-        OPENTV_CONFIG_PATH: path.join(dir, 'config.json'),
+        OPENTV_CONFIG_PATH: path.join(dir, 'config.json'), OPENTV_TEST_MODE: '1',
       },
     });
     try {
@@ -277,7 +277,7 @@ exec sleep 30
         OPENTV_PROJECTS_DIR: path.join(home, 'projects'), OPENTV_SERVER_URL: 'http://127.0.0.1:1',
         ATLASCLOUD_API_KEY: '', FAL_API_KEY: '', WAVESPEED_API_KEY: '', OPENROUTER_API_KEY: '',
         OPENAI_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '', OPENAI_COMPATIBLE_API_KEY: '',
-        LANG: 'en_US.UTF-8',
+        LANG: 'en_US.UTF-8', OPENTV_TEST_MODE: '1',
       };
       const client = new Client({ name: 'opentv-account-test', version: '1' });
       let shutdown: () => Promise<void>;

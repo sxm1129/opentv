@@ -14,6 +14,8 @@ import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 import { installDesktopNetwork } from '../server/desktop-proxy.ts';
 import { createFreefallCommandStream, listAvailableVisionModels } from '../server/freefall-engine.ts';
 import { isFakeIpV4, isIpBlocked } from '../server/net/public-ip.ts';
+import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
+import { MissingProviderCredentialsError } from '../server/providers/errors.ts';
 import { generateAiapbotImage, generateAiapbotVideo } from '../server/providers/aiapbot.ts';
 import { configureCompatibleProxy, proxyOptions } from '../server/providers/compatible-proxy.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
@@ -26,6 +28,7 @@ import {
   isAllowedProviderInMaasOnly,
   isLoopbackProviderBaseUrl,
   isMaasOnlyMode,
+  maasOnlyAccountDisabledMessage,
 } from '../shared/maas-mode.ts';
 import { getVideoAudioCapability } from '../shared/model-presentation.ts';
 import { initialRuntimeConfig } from '../shared/runtime-config.ts';
@@ -860,4 +863,37 @@ test('DockSpecControls clears stale generateAudio on unsupported without redunda
   const alwaysOnHtml = renderDock(mkModel('lf/minimax-h3', true), false);
   assert.match(alwaysOnHtml, /<button(?![^>]*disabled=)[^>]*>On<\/button>/);
   assert.match(alwaysOnHtml, /<button[^>]*disabled=""[^>]*>Off<\/button>/);
+});
+
+test('showAccountAction hides sign-in in maasOnly and MCP opentv_account_login preserves MaaS rejection without OpenDesign hint', async (t) => {
+  const vite = await createTestViteModuleLoader(t);
+  const { showAccountAction } = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  assert.equal(showAccountAction({ runtimeConfig: { featureFlags: { maasOnly: true } }, accountStatus: { signedIn: false }, canLogin: true, canLogout: true }), false);
+  assert.equal(showAccountAction({ runtimeConfig: { featureFlags: { maasOnly: false } }, accountStatus: { signedIn: false }, canLogin: true, canLogout: false }), true);
+  assert.equal(showAccountAction({ runtimeConfig: { featureFlags: { maasOnly: true } }, accountStatus: { signedIn: true }, canLogin: false, canLogout: true }), true);
+
+  for (const locale of ['en-US', 'zh-CN'] as const) {
+    const res = await callOpenTvMcpTool('opentv_account_login', {}, {
+      locale,
+      skipToolCallTracking: true,
+      providers: {
+        startAccountLogin: async () => { throw new MissingProviderCredentialsError(maasOnlyAccountDisabledMessage()); },
+        listProviderDiagnostics: async () => [],
+      },
+    } as never);
+    assert.equal(res.isError, true);
+    const text = res.content.map(c => (c.type === 'text' ? c.text : '')).join('\n');
+    assert.equal(text, maasOnlyAccountDisabledMessage());
+    assert.doesNotMatch(text, /opentv_account_login|OpenDesign/);
+  }
+  const fallbackRes = await callOpenTvMcpTool('opentv_account_login', {}, {
+    locale: 'en-US',
+    skipToolCallTracking: true,
+    providers: {
+      startAccountLogin: async () => { throw new Error('boom'); },
+      listProviderDiagnostics: async () => [],
+    },
+  } as never);
+  assert.equal(fallbackRes.isError, true);
+  assert.match(fallbackRes.content.map(c => (c.type === 'text' ? c.text : '')).join('\n'), /Local OpenDesign account service unavailable/);
 });

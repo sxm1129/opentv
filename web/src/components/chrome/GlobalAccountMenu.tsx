@@ -10,9 +10,11 @@ import { Button } from 'open-design-ui/button';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
+import { aiapbotProviderReady } from '@shared/aiapbot-models';
+import { maasCopy } from '../../i18n/maas';
 import { pricingLabels } from '../../i18n/pricing';
 import { PortalContainer } from '../../productRoot';
-import { showAccountAction, showPricing, useAppStore } from '../../store/useAppStore';
+import { isMaasOnly, showAccountAction, showPricing, useAppStore } from '../../store/useAppStore';
 import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import { useI18n } from '../../store/useI18n';
@@ -34,6 +36,8 @@ export function GlobalAccountMenu() {
   const locale = useAppStore((s) => s.locale);
   const project = useAppStore((s) => s.getActiveProject());
   const accountStatus = useAppStore((s) => s.accountStatus);
+  const providers = useAppStore((s) => s.providers);
+  const maasOnly = useAppStore(isMaasOnly);
   const accountAction = useAppStore(showAccountAction);
   const pricing = useAppStore(showPricing);
   const standalone = useAppStore((s) => s.standalone);
@@ -61,6 +65,8 @@ export function GlobalAccountMenu() {
   );
 
   const isZh = locale === 'zh-CN';
+  const mc = maasCopy(locale);
+  const aiapbotReady = providers.some(aiapbotProviderReady);
   const scope = formatWorkspaceScope(accountStatus, isZh);
   const planLabel = formatPlanTierLabel(accountStatus?.plan ?? accountStatus?.billing?.planTier, isZh);
   const cloudBilling = standalone ? accountStatus?.billing : undefined;
@@ -74,7 +80,7 @@ export function GlobalAccountMenu() {
 
   const avatarInitial = accountStatus?.signedIn
     ? (accountStatus.displayName || accountStatus.email || 'O').slice(0, 1).toUpperCase()
-    : 'L';
+    : maasOnly ? 'M' : 'L';
 
   const triggerTitle =
     accountStatus?.signedIn && hostBalance
@@ -86,14 +92,18 @@ export function GlobalAccountMenu() {
             formatUsd(cloudBilling.balanceUsd),
             formatUsd(projectSpendUsd),
           )
-        : t.workspace.projectSpendTooltip(formatUsd(projectSpendUsd));
+        : maasOnly
+          ? `${mc.accountTitle} · ${aiapbotReady ? mc.accountReadyBadge : mc.accountMissingBadge}`
+          : t.workspace.projectSpendTooltip(formatUsd(projectSpendUsd));
 
   const triggerAria =
     accountStatus?.signedIn && hostBalance
       ? `${t.workspace.accountMenu} · ${hostBalance}`
       : accountStatus?.signedIn && cloudBilling
         ? t.workspace.inspectCloudBalance
-        : t.workspace.inspectProjectSpend;
+        : maasOnly
+          ? mc.accountTitle
+          : t.workspace.inspectProjectSpend;
 
   const openMembership = () => {
     setMenuOpen(false);
@@ -127,7 +137,7 @@ export function GlobalAccountMenu() {
         <span className="otv-row1-btn-label">{pricingLabel}</span>
       </Button>}
 
-      {!accountStatus?.signedIn && (
+      {!maasOnly && !accountStatus?.signedIn && (
         <Button
           type="button"
           variant="secondary"
@@ -183,7 +193,7 @@ export function GlobalAccountMenu() {
                 </>
               ) : (
                 <span className="otv-row1-cost-amount otv-row1-btn-label">
-                  {formatUsd(projectSpendUsd)}
+                  {maasOnly ? mc.accountTitle : formatUsd(projectSpendUsd)}
                 </span>
               )}
             </Button>
@@ -204,7 +214,7 @@ export function GlobalAccountMenu() {
                 <PopoverTitle className="otv-row1-account-name">
                   {accountStatus?.signedIn
                     ? accountStatus.displayName || accountStatus.email
-                    : t.app.byokMode}
+                    : maasOnly ? mc.accountTitle : t.app.byokMode}
                 </PopoverTitle>
                 {planLabel && <span className="otv-badge">{planLabel}</span>}
               </div>
@@ -230,7 +240,11 @@ export function GlobalAccountMenu() {
               )}
             </div>
             <div className="otv-subtle otv-row1-billing-meta">
-              {accountStatus?.signedIn ? accountStatus.email : 'AtlasCloud / Local Keys'}
+              {accountStatus?.signedIn
+                ? accountStatus.email
+                : maasOnly
+                  ? (aiapbotReady ? mc.accountReadyBadge : mc.accountMissingBadge)
+                  : 'AtlasCloud / Local Keys'}
             </div>
           </div>
 
@@ -317,15 +331,17 @@ export function GlobalAccountMenu() {
             </div>
           )}
 
-          <div className="otv-row1-spend-block">
-            <div className="otv-row1-billing-head">
-              <span className="otv-row1-spend-label">{t.workspace.projectSpendLabel}</span>
-              <span data-testid="canvas-popover-project-spend" className="otv-row1-spend-value">
-                {formatUsd(projectSpendUsd)}
-              </span>
+          {(!maasOnly || accountStatus?.signedIn) && (
+            <div className="otv-row1-spend-block">
+              <div className="otv-row1-billing-head">
+                <span className="otv-row1-spend-label">{t.workspace.projectSpendLabel}</span>
+                <span data-testid="canvas-popover-project-spend" className="otv-row1-spend-value">
+                  {formatUsd(projectSpendUsd)}
+                </span>
+              </div>
+              <span className="otv-subtle otv-row1-billing-meta">{t.workspace.projectSpendHint}</span>
             </div>
-            <span className="otv-subtle otv-row1-billing-meta">{t.workspace.projectSpendHint}</span>
-          </div>
+          )}
 
           <div className="otv-row1-billing-actions">
             <Button

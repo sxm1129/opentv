@@ -1,6 +1,8 @@
 import { LOGIN_ERRORS } from '../../shared/account-login.ts';
 import { BRAND } from '../../shared/brand.ts';
+import { maasOnlyAccountDisabledMessage } from '../../shared/maas-mode.ts';
 import { KeychainUnavailableError } from '../providers/desktop-secrets.ts';
+import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { authorizationUrl, isLoginPending } from '../providers/opendesign.ts';
 import type { McpDeps } from './tools.ts';
 
@@ -53,6 +55,9 @@ export async function accountResult(deps: McpDeps, login: boolean) {
     providers.listProviderDiagnostics(),
   ]).catch(error => {
     if (error instanceof KeychainUnavailableError) throw error;
+    if (error instanceof MissingProviderCredentialsError && error.message === maasOnlyAccountDisabledMessage()) {
+      throw new Error(error.message);
+    }
     throw new Error(zh
       ? `本地 OpenDesign 账号服务不可用，请检查 vela 和 ${BRAND.displayName} 配置后重试。`
       : `Local OpenDesign account service unavailable. Check vela and your ${BRAND.displayName} configuration, then retry.`);

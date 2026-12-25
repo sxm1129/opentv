@@ -90,6 +90,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       const args = command === 'model' ? ['model', 'list', '--modality', 'image'] : ['template', 'list'];
       const { stdout } = await cliProcess(cwd, [...args, '--local'], {
         OPENTV_TEMPLATES_PATH: templatesPath, OPENTV_CONFIG_PATH: configPath,
+        ...(command === 'model' ? { OPENTV_TEST_MODE: '1' } : {}),
       });
       t.diagnostic(`${command} list stdout: ${Buffer.byteLength(stdout)} bytes`);
       const { ok, data } = JSON.parse(stdout);
