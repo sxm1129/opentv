@@ -25,7 +25,8 @@ import {
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
 import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
 import { mediaRequest, missingMediaModel, type MediaRequest } from '../providers/media-model.ts';
-import type { ProviderService } from '../providers/store.ts';
+import { MissingProviderCredentialsError, ModelUnavailableError, ProviderService } from '../providers/store.ts';
+import { ProjectStore, type CanvasWriteOptions } from './store.ts';
 
 export interface BlockedNode {
   nodeId: string;
@@ -367,11 +368,13 @@ export async function bindNewNodeModel(
   options: { autoSelectVoice?: boolean; signal?: AbortSignal },
 ) {
   const routing = await loadGraphModels(service, [{ ...dataPatch, type: nodeType }]);
+  const requestedModel = typeof dataPatch.model === 'string' ? dataPatch.model.trim() : '';
+  const requestedProvider = typeof dataPatch.providerId === 'string' ? dataPatch.providerId.trim() : '';
   const binding = await service.resolveNodeModelBinding({
     graphMedia: routing?.select,
     nodeType,
-    model: typeof dataPatch.model === 'string' ? dataPatch.model : undefined,
-    providerId: typeof dataPatch.providerId === 'string' ? dataPatch.providerId : undefined,
+    model: requestedModel || undefined,
+    providerId: requestedProvider || undefined,
     mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined,
     audioTrackKind: audioTrackForBinding(dataPatch),
     aspectRatio: dataPatch.aspectRatio,
@@ -392,6 +395,15 @@ export async function bindNewNodeModel(
     if (binding.reconciledParams) Object.assign(dataPatch, binding.reconciledParams);
   }
   if (nodeType === 'audio' && (binding.model || binding.providerId)) routing?.bind(nodeType, dataPatch, false);
+  if (nodeType === 'image') {
+    await reconcileAiapbotImageAspect(service, undefined, dataPatch, dataPatch.aspectRatio !== undefined, options.signal);
+  }
+  if (requestedModel) {
+    await assertAiapbotBoundModel(
+      service, nodeType, requestedModel, requestedProvider || undefined, options.signal,
+      { mode: typeof dataPatch.mode === 'string' ? dataPatch.mode : undefined, audioTrackKind: audioTrackForBinding(dataPatch) },
+    );
+  }
   if (options.autoSelectVoice && nodeType === 'audio' &&
       canonicalizeAudioRequest(dataPatch.mode, dataPatch.audioTrackKind) === 'text-to-speech') {
     const { model } = await service.resolveModel(dataPatch.model, 'audio', dataPatch.providerId, options.signal, {
@@ -414,6 +426,30 @@ export function selectQuickVoice(model: ModelDescriptor, data: Partial<CanvasNod
     throw new Error(`Unsupported voice "${state.requested}" for ${model.id}. Supported voices: ${state.voices.join(', ')}`);
   }
   return state.voice ?? (!state.requested ? resolveSpeechVoice(model, state.voices[0]) : undefined);
+}
+
+export async function reconcileAiapbotImageAspect(
+  service: ProviderService,
+  current: Partial<CanvasNodeData> | undefined,
+  patch: Partial<CanvasNodeData>,
+  explicitAspect: boolean,
+  signal?: AbortSignal,
+) {
+  if (explicitAspect || patch.mode === 'upscale' || current?.mode === 'upscale') return;
+  const modelId = (typeof patch.model === 'string' ? patch.model : current?.model)?.trim() || '';
+  const providerId = (typeof patch.providerId === 'string' ? patch.providerId : current?.providerId)?.trim() || '';
+  if (!(providerId === 'aiapbot' || modelId.toLowerCase().startsWith('lf/'))) return;
+  const aspect = patch.aspectRatio ?? current?.aspectRatio;
+  try {
+    const { model } = await service.resolveModel(modelId || undefined, 'image', providerId || undefined, signal, {
+      mode: typeof patch.mode === 'string' ? patch.mode : current?.mode,
+    });
+    const allowed = model.capabilities?.aspectRatios;
+    if (allowed?.length === 1 && allowed[0] === 'auto' && aspect !== 'auto') patch.aspectRatio = 'auto';
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+    if (!(error instanceof MissingProviderCredentialsError) && !(error instanceof ModelUnavailableError)) throw error;
+  }
 }
 
 export function audioTrackForBinding(data: Record<string, unknown>): CanvasNodeData['audioTrackKind'] {
@@ -490,3 +526,213 @@ export function reconcileAudioNodeModelUpdate(
   }
   Object.assign(patch, speechVoicePatch(current, patch, target));
 }
+
+function aiapbotBindingModality(nodeType: NodeType): ModelModality | undefined {
+  if (nodeType === 'image' || nodeType === 'video' || nodeType === 'audio' || nodeType === 'text') return nodeType;
+  if (nodeType === 'script' || nodeType === 'director') return 'text';
+}
+
+function isUnavailableTemplateBinding(error: unknown) {
+  return error instanceof ModelUnavailableError || error instanceof MissingProviderCredentialsError;
+}
+
+async function applyAiapbotTemplateModel(
+  service: ProviderService,
+  node: CanvasNode,
+  model: ModelDescriptor,
+  providerId: string,
+  mode?: string,
+) {
+  node.data.model = model.id;
+  node.data.providerId = providerId;
+  if (mode && !node.data.mode) node.data.mode = mode;
+  if (node.type === 'image' || node.type === 'video') {
+    Object.assign(node.data, reconcileNodeParamsForModel(node.type, node.data, model));
+  }
+  if (node.type === 'image') await reconcileAiapbotImageAspect(service, undefined, node.data, false);
+  if (node.type === 'audio') {
+    const voice = selectQuickVoice(model, { ...node.data, voiceId: undefined, speakerVoice: undefined });
+    if (voice) {
+      node.data.voiceId = voice;
+      node.data.speakerVoice = voice;
+    } else {
+      delete node.data.voiceId;
+      delete node.data.speakerVoice;
+    }
+  }
+}
+
+export async function rebindUnavailableTemplateModels(
+  service: ProviderService,
+  nodes: CanvasNode[],
+): Promise<boolean> {
+  const providers = await service.listProviders();
+  if (!providers.some((provider) => provider.kind === 'aiapbot' && provider.enabled && provider.hasApiKey)) {
+    return false;
+  }
+  let changed = false;
+  for (const node of nodes) {
+    const modality = aiapbotBindingModality(node.type);
+    const requested = node.data.model?.trim() ?? '';
+    if (!modality || !requested) continue;
+    if (node.data.providerId === 'aiapbot' || requested.toLowerCase().startsWith('lf/')) continue;
+    const mode = node.data.mode?.trim() || inferModeFromModelId(modality, requested);
+    try {
+      const resolved = await service.resolveModel(requested, modality, node.data.providerId, undefined, {
+        mode, audioTrackKind: node.data.audioTrackKind,
+      });
+      if (resolved.provider.kind === 'aiapbot' && (resolved.model.id !== requested || node.data.providerId !== resolved.provider.id)) {
+        await applyAiapbotTemplateModel(service, node, resolved.model, resolved.provider.id, mode);
+        changed = true;
+      }
+      continue;
+    } catch (error) {
+      if (!isUnavailableTemplateBinding(error)) throw error;
+    }
+    try {
+      const binding = await service.resolveNodeModelBinding({
+        nodeType: node.type,
+        mode,
+        audioTrackKind: node.data.audioTrackKind,
+        aspectRatio: node.data.aspectRatio,
+        resolution: node.data.resolution,
+        durationSec: node.data.durationSec,
+        initializeVoice: node.type === 'audio',
+      });
+      if (!binding.model) continue;
+      if (binding.reconciledParams) Object.assign(node.data, binding.reconciledParams);
+      const { model, provider } = await service.resolveModel(binding.model, modality, binding.providerId, undefined, {
+        mode: node.data.mode ?? mode, audioTrackKind: node.data.audioTrackKind,
+      });
+      await applyAiapbotTemplateModel(service, node, model, provider.id, mode);
+      changed = true;
+    } catch (error) {
+      if (!isUnavailableTemplateBinding(error)) throw error;
+    }
+  }
+  return changed;
+}
+
+export async function assertAiapbotBoundModel(
+  service: ProviderService,
+  nodeType: NodeType,
+  model: string | undefined,
+  providerId: string | undefined,
+  signal?: AbortSignal,
+  context?: { mode?: string; audioTrackKind?: CanvasNodeData['audioTrackKind'] },
+) {
+  const requestedModel = model?.trim() ?? '';
+  const requestedProvider = providerId?.trim() ?? '';
+  const modality = aiapbotBindingModality(nodeType);
+  if (!requestedModel || !modality) return;
+  if (!(requestedProvider === 'aiapbot' || requestedModel.toLowerCase().startsWith('lf/'))) return;
+  try {
+    await service.resolveModel(requestedModel, modality, requestedProvider || undefined, signal, context);
+  } catch (error) {
+    if (error instanceof ModelUnavailableError) {
+      throw new ModelUnavailableError(error.modelId, `Aiapbot model ${error.modelId} is not available. Choose an available Aiapbot model.`);
+    }
+    throw error;
+  }
+}
+
+let aiapbotBindingGuardInstalled = false;
+const knownProviderServices = new Set<ProviderService>();
+
+function rememberProviderService(service: ProviderService) {
+  knownProviderServices.add(service);
+}
+
+async function readyAiapbotService(): Promise<ProviderService | undefined> {
+  for (const service of knownProviderServices) {
+    const providers = await service.listProviders();
+    if (providers.some((provider) => provider.kind === 'aiapbot' && provider.enabled && provider.hasApiKey)) {
+      return service;
+    }
+  }
+}
+
+async function assertCanvasAiapbotModelChanges(
+  store: ProjectStore,
+  projectId: string,
+  canvasId: string | undefined,
+  nextNodes: CanvasNode[] | undefined,
+) {
+  if (!nextNodes) return;
+  const service = await readyAiapbotService();
+  if (!service) return;
+  const current = await store.getCanvas(projectId, canvasId);
+  const previous = new Map(current.nodes.map((node) => [node.id, node]));
+  for (const node of nextNodes) {
+    const before = previous.get(node.id);
+    if (before && before.data.model === node.data.model && before.data.providerId === node.data.providerId) continue;
+    await assertAiapbotBoundModel(
+      service, node.type, node.data.model, node.data.providerId, undefined,
+      { mode: node.data.mode, audioTrackKind: node.data.audioTrackKind },
+    );
+  }
+}
+
+async function assertNewCanvasAiapbotModels(nodes: CanvasNode[] | undefined) {
+  if (!nodes?.length) return;
+  const service = await readyAiapbotService();
+  if (!service) return;
+  for (const node of nodes) {
+    await assertAiapbotBoundModel(
+      service, node.type, node.data.model, node.data.providerId, undefined,
+      { mode: node.data.mode, audioTrackKind: node.data.audioTrackKind },
+    );
+  }
+}
+
+export function installAiapbotBindingGuard() {
+  if (aiapbotBindingGuardInstalled) return;
+  aiapbotBindingGuardInstalled = true;
+  const originalBinding = ProviderService.prototype.resolveNodeModelBinding;
+  ProviderService.prototype.resolveNodeModelBinding = async function (input) {
+    rememberProviderService(this);
+    const result = await originalBinding.call(this, input);
+    await assertAiapbotBoundModel(
+      this, input.nodeType, result.model ?? input.model, result.providerId ?? input.providerId, undefined,
+      { mode: input.mode, audioTrackKind: input.audioTrackKind },
+    );
+    return result;
+  };
+  const originalList = ProviderService.prototype.listProviders;
+  ProviderService.prototype.listProviders = async function () {
+    rememberProviderService(this);
+    return originalList.call(this);
+  };
+  const originalUpsert = ProviderService.prototype.upsertProvider;
+  ProviderService.prototype.upsertProvider = async function (input) {
+    rememberProviderService(this);
+    return originalUpsert.call(this, input);
+  };
+  const originalMutate = ProjectStore.prototype.mutateCanvas;
+  ProjectStore.prototype.mutateCanvas = async function <T>(
+    projectId: string,
+    canvasId: string | undefined,
+    mutator: (canvas: CanvasDocument) => Promise<{
+      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>>;
+      meta: T;
+    }> | {
+      patch: Partial<Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'viewport' | 'consistencyLock'>>;
+      meta: T;
+    },
+    options?: CanvasWriteOptions,
+  ) {
+    const wrapped = async (canvas: CanvasDocument) => {
+      const result = await mutator(canvas);
+      await assertCanvasAiapbotModelChanges(this, projectId, canvas.id, result.patch.nodes);
+      return result;
+    };
+    return originalMutate.call(this, projectId, canvasId, wrapped, options) as Promise<{ canvas: CanvasDocument; meta: T }>;
+  };
+  const originalCreate = ProjectStore.prototype.createCanvas;
+  ProjectStore.prototype.createCanvas = async function (projectId, input = {}) {
+    if (!input.preserveLipsyncConflicts) await assertNewCanvasAiapbotModels(input.nodes);
+    return originalCreate.call(this, projectId, input);
+  };
+}
+
+installAiapbotBindingGuard();

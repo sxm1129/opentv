@@ -87,7 +87,8 @@ export async function sealProvider(provider: StoredProvider, box: SecretBox): Pr
 export async function openProvider(provider: StoredProvider, box?: SecretBox, allowPartial = false): Promise<ProviderConfig> {
   if (!hasEncryptedKey(provider)) return provider;
   const { encryptedApiKey, ...rest } = provider;
-  if (!box) return rest; // CLI can use environment keys but never sees ciphertext as an API key.
+  // CLI can use environment keys but never sees ciphertext as an API key.
+  if (!box) return { ...rest, credentialError: 'KEYCHAIN_UNAVAILABLE' };
   let decoded;
   try {
     decoded = await openCredential<{ apiKey: string }>(box, encryptedApiKey!, scope(provider));

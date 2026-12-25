@@ -84,6 +84,19 @@ export function byokRejectionState(error: unknown, hasVideoOrder: boolean): { re
   return { rejected, code: error.code };
 }
 
+export class AiapbotImageAspectError extends Error {
+  readonly code = 'aiapbot_aspect_unsupported';
+  readonly modelId: string;
+  readonly aspectRatio: string;
+
+  constructor(modelId: string, aspectRatio: string) {
+    super(`Aiapbot image model ${modelId} does not support aspect ratio ${aspectRatio}. Use auto or a supported ratio.`);
+    this.name = 'AiapbotImageAspectError';
+    this.modelId = modelId;
+    this.aspectRatio = aspectRatio;
+  }
+}
+
 export class VideoRecoveryAccessError extends Error {
   readonly status: 401 | 403;
 

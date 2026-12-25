@@ -309,7 +309,7 @@ Read assets/scripts/, cast distinct character voices, generate panels with gpt-i
 
 </details>
 
-> OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
+> OpenTV charges zero software subscription fees. Add your own keys under **Settings → Providers** (Aiapbot/MaaS, AtlasCloud, Fal, WaveSpeed, OpenRouter, OpenAI-compatible) or sign in to **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_en)**.
 
 ### 3. Automated Production Loop
 
@@ -431,7 +431,7 @@ Exposes full headless control via managed Stdio (`~/.opentv/run-mcp.mjs`) or Str
 | --- | --- | --- |
 | **Studio UI** | React 19, TypeScript 5.9, Vite 6, `@xyflow/react`, Zustand | [`web/src/App.tsx`](web/src/App.tsx) · [`CanvasWorkspace.tsx`](web/src/components/canvas/CanvasWorkspace.tsx) |
 | **Backend & FFmpeg** | Node.js 22.19+, Hono 5, SSE, FFmpeg / FFprobe | [`server/index.ts`](server/index.ts) · [`server/media/ffmpeg.ts`](server/media/ffmpeg.ts) |
-| **Model Gateway** | OpenDesign Go (`vela`) + AtlasCloud / Fal / WaveSpeed | [`server/providers/`](server/providers/) · [`shared/model-presets.ts`](shared/model-presets.ts) |
+| **Model Gateway** | OpenDesign Go (`vela`) + Aiapbot/MaaS / AtlasCloud / Fal / WaveSpeed | [`server/providers/`](server/providers/) · [`shared/model-presets.ts`](shared/model-presets.ts) |
 | **MCP & Desktop** | `@modelcontextprotocol/sdk` + Electron Sidecar | [`mcp/index.ts`](mcp/index.ts) · [`desktop/src/main.ts`](desktop/src/main.ts) |
 
 <a id="community"></a>

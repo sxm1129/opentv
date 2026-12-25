@@ -1,3 +1,4 @@
+import { AiapbotPortalLink } from '../common/AiapbotPortalLink';
 import { ModalDialog, ModalTitle } from './ModalDialog';
 import { useEffect, useState } from 'react';
 import RiCloseLine from 'open-design-ui/icons/close-line';
@@ -393,6 +394,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   : failedModels ? t.agentFeedback.modelsFailed
                   : loadingModels ? t.app.loading : t.app.modelSelectionUnavailable
                 : modalSubtitle}</p>
+            {providerName === 'Aiapbot' && !isSignedIn && <AiapbotPortalLink />}
           </div>
           <IconButton
             type="button"

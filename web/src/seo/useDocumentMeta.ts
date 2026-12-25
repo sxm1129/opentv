@@ -76,8 +76,8 @@ export function useDocumentMeta(): void {
     } else if (route === 'settings') {
       title = isZh ? `设置中心 · ${BRAND.displayName} 无限画布视频工作站` : `Settings · ${BRAND.displayName} AI Video Studio`;
       description = isZh
-        ? `在 ${BRAND.displayName} 设置中心配置 OpenDesign 云端账号、AtlasCloud / Fal / WaveSpeed 等多模态供应商、本地 Codex / Antigravity / Claude Code Agent 与 MCP 连接。`
-        : `Configure OpenDesign Cloud sign-in, BYOK multimodal providers (AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in ${BRAND.displayName}.`;
+        ? `在 ${BRAND.displayName} 设置中心配置 OpenDesign 云端账号、Aiapbot/MaaS / AtlasCloud / Fal / WaveSpeed 等多模态供应商、本地 Codex / Antigravity / Claude Code Agent 与 MCP 连接。`
+        : `Configure OpenDesign Cloud sign-in, BYOK multimodal providers (Aiapbot/MaaS, AtlasCloud, Fal, WaveSpeed), local Agents (Codex, Antigravity, Claude Code), and MCP tools in ${BRAND.displayName}.`;
     } else {
       const tabTitlesZh: Record<string, string> = {
         home: `${BRAND.displayName} — 开源 AI 短剧、漫剧与无限画布视频工作站 | Open-Source Alternative to Higgsfield & LibTV`,

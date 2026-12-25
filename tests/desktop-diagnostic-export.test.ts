@@ -12,7 +12,7 @@ test('diagnostic export loads on demand, handles a missing chunk before promptin
   const file = join(root, '诊断 export.zip');
   const electron = 'data:text/javascript,' + encodeURIComponent(`
     import { EventEmitter } from 'node:events';
-    export const app = Object.assign(new EventEmitter(), { whenReady: async () => {}, getVersion: () => '1.0.0' });
+    export const app = Object.assign(new EventEmitter(), { whenReady: async () => {}, getVersion: () => '1.0.0', getPath: () => '/tmp' });
     export const crashReporter = { start() {} };
     export const dialog = {}, powerMonitor = {}, shell = {};
     export const session = { defaultSession: { fetch: async () => new Response(null, { status: 200 }) } };

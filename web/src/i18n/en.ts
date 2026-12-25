@@ -394,7 +394,7 @@ export const en = {
     scrollbarAlways: 'Always Visible',
     scrollbarHidden: 'Hidden',
     themeLabel: 'Appearance Theme',
-    languageLabel: 'Display Language', aiapbotBaseUrlFixed: 'This base URL is fixed for Aiapbot.', aiapbotModeUnsupported: 'This model does not support this mode.',
+    languageLabel: 'Display Language', aiapbotBaseUrlFixed: 'This base URL is fixed for Aiapbot.', aiapbotModeUnsupported: 'This model does not support this mode.', aiapbotOpenPortal: 'Open MaaS Portal',
     configureKey: 'Configure Key',
     seePortal: 'See Portal',
     byokAuthFailed: 'API key is invalid or unauthorized. Check Settings → Model Providers.',

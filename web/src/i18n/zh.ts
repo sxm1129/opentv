@@ -393,7 +393,7 @@ export const zh = {
     scrollbarAlways: '始终显示',
     scrollbarHidden: '关闭',
     themeLabel: '界面主题',
-    languageLabel: '界面语言', aiapbotBaseUrlFixed: 'Aiapbot 的接口地址已固定，不能修改。', aiapbotModeUnsupported: '当前模型不支持此模式。',
+    languageLabel: '界面语言', aiapbotBaseUrlFixed: 'Aiapbot 的接口地址已固定，不能修改。', aiapbotModeUnsupported: '当前模型不支持此模式。', aiapbotOpenPortal: '打开 MaaS 控制台',
     configureKey: '配置密钥',
     seePortal: '以 Portal 为准',
     byokAuthFailed: 'API Key 无效或未授权，请在「设置 → 模型服务」核对。',

@@ -5,7 +5,8 @@ import {
   OpenDesignMediaError,
   createOpenDesignTaskFailureError,
 } from '../server/providers/opendesign.ts';
-import { ProviderRequestError } from '../server/providers/errors.ts';
+import { AiapbotImageAspectError, ProviderRequestError } from '../server/providers/errors.ts';
+import { ModelUnavailableError } from '../server/providers/store.ts';
 import { mutationMessage, toolFailure } from '../server/mcp/tool-failure.ts';
 import { classifyNodeError } from '../web/src/utils/monetization.ts';
 import {
@@ -388,6 +389,32 @@ describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projec
     assert.equal('aiapbotH3Price' in enDict.settings, false);
     assert.equal(enDict.settings.seePortal, 'See Portal');
     assert.equal(zhDict.settings.seePortal, '以 Portal 为准');
+    assert.equal(enDict.settings.aiapbotOpenPortal, 'Open MaaS Portal');
+    assert.equal(zhDict.settings.aiapbotOpenPortal, '打开 MaaS 控制台');
+    assert.equal(
+      formatUserError('Aiapbot result host did not resolve to a public address.', 'en-US'),
+      'Aiapbot result download was blocked. Check the system proxy and retry.',
+    );
+    assert.equal(
+      formatUserError('Aiapbot result host did not resolve to a public address.', 'zh-CN'),
+      'Aiapbot 结果下载被拦截，请检查系统代理后重试。',
+    );
+    assert.equal(
+      formatUserError('Aiapbot image model lf/gpt-image-2 does not support aspect ratio 9:16. Use auto or a supported ratio.', 'en-US', { context: 'node' }),
+      'lf/gpt-image-2 does not support aspect ratio 9:16. Use auto or a supported ratio.',
+    );
+    assert.equal(
+      formatUserError('Aiapbot image model lf/gpt-image-2 does not support aspect ratio 9:16. Use auto or a supported ratio.', 'zh-CN', { context: 'node' }),
+      'lf/gpt-image-2 不支持画幅 9:16。请改用 auto 或该模型支持的画幅。',
+    );
+    assert.equal(
+      formatUserError('Aiapbot catalog does not list this model, so it was not sent to another provider.', 'en-US', { context: 'node' }),
+      'Aiapbot is not available. Choose an available Aiapbot model.',
+    );
+    assert.equal(
+      formatUserError('Aiapbot model lf/voxcpm2 is not available. Choose an available Aiapbot model.', 'zh-CN', { context: 'node' }),
+      'lf/voxcpm2 当前不可用。请改选可用的 Aiapbot 模型。',
+    );
     assert.ok(enDict.settings.configureKey);
   });
 
@@ -409,5 +436,27 @@ describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projec
     const openMsg = mutationMessage(openErr, 'check_state', false);
     assert.match(openMsg, /vid-9/);
     assert.equal(toolFailure(openErr, openMsg, {}).structuredContent?.taskId, 'vid-9');
+  });
+
+  it('keeps the Aiapbot unsupported aspect-ratio reason on MCP mutations', () => {
+    const err = new AiapbotImageAspectError('lf/gpt-image-2', '9:16');
+    assert.equal(mutationMessage(err, 'check_state', false), err.message);
+    assert.deepEqual(toolFailure(err, err.message, { retryable: false }).structuredContent, {
+      retryable: false, error: err.message, code: 'aiapbot_aspect_unsupported',
+      modelId: 'lf/gpt-image-2', aspectRatio: '9:16',
+    });
+    assert.equal(mutationMessage(new Error(err.message), 'check_state', false),
+      'The operation failed. Check the job and provider status before submitting again. Do not retry automatically.');
+  });
+
+  it('keeps the Aiapbot unavailable-model reason on MCP mutations', () => {
+    const err = new ModelUnavailableError('lf/voxcpm2', 'Aiapbot catalog does not list this model, so it was not sent to another provider.');
+    const msg = mutationMessage(err, 'check_state', false);
+    assert.equal(msg, 'Aiapbot model lf/voxcpm2 is not available. Choose an available Aiapbot model.');
+    assert.deepEqual(toolFailure(err, msg, { retryable: false }).structuredContent, {
+      retryable: false, error: msg, code: 'model_unavailable', modelId: 'lf/voxcpm2',
+    });
+    const hidden = new ModelUnavailableError('private-model', 'private-provider-output');
+    assert.equal(mutationMessage(hidden, 'check_state', false), 'Select an available model or switch workspaces.');
   });
 });

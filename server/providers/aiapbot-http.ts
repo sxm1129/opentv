@@ -244,7 +244,11 @@ export async function downloadResult(
         throw httpError(error.status, error.safeDetail, apiKey, prompt, taskId);
       }
       if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
-        throw new Error('Aiapbot result URL must be a public https address.');
+        let publicHttps = false;
+        try { publicHttps = new URL(url).protocol === 'https:'; } catch { publicHttps = false; }
+        throw new Error(publicHttps
+          ? 'Aiapbot result host did not resolve to a public address.'
+          : 'Aiapbot result URL must be a public https address.');
       }
     }
     throw error;
@@ -293,12 +297,21 @@ export async function imageBuffers(
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const { b64_json: base64, url } = item as Record<string, unknown>;
+    const href = typeof url === 'string' ? url.trim() : '';
+    let image: { buffer: Buffer; mimeType: string } | undefined;
     if (typeof base64 === 'string' && base64.trim()) {
-      out.push(await checkedImage(decodeBoundedBase64(base64, SAFE_DOWNLOAD_LIMITS.image), signal));
-    } else if (typeof url === 'string' && url.trim()) {
-      const { buffer } = await downloadResult(request, url.trim(), apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image, taskId);
-      out.push(await checkedImage(buffer, signal));
+      try {
+        image = await checkedImage(decodeBoundedBase64(base64, SAFE_DOWNLOAD_LIMITS.image), signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!href) throw error;
+      }
     }
+    if (!image && href) {
+      const { buffer } = await downloadResult(request, href, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.image, taskId);
+      image = await checkedImage(buffer, signal);
+    }
+    if (image) out.push(image);
   }
   // No outputs yet is normal for a queued task. A partial batch must not release its ID.
   if (out.length && out.length !== items.length) throw new Error('Aiapbot returned an incomplete image batch.');

@@ -7,6 +7,11 @@ export const enByokErrors = {
   byokForbidden: 'Provider denied access for this key or model. Check Settings → Model Providers.',
   providerBillingOpen: 'Task may still be billing. Check the original task status before resubmitting.',
   timeoutCheckTask: 'Generation timed out. Check task status before resubmitting if a job may have been accepted.',
+  aiapbotDownloadBlocked: 'Aiapbot result download was blocked. Check the system proxy and retry.',
+  aiapbotAspectUnsupported: (model: string, aspect: string) =>
+    `${model} does not support aspect ratio ${aspect}. Use auto or a supported ratio.`,
+  aiapbotModelUnavailable: (model: string) =>
+    `${model} is not available. Choose an available Aiapbot model.`,
 };
 
 export const zhByokErrors: typeof enByokErrors = {
@@ -15,6 +20,11 @@ export const zhByokErrors: typeof enByokErrors = {
   byokForbidden: '供应商拒绝访问当前密钥或模型，请在「设置 → 模型服务」核对权限。',
   providerBillingOpen: '任务可能仍在计费或处理中，请先查询原任务状态，避免重复下单。',
   timeoutCheckTask: '生成超时；若任务已被受理，请先确认原任务状态后再重试。',
+  aiapbotDownloadBlocked: 'Aiapbot 结果下载被拦截，请检查系统代理后重试。',
+  aiapbotAspectUnsupported: (model: string, aspect: string) =>
+    `${model} 不支持画幅 ${aspect}。请改用 auto 或该模型支持的画幅。`,
+  aiapbotModelUnavailable: (model: string) =>
+    `${model} 当前不可用。请改选可用的 Aiapbot 模型。`,
 };
 
 export function byokErrorCopy(locale: Locale) {

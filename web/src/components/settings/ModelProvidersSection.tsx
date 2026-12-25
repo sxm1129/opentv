@@ -9,6 +9,7 @@ import RiEyeOffLine from 'open-design-ui/icons/eye-off-line';
 import RiFilter3Line from 'open-design-ui/icons/filter-3-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { SettingsSearch } from './SettingsSearch';
+import { AiapbotPortalLink } from '../common/AiapbotPortalLink';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -26,7 +27,6 @@ import { ModelAvatar, ProviderAvatar } from '../common/BrandIcons';
 import { TextTargetLabel, useTextTarget } from '../agent/TextService';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
-
 const MODEL_BATCH_SIZE = 100;
 
 type ModalityFilter = 'all' | ModelModality;
@@ -836,7 +836,6 @@ export function ModelProvidersSection() {
                           />
                         </div>
                       </label>
-
                       <label className="otv-sc-field">
                         <span className="otv-sc-field-label">Base URL{activeProvider.kind === 'aiapbot' ? ` · ${t.settings.aiapbotBaseUrlFixed}` : ''}</span>
                         <input
@@ -847,6 +846,7 @@ export function ModelProvidersSection() {
                           placeholder="https://api.example.com/v1"
                         />
                       </label>
+                      {activeProvider.kind === 'aiapbot' && <AiapbotPortalLink />}
                     </div>
 
                     {!isBuiltinProvider(activeProvider.id) && (

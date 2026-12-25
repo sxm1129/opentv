@@ -9,6 +9,12 @@ import { VideoRecoveryAccessError } from './errors.ts';
 const IN_PROGRESS = new Set(['queued', 'running', 'processing', 'pending']);
 const SUCCESS = new Set(['succeeded']);
 const TERMINAL = new Set(['failed', 'cancelled', 'canceled']);
+/** Image jobs poll for 180s; recover needs that budget plus download time. */
+export const AIAPBOT_IMAGE_RECOVER_TIMEOUT_MS = 240_000;
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+}
 const imageTaskKeys = new WeakMap<Map<string, Promise<string>>, Map<string, Set<string>>>();
 
 export function recordImageTaskKey(accepted: Map<string, Promise<string>>, taskId: string, key: string) {
@@ -42,39 +48,52 @@ export async function recoverAiapbotImage(
   if (!key) throw new VideoRecoveryAccessError(401);
   if (accountHash(key) !== order.accountHash) throw new VideoRecoveryAccessError(403);
   const request = options.request ?? fetch;
-  const signal = options.signal ?? AbortSignal.timeout(60_000);
-  const response = await request(`${AIAPBOT_BASE_URL}/images/jobs/${encodeURIComponent(order.taskId)}`, {
-    method: 'GET', headers: aiapbotHeaders(key, true), signal,
-  });
-  if (!response.ok) {
-    await cancelResponseBody(response);
-    if (response.status === 402) throw aiapbotPortalError(order.taskId);
-    if (order.status !== 'succeeded') await update('pending');
-    return undefined;
-  }
-  const body = await readJson(response, key);
-  const status = readStatus(body).trim().toLowerCase();
-  if (TERMINAL.has(status)) {
-    await update('failed');
-    return undefined;
-  }
-  if (IN_PROGRESS.has(status)) {
-    if (order.status !== 'succeeded') await update('pending');
-    return undefined;
-  }
-  if (SUCCESS.has(status)) {
-    await update('succeeded');
-    const outputs = await imageBuffers(options.request, body, key, signal, undefined, order.taskId);
-    if (!outputs.length) throw new Error('Aiapbot image job succeeded without image data.');
-    return outputs;
-  }
-  if (!status) {
-    const outputs = await imageBuffers(options.request, body, key, signal, undefined, order.taskId);
-    if (outputs.length) {
-      await update('succeeded');
+  const signal = options.signal ?? AbortSignal.timeout(AIAPBOT_IMAGE_RECOVER_TIMEOUT_MS);
+  let current = order.status;
+  const mark = async (next: 'succeeded' | 'failed' | 'pending') => {
+    current = next;
+    await update(next);
+  };
+  try {
+    const response = await request(`${AIAPBOT_BASE_URL}/images/jobs/${encodeURIComponent(order.taskId)}`, {
+      method: 'GET', headers: aiapbotHeaders(key, true), signal,
+    });
+    if (!response.ok) {
+      await cancelResponseBody(response);
+      if (response.status === 402) throw aiapbotPortalError(order.taskId);
+      if (current !== 'succeeded') await mark('pending');
+      return undefined;
+    }
+    const body = await readJson(response, key);
+    const status = readStatus(body).trim().toLowerCase();
+    if (TERMINAL.has(status)) {
+      await mark('failed');
+      return undefined;
+    }
+    if (IN_PROGRESS.has(status)) {
+      if (current !== 'succeeded') await mark('pending');
+      return undefined;
+    }
+    if (SUCCESS.has(status)) {
+      await mark('succeeded');
+      const outputs = await imageBuffers(options.request, body, key, signal, undefined, order.taskId);
+      if (!outputs.length) throw new Error('Aiapbot image job succeeded without image data.');
       return outputs;
     }
+    if (!status) {
+      const outputs = await imageBuffers(options.request, body, key, signal, undefined, order.taskId);
+      if (outputs.length) {
+        await mark('succeeded');
+        return outputs;
+      }
+    }
+    if (current !== 'succeeded') await mark('pending');
+    return undefined;
+  } catch (error) {
+    if (signal.aborted || isAbortError(error)) {
+      if (current !== 'succeeded') await mark('pending');
+      return undefined;
+    }
+    throw error;
   }
-  if (order.status !== 'succeeded') await update('pending');
-  return undefined;
 }

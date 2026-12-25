@@ -577,3 +577,25 @@ test('S03 R1: concurrent beforeDispatch TOCTOU, accepted-hit onQueueState, succe
   assert.equal(rec.status, 'succeeded');
   assert.equal((await store.getProject(project.id)).videoOrders?.find(o => o.id === 'ord-ok')?.status, 'succeeded');
 });
+
+test('video recover timeout leaves a pending order recoverable instead of throwing', async () => {
+  const { AIAPBOT_VIDEO_RECOVER_TIMEOUT_MS } = await import('../server/providers/aiapbot-video-recovery.ts');
+  assert.equal(AIAPBOT_VIDEO_RECOVER_TIMEOUT_MS, 420_000);
+  const updates: string[] = [];
+  const order = {
+    taskId: 'vid-slow', workspaceId: AIAPBOT_ORDER_WORKSPACE, accountHash: aiapbotAccountHash(KEY), status: 'pending' as const,
+  };
+  const result = await recoverAiapbotVideo(order, KEY, async (status) => { updates.push(status); }, {
+    signal: AbortSignal.timeout(20),
+    request: async (_url, init) => {
+      await new Promise((_, reject) => {
+        const abort = () => reject(init?.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        if (init?.signal?.aborted) abort();
+        else init?.signal?.addEventListener('abort', abort, { once: true });
+      });
+      return new Response();
+    },
+  });
+  assert.equal(result, undefined);
+  assert.deepEqual(updates, ['pending']);
+});

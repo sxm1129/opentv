@@ -34,6 +34,7 @@ import type {
   ProjectAdaptationMeta,
   ProjectMetadata,
 } from '../../shared/types.ts';
+import { reconcileAiapbotCanvasImageAspects } from '../providers/aiapbot-canvas-aspect.ts';
 import { removeAssetThumbnails } from '../media/thumbnails.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import {
@@ -50,7 +51,6 @@ import {
 } from './schema.ts';
 
 export { buildAssetUrl };
-
 function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: CanvasEdge[] = []) {
   const nodes = new Map(next.nodes.map(node => [node.id, node]));
   const existing = new Map(previousEdges.map(edge => [edge.id, edge]));
@@ -77,13 +77,11 @@ function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: Canv
 function isPreviewMedia(kind: AssetKind) {
   return kind === 'image' || kind === 'audio' || kind === 'video';
 }
-
 async function hashFile(filename: string): Promise<string> {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(filename)) hash.update(chunk);
   return hash.digest('hex');
 }
-
 const ASSET_SUBDIRS = [
   'characters',
   'images',
@@ -1135,6 +1133,7 @@ export class ProjectStore {
     const updated: CanvasDocument = attachCanvasRevision({
       ...existing,
       ...patch,
+      ...(patch.nodes ? { nodes: reconcileAiapbotCanvasImageAspects(patch.nodes) } : {}),
       schemaVersion: PROJECT_SCHEMA_VERSION,
       id: existing.id,
       projectId: project.id,
@@ -1196,7 +1195,8 @@ export class ProjectStore {
         }
       });
       const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options);
-      return { canvas: updated, meta };
+      const saved = meta && typeof meta === 'object' && 'data' in meta && 'id' in meta && typeof meta.id === 'string' ? (updated.nodes.find((node) => node.id === meta.id) ?? meta) : meta;
+      return { canvas: updated, meta: saved as T };
     });
   }
 
@@ -1297,7 +1297,7 @@ export class ProjectStore {
         { nodes: [...canvas.nodes, node] },
         options,
       );
-      return { canvas: updated, node };
+      return { canvas: updated, node: updated.nodes.find((item) => item.id === id) ?? node };
     });
   }
 
@@ -1343,7 +1343,7 @@ export class ProjectStore {
         { nodes: canvas.nodes.map((n) => (n.id === nodeId ? updatedNode : n)) },
         options,
       );
-      return { canvas: updated, node: updatedNode };
+      return { canvas: updated, node: updated.nodes.find((item) => item.id === nodeId) ?? updatedNode };
     });
   }
 

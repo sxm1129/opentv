@@ -24,6 +24,7 @@ import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/op
 import { ProviderRequestError, VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
+import { installRunNodeErrorPersistence } from './preflight-node-error.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
 export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
@@ -198,6 +199,7 @@ export class HttpJobs {
   private closed = false;
 
   constructor(executor: WorkflowExecutor, limits: JobLimits = {}) {
+    installRunNodeErrorPersistence();
     this.executor = executor;
     this.limits = limits;
     executor.onForget = id => {

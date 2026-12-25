@@ -24,6 +24,7 @@ import { isPaidMultimodalPlan } from '@/utils/monetization';
 import { planLabel, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
+import { AiapbotPortalLink } from '../../common/AiapbotPortalLink';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
@@ -598,6 +599,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     <span>{t.settings.configureKey}</span>
                   </Button>
                 )}
+                {(data.errorCode === 'byok_insufficient_balance' || data.errorCode === 'provider_billing_open') &&
+                  (data.providerId === 'aiapbot' || /^lf\//i.test(data.model ?? '')) && <AiapbotPortalLink />}
               </div>
             )}
           </div>

@@ -29,6 +29,7 @@ import { VideoPendingError, VideoRecoveryAccessError } from '../server/providers
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import {
   AIAPBOT_BASE_URL,
+  AIAPBOT_PORTAL_URL,
   AIAPBOT_DEFAULT_AUDIO_MODEL,
   AIAPBOT_DEFAULT_IMAGE_MODEL,
   AIAPBOT_H3_PRICE_LABEL,
@@ -106,6 +107,7 @@ function provider(partial: Partial<ProviderConfig> & Pick<ProviderConfig, 'id' |
 }
 
 test('production manifest is video-only and aliases stay on confirmed ids', () => {
+  assert.equal(AIAPBOT_PORTAL_URL, 'https://maas.aiapbot.com');
   assert.deepEqual(AIAPBOT_PRODUCTION_MODELS.map((model) => model.id), ['lf/happywan', 'lf/minimax-h3']);
   assert.deepEqual(AIAPBOT_PRODUCTION_MODELS.map((model) => model.modality), ['video', 'video']);
   assert.equal(AIAPBOT_H3_PRICE_LABEL, PRICE);
@@ -116,7 +118,7 @@ test('production manifest is video-only and aliases stay on confirmed ids', () =
   ]);
   assert.equal(happywan().durationMin, 3);
   assert.equal(happywan().durationMax, 45);
-  assert.equal(happywan().pollBudgetMs, 240_000);
+  assert.equal(happywan().pollBudgetMs, 360_000);
   assert.equal(h3().pollBudgetMs, 360_000);
   for (const alias of ['alibaba/happywan', 'alibaba/happywan/image-to-video', 'alibaba/happywan/video-extend', 'opendesign:happywan', 'happywan', 'HAPPYWAN-2.2']) {
     assert.equal(aliasAiapbotModelId(alias), 'lf/happywan');
@@ -128,7 +130,7 @@ test('production manifest is video-only and aliases stay on confirmed ids', () =
   assert.equal(aliasAiapbotModelId('wan2.7-i2v'), undefined);
   assert.equal(defaultAiapbotVideoModelId('image-to-video'), 'lf/minimax-h3');
   assert.equal(defaultAiapbotVideoModelId('video-extend'), undefined);
-  assert.equal(AIAPBOT_DEFAULT_AUDIO_MODEL, 'lf/voxcpm2');
+  assert.equal(AIAPBOT_DEFAULT_AUDIO_MODEL, 'lf/cosyvoice-v3.5-flash');
   assert.equal(AIAPBOT_DEFAULT_IMAGE_MODEL, 'lf/minimax-h3-image-pro');
   const imageModels = ['lf/minimax-h3-image', AIAPBOT_DEFAULT_IMAGE_MODEL].map((id) => ({
     id, name: id, displayName: id, providerId: 'aiapbot', providerKind: 'aiapbot' as const,
@@ -138,12 +140,14 @@ test('production manifest is video-only and aliases stay on confirmed ids', () =
   const keyed = [{ id: 'aiapbot', kind: 'aiapbot' as const, enabled: true, apiKey: KEY }];
   assert.equal(selectMediaModel(imageModels, keyed, false, 'image', undefined, 'text-to-image')?.id, AIAPBOT_DEFAULT_IMAGE_MODEL);
   assert.equal(selectMediaModel(imageModels, keyed, false, 'image', undefined, 'image-to-image')?.id, AIAPBOT_DEFAULT_IMAGE_MODEL);
-  const audioModels = ['lf/cosyvoice-v3.5-flash', AIAPBOT_DEFAULT_AUDIO_MODEL].map((id) => ({
+  const audioModels = ['lf/qwen-audio-3.1-tts-plus', AIAPBOT_DEFAULT_AUDIO_MODEL].map((id) => ({
     id, name: id, displayName: id, providerId: 'aiapbot', providerKind: 'aiapbot' as const,
     modality: 'audio' as const, categories: ['TEXT-TO-SPEECH'], costTier: 'standard' as const,
     supportedModes: ['text-to-speech'], available: true,
   }));
   assert.equal(selectMediaModel(audioModels, keyed, false, 'audio', undefined, 'text-to-speech')?.id, AIAPBOT_DEFAULT_AUDIO_MODEL);
+  const liveAudioOnly = audioModels.filter((model) => model.id !== AIAPBOT_DEFAULT_AUDIO_MODEL);
+  assert.equal(selectMediaModel(liveAudioOnly, keyed, false, 'audio', undefined, 'text-to-speech')?.id, 'lf/qwen-audio-3.1-tts-plus');
   assert.equal(hasReadyAiapbotProvider([{ id: 'aiapbot', kind: 'aiapbot', enabled: true }]), false);
   assert.equal(hasReadyAiapbotProvider([{ id: 'aiapbot', kind: 'aiapbot', enabled: true, apiKey: 'k' }]), true);
 });
@@ -391,7 +395,7 @@ test('video result endpoint, poll 5xx, budget, and 402 stay bounded', async () =
     return Response.json({ id: 'job-slow', status: 'PENDING' });
   });
   const slowClock = clock();
-  slowClock.wait = async () => { slowClock.time = 240_001; };
+  slowClock.wait = async () => { slowClock.time = 360_001; };
   const timed: Array<{ waitTimedOut?: boolean | 'needs_reconciliation'; status?: string }> = [];
   await assert.rejects(
     () => generateAiapbotVideo({
@@ -696,7 +700,7 @@ test('recovery polls the saved task and result downloads do not send the key', a
         }),
         clock: clock(),
       }),
-      /public https/,
+      /public address/,
     );
   }
   const publicHost = await generateAiapbotVideo({
@@ -725,7 +729,7 @@ test('recovery polls the saved task and result downloads do not send the key', a
       }),
       clock: clock(),
     }),
-    /public https/,
+    /public address/,
   );
 });
 
@@ -893,7 +897,6 @@ test('workflow retries share an image task only within the original project, can
   for (const { project, canvas } of [first, other]) {
     await store.updateCanvas(project.id, canvas.id, { nodes: [node], edges: [] });
   }
-  const second = await store.createCanvas(first.project.id, { nodes: [node] });
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', mockFetch((url, init) => {
     if (url === `${AIAPBOT_BASE_URL}/models`) {
@@ -909,6 +912,7 @@ test('workflow retries share an image task only within the original project, can
     calls.push('resume');
     return Response.json({ status: 'succeeded', data: [{ b64_json: 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' }] });
   }));
+  const second = await store.createCanvas(first.project.id, { nodes: [node] });
   const run = () => executor.runNode(first.project.id, first.canvas.id, node.id);
   await assert.rejects(run(), /still billing/);
   await executor.runNode(first.project.id, second.id, node.id);

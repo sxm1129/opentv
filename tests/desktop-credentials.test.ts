@@ -47,6 +47,10 @@ test('desktop migrates once, binds the key to the endpoint and preserves it duri
   assert.equal(JSON.parse(disk).providers[0].encryptedApiKey, 'ciphertext-0');
   const cli = new ProviderService(file);
   assert.equal(await cli.getAgentProviderApiKey(provider), '');
+  const cliProvider = (await cli.listProviders()).find(p => p.id === provider.id)!;
+  assert.equal(cliProvider.hasApiKey, false);
+  assert.equal(cliProvider.credentialError, 'KEYCHAIN_UNAVAILABLE');
+  assert.doesNotMatch(JSON.stringify(cliProvider), /test-provider-value|encryptedApiKey|ciphertext/);
   await assert.rejects(cli.upsertProvider({ ...provider, apiKey: 'replacement' }), /Desktop/);
   await cli.updateUserSettings({ locale: 'en-US' });
   const reopened = new ProviderService(file, box);
@@ -218,6 +222,25 @@ test('desktop account migrates private Vela profiles, cleans interrupted handoff
   await restarted.save(null);
   await restarted.save(profile, () => false);
   assert.equal(await account().read(unexpected), null);
+});
+
+test('CLI can use an environment key when the saved desktop key is sealed', async t => {
+  const { dir, file } = await fixture(t);
+  await writeFile(file, JSON.stringify({ providers: [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, baseUrl: 'https://api.aiapbot.com/v1', encryptedApiKey: 'ciphertext-0' }] }));
+  const script = `
+    import assert from 'node:assert/strict';
+    import { ProviderService } from ${JSON.stringify(new URL('../server/providers/store.ts', import.meta.url).href)};
+    const cli = new ProviderService(${JSON.stringify(file)});
+    const entry = (await cli.listProviders()).find(p => p.id === 'aiapbot');
+    assert.equal(entry.hasApiKey, true);
+    assert.equal(entry.credentialError, undefined);
+    assert.equal(await cli.getAgentProviderApiKey({ id: 'aiapbot', kind: 'aiapbot', baseUrl: 'https://api.aiapbot.com/v1' }), 'env-aiapbot-fixture');
+    assert.doesNotMatch(JSON.stringify(entry), /env-aiapbot-fixture|encryptedApiKey|ciphertext/);
+  `;
+  execFileSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', script], {
+    env: { PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', HOME: dir, AIAPBOT_API_KEY: 'env-aiapbot-fixture', OPENTV_TELEMETRY: '0' },
+    encoding: 'utf8',
+  });
 });
 
 test('standalone writes remain usable without Electron', async t => {

@@ -10,7 +10,7 @@ import { parseProjectFile } from '../server/projects/schema.ts';
 import { clientProject, ProjectStore } from '../server/projects/store.ts';
 import { exportProjectZip, importProjectZip } from '../server/projects/archive.ts';
 import { aiapbotAccountHash, generateAiapbotImage } from '../server/providers/aiapbot.ts';
-import { recoverAiapbotImage } from '../server/providers/aiapbot-images.ts';
+import { AIAPBOT_IMAGE_RECOVER_TIMEOUT_MS, recoverAiapbotImage } from '../server/providers/aiapbot-images.ts';
 import { VideoRecoveryAccessError } from '../server/providers/errors.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { ExecutionReceipt } from '../server/workflows/execution-guard.ts';
@@ -199,6 +199,25 @@ test('recoverAiapbotImage enforces 401/403 access checks and never downgrades su
   });
   assert.equal(res, undefined);
   assert.deepEqual(updates, []);
+});
+
+test('image recover timeout leaves a pending order recoverable instead of throwing', async () => {
+  assert.equal(AIAPBOT_IMAGE_RECOVER_TIMEOUT_MS, 240_000);
+  const updates: string[] = [];
+  const order = { taskId: 'img-slow', providerId: 'aiapbot' as const, accountHash: aiapbotAccountHash(KEY), status: 'pending' as const };
+  const result = await recoverAiapbotImage(order, KEY, async (status) => { updates.push(status); }, {
+    signal: AbortSignal.timeout(20),
+    request: async (_url, init) => {
+      await new Promise((_, reject) => {
+        const abort = () => reject(init?.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        if (init?.signal?.aborted) abort();
+        else init?.signal?.addEventListener('abort', abort, { once: true });
+      });
+      return new Response();
+    },
+  });
+  assert.equal(result, undefined);
+  assert.deepEqual(updates, ['pending']);
 });
 
 test('S04 R1: terminal failed clears pending, poll 402 sets waitTimedOut, jobId preserved across retry, stale propagation, batch commit, and provider switch guard', async (t) => {
@@ -455,4 +474,40 @@ test('S04 P2: batchIdx > 0 unguarded->guarded retry adopts .pending owner before
   assert.equal(recovered.status, 'saved');
   assert.equal(posts, 3);
   assert.equal(await receipt.pendingJob(), undefined);
+});
+
+test('guarded retry resumes a timed-out image order without a second POST', async (t) => {
+  const { store, executor, project, canvas } = await makeFixture(t);
+  const node: CanvasNode = {
+    id: 'img-guard-retry', type: 'image', position: { x: 0, y: 0 },
+    data: { nodeType: 'image', label: 'Guard', status: 'idle', prompt: 'retry', providerId: 'aiapbot', model: AIAPBOT_DEFAULT_IMAGE_MODEL },
+  };
+  await store.updateCanvas(project.id, canvas.id, { nodes: [node], edges: [] });
+  let posts = 0;
+  let failPoll = true;
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === `${AIAPBOT_BASE_URL}/models`) {
+      return Response.json({ data: [{ id: AIAPBOT_DEFAULT_IMAGE_MODEL, output_modality: 'image', input_modality: 'text,image' }] });
+    }
+    if (url === `${AIAPBOT_BASE_URL}/images/generations`) {
+      assert.equal(init?.method, 'POST');
+      posts += 1;
+      return Response.json({ id: 'img-guard-1', status: 'processing' });
+    }
+    if (url.startsWith(`${AIAPBOT_BASE_URL}/images/jobs/`)) {
+      if (failPoll) return new Response('unavailable', { status: 503 });
+      return Response.json({ status: 'succeeded', data: [{ b64_json: TINY_PNG.toString('base64') }] });
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-guard-retry', { guarded: true }), /still billing/);
+  assert.equal(posts, 1);
+  failPoll = false;
+  const resumed = await executor.runNode(project.id, canvas.id, 'img-guard-retry', { guarded: true });
+  assert.equal(posts, 1);
+  assert.equal(resumed.node.data.outputAssets?.length, 1);
+  assert.equal((await store.getProject(project.id)).imageOrders?.[0].status, 'saved');
+  assert.equal(await new ExecutionReceipt(project.rootDir, canvas.id, 'img-guard-retry').pendingJob(), undefined);
 });

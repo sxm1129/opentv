@@ -67,6 +67,15 @@ export function outstandingImageOrder(
   );
 }
 
+export function recoveringImageJobId(
+  project: { imageOrders?: readonly ImageOrder[] } | undefined,
+  canvasId: string,
+  nodeId: string,
+) {
+  const order = outstandingImageOrder(project, canvasId, nodeId);
+  return order ? (order.jobId ?? order.id) : undefined;
+}
+
 export function findOpenImageOrder(
   project: { imageOrders?: readonly ImageOrder[] } | undefined,
   canvasId: string,

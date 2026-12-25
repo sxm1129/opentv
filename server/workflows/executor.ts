@@ -19,7 +19,7 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
-import { findOpenImageOrder, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
+import { findOpenImageOrder, recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
@@ -2380,8 +2380,7 @@ export class WorkflowExecutor {
       if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
       const { upstream, videoMode, firstFramePath, lastFramePath } = inputs;
       if (guarded) {
-        await receipt.check();
-        await receipt.claim(jobId);
+        await receipt.claimRecovering(jobId, targetNode.type === 'image' ? recoveringImageJobId(await this.store.getProject(project.id), canvas.id, nodeId) : undefined);
         claimed = true;
       }
       const initialVisualStatus: NodeStatus = deferVideoRunning ? 'queued' : 'running';
@@ -3871,7 +3870,7 @@ export class WorkflowExecutor {
         const key = options.idempotencyKey?.trim();
         const order = outstandingVideoOrder(project, initialCanvas.id, id);
         await new ExecutionReceipt(project.rootDir, initialCanvas.id, id, key ? `${key}:${id}` : undefined)
-          .check(recoveringJobId(order));
+          .check(recoveringJobId(order) ?? recoveringImageJobId(project, initialCanvas.id, id));
       }
     }
     const scheduled = isAdaptation && !guarded && project.adaptationMeta && this.providers.reviewVideo

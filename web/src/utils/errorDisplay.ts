@@ -206,6 +206,17 @@ export function formatUserError(
   }
 
   const byokProvider = detectByokProvider(raw);
+  if (/did not resolve to a public address/i.test(raw)) {
+    return byokErrorCopy(locale).aiapbotDownloadBlocked;
+  }
+  const aspectUnsupported = /^Aiapbot image model (\S+) does not support aspect ratio (\S+)\. Use auto or a supported ratio\.$/.exec(raw);
+  if (aspectUnsupported) {
+    return byokErrorCopy(locale).aiapbotAspectUnsupported(aspectUnsupported[1], aspectUnsupported[2]);
+  }
+  const aiapbotUnavailable = /^(?:Aiapbot model (\S+) is not available\. Choose an available Aiapbot model\.|Aiapbot catalog does not list this model, so it was not sent to another provider\.)$/.exec(raw);
+  if (aiapbotUnavailable) {
+    return byokErrorCopy(locale).aiapbotModelUnavailable(aiapbotUnavailable[1] || 'Aiapbot');
+  }
 
   // 0. Provider configuration / connection test requirements (before generic BYOK / HTTP rules)
   if (/api\s*key\s+is\s+(required|missing|not\s+configured)/i.test(raw)) {

@@ -1411,7 +1411,7 @@ export async function dispatchCommand(
             job?: { status?: string };
           }>('opentv_get_job', { jobId });
           const st = res.job?.status;
-          if (!wait || !st || !['queued', 'running', 'waiting'].includes(st)) {
+          if (!wait || !st || !['queued', 'running'].includes(st)) {
             return res;
           }
           if (Date.now() >= deadline) {

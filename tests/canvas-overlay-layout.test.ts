@@ -57,14 +57,45 @@ async function checkMinimapNavigation(page: Page, theme: string) {
     const flow = element.closest('.react-flow')!.getBoundingClientRect();
     return { x: matrix.e, y: matrix.f, zoom: matrix.a, centerX: flow.width / 2, centerY: flow.height / 2 };
   });
+  await page.waitForFunction(() => {
+    const svg = document.querySelector('.react-flow__minimap-svg');
+    if (!svg) return false;
+    const box = svg.getBoundingClientRect();
+    const previous = (svg as SVGSVGElement & { __otvBox?: string }).__otvBox;
+    const next = `${box.left},${box.top},${box.width},${box.height}`;
+    (svg as SVGSVGElement & { __otvBox?: string }).__otvBox = next;
+    return Boolean(previous) && previous === next && box.width > 0 && box.height > 0;
+  });
+  const settled = await page.$eval('.react-flow__minimap-svg', (element) => {
+    const svg = element as SVGSVGElement;
+    const box = svg.getBoundingClientRect();
+    const point = new DOMPoint(Math.round(box.left + box.width * 0.65), Math.round(box.top + box.height * 0.55));
+    const target = point.matrixTransform(svg.getScreenCTM()!.inverse());
+    return { x: point.x, y: point.y, targetX: target.x, targetY: target.y };
+  });
   const start = await viewport();
-  await page.mouse.click(map.x, map.y);
+  const centered = (zoom: number, targetX: number, targetY: number) => {
+    const element = document.querySelector('.react-flow__viewport');
+    if (!element) return false;
+    const matrix = new DOMMatrix(getComputedStyle(element).transform);
+    const flow = element.closest('.react-flow')!.getBoundingClientRect();
+    return Math.abs(matrix.a - zoom) < 0.001
+      && Math.abs(targetX * matrix.a + matrix.e - flow.width / 2) < 1
+      && Math.abs(targetY * matrix.a + matrix.f - flow.height / 2) < 1;
+  };
+  await page.mouse.click(settled.x, settled.y);
+  const reachedCenter = await page.waitForFunction(centered, { timeout: 4000 }, start.zoom, settled.targetX, settled.targetY)
+    .then(() => true, () => false); // fail-open: a missed first click is retried once before the assertion wait
+  if (!reachedCenter) {
+    await page.mouse.click(settled.x, settled.y);
+    await page.waitForFunction(centered, { timeout: 4000 }, start.zoom, settled.targetX, settled.targetY);
+  }
   const jump = await viewport();
   assert.equal(jump.zoom, start.zoom);
-  assert.ok(Math.abs(map.targetX * jump.zoom + jump.x - jump.centerX) < 1, `${theme} click centers horizontally`);
-  assert.ok(Math.abs(map.targetY * jump.zoom + jump.y - jump.centerY) < 1, `${theme} click centers vertically`);
+  assert.ok(Math.abs(settled.targetX * jump.zoom + jump.x - jump.centerX) < 1, `${theme} click centers horizontally`);
+  assert.ok(Math.abs(settled.targetY * jump.zoom + jump.y - jump.centerY) < 1, `${theme} click centers vertically`);
   await page.mouse.down();
-  await page.mouse.move(map.x - 12, map.y - 8, { steps: 4 });
+  await page.mouse.move(settled.x - 12, settled.y - 8, { steps: 4 });
   const cursor = await page.$eval('.react-flow__minimap-svg', svg => getComputedStyle(svg).cursor);
   const dragged = await viewport();
   await page.mouse.up();

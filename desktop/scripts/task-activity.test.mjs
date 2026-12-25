@@ -194,7 +194,7 @@ for (const [name, good, bad, expected, stopOnError = false, cancel = 0] of [
     if (stopOnError) {
       assert.equal(job.status, 'error');
     } else {
-      assert.equal(job.status, 'completed', 'partial results must remain readable through polling');
+      assert.equal(job.status, bad ? 'error' : 'completed', 'partial results must remain readable through polling');
       const result = jobs.result(job, '/api');
       assert.equal(result.canvas.nodes.filter(node => node.data.status === 'completed').length, good);
       if (bad) assert.equal(result.canvas.nodes.find(node => node.id === 'skipped').data.status, 'error');

@@ -173,6 +173,27 @@ export class ExecutionReceipt {
     }
   }
 
+  // A timed-out paid order keeps its pending receipt. The retry adopts that
+  // marker so recovery can resume the original task instead of failing closed.
+  async adopt(recoveringJobId: string, jobId: string) {
+    const pending = await this.pendingJob();
+    if (!pending) return this.claim(jobId);
+    if (pending !== recoveringJobId) await this.check(recoveringJobId);
+    await writeFile(this.pending, jobId, { mode: 0o600 });
+    try {
+      await this.checkCompleted();
+    } catch (error) {
+      await this.release();
+      throw error;
+    }
+  }
+
+  async claimRecovering(jobId: string, recoveringJobId?: string) {
+    await this.check(recoveringJobId);
+    if (recoveringJobId) await this.adopt(recoveringJobId, jobId);
+    else await this.claim(jobId);
+  }
+
   async finish() {
     if (this.completed) await rename(this.pending, this.completed);
     else await this.release();
