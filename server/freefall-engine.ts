@@ -1,4 +1,4 @@
-import { BRAND } from '../shared/brand.ts';
+import { BRAND } from '../shared/brand.ts'; import { isArkProvider } from '../shared/compatible-provider.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isExternalCloudModelPrefix, maasOnlyBlockedProviderMessage } from '../shared/maas-mode.ts';
 // Freefall-aligned streaming vision planner engine:
 // 1. Pluggable vision model registry reusing the app's ProviderService (OpenDesign Cloud + BYOK)
 //    plus built-in zero-Ollama MLX-VLM (Qwen2.5-VL-7B) and optional Ollama / AMR fallback
@@ -212,10 +212,10 @@ export async function listAvailableVisionModels(
         providers.getAccountStatus().catch(() => null),
         providers.listModels({ modality: 'text' }).catch(() => []),
       ]);
-      const signedIn = Boolean(accountStatus?.signedIn);
+      const signedIn = Boolean(accountStatus?.signedIn); const maasOnly = providers.isMaasOnly?.() === true;
 
       // 1a. OpenDesign Cloud Account models (top curated vision models).
-      const odProvider = providerList.find((p) => p.kind === 'opendesign-account');
+      const odProvider = !maasOnly ? providerList.find((p) => p.kind === 'opendesign-account') : undefined;
       if (odProvider) {
         const odModels = textModels
           .filter((m) => m.providerId === odProvider.id && LIKELY_VISION_RE.test(m.id))
@@ -870,26 +870,17 @@ type ResolvedTarget =
   | { error: string };
 
 // Resolve model spec to either the app's ProviderService, built-in zero-Ollama MLX-VLM, Ollama, or AMR.
-function resolveModelTarget(
-  modelSpec: string,
-  amrEndpoint: string,
-  amrApiKey: string | null,
-  customLocalUrl?: string,
-  providers?: ProviderService,
-): ResolvedTarget {
-  const spec = (modelSpec || DEFAULT_VISION_MODEL_SPEC).trim();
+function resolveModelTarget(modelSpec: string, amrEndpoint: string, amrApiKey: string | null, customLocalUrl?: string, providers?: ProviderService): ResolvedTarget {
+  const maasOnly = providers?.isMaasOnly?.() === true;
+  const spec = (modelSpec || (maasOnly ? '' : DEFAULT_VISION_MODEL_SPEC)).trim();
+  if (!spec && maasOnly) return { error: 'Aiapbot vision model is not configured. Add your Aiapbot API key in Settings -> Model Providers or switch to the built-in local vision model.' };
 
   if (spec.startsWith('provider:')) {
-    const rest = spec.slice('provider:'.length);
-    const sep = rest.indexOf(':');
-    if (sep <= 0) {
-      return { error: '无效的供应商模型配置，请在「设置 → OpenSkydive」重新选择模型。' };
-    }
-    const providerId = rest.slice(0, sep).trim();
-    const modelId = rest.slice(sep + 1).trim();
-    if (!providers) {
-      return { error: 'ProviderService 未挂载，无法调用软件供应商。' };
-    }
+    const rest = spec.slice('provider:'.length); const sep = rest.indexOf(':');
+    if (sep <= 0) return { error: '无效的供应商模型配置，请在「设置 → OpenSkydive」重新选择模型。' };
+    const providerId = rest.slice(0, sep).trim(); const modelId = rest.slice(sep + 1).trim();
+    if (!providers) return { error: 'ProviderService 未挂载，无法调用软件供应商。' };
+    if (maasOnly && (BLOCKED_EXTERNAL_PROVIDER_IDS.has(providerId.toLowerCase()) || isArkProvider(providerId, '') || isExternalCloudModelPrefix(modelId))) return { error: maasOnlyBlockedProviderMessage(providerId || modelId) };
     return { kind: 'provider', providerId, modelId };
   }
 
@@ -913,14 +904,12 @@ function resolveModelTarget(
   }
 
   const model = spec.startsWith('amr:') ? spec.slice('amr:'.length).trim() : spec;
+  if (maasOnly) {
+    return { error: maasOnlyBlockedProviderMessage(spec.startsWith('amr:') ? 'opendesign-amr' : (model || 'external')) };
+  }
   if (!amrApiKey || !amrEndpoint) {
-    // Graceful fallback: if OpenDesign ProviderService exists, route to OpenDesign Cloud default instead of failing.
     if (providers) {
-      return {
-        kind: 'provider',
-        providerId: 'opendesign-account',
-        modelId: model.startsWith('opendesign:') ? model : `opendesign:${model}`,
-      };
+      return { kind: 'provider', providerId: 'opendesign-account', modelId: model.startsWith('opendesign:') ? model : `opendesign:${model}` };
     }
     return { error: '未配置云端 API Key，请在「设置 → 模型供应商」添加 Key 或切至内置本地视觉模型。' };
   }

@@ -80,7 +80,7 @@ export async function evaluateNodesForRun(
       modelsLoaded,
       modelsStatus,
       modelWarnings,
-      isZh: locale === 'zh-CN',
+      isZh: locale === 'zh-CN', maasOnly: store.getState().runtimeConfig.featureFlags.maasOnly === true,
     }),
   }));
 }

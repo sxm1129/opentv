@@ -14,7 +14,7 @@ import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
 import { registerArchiveRoutes, registerPromptRoutes } from './routes/archive-prompt-routes.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
-import { isMaasOnlyMode } from '../shared/maas-mode.ts';
+import { aliasAiapbotModelId } from '../shared/aiapbot-models.ts'; import { isMaasOnlyMode } from '../shared/maas-mode.ts';
 import { buildEffectiveRuntimeConfig, installMaasApiGuards } from './routes/maas-guards.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
@@ -1412,9 +1412,9 @@ export async function createServer(
     if (!revision || typeof revision !== 'string') throw new NodeValidationError('Check the canvas revision again.');
     const { models, warnings } = await providers.listModelsWithWarnings({ refresh: true });
     const canvas = await store.getCanvas(projectId, canvasId);
-    if (warnings.some(w => w.code === 'media_catalog_failed') && canvas.nodes.some(n =>
+    if (warnings.some(w => w.code === 'media_catalog_failed' || (maasOnly && w.code === 'provider_catalog_failed' && w.providerId === 'aiapbot')) && canvas.nodes.some(n =>
       ('all' in scope || scope.nodeIds.includes(n.id)) &&
-      (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account'))) {
+      (n.data.model?.startsWith('opendesign:') || n.data.providerId === 'opendesign-account' || (maasOnly && (n.data.providerId?.trim() === 'aiapbot' || /^lf\//i.test(n.data.model?.trim() ?? '') || Boolean(aliasAiapbotModelId(n.data.model)) || (!n.data.providerId?.trim() && !n.data.model?.trim() && (n.type === 'image' || n.type === 'video' || n.type === 'audio' || n.type === 'director' || (n.type === 'script' && (n.data.mode ?? '').trim().toLowerCase() !== 'manual') || (n.type === 'text' && (n.data.mode ?? '').trim().toLowerCase() === 'llm')))))))) {
       throw new NodeValidationError('模型列表加载失败，请重新检查。 Refresh the model list and try again.');
     }
     const review = await reviewRun(store, projectId, canvasId, scope, revision, models, id => canReadProject(c, id));

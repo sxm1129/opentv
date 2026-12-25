@@ -1372,7 +1372,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       models,
       providers,
       accountStatus,
-      defaultModels: useAppStore.getState().userSettings.defaultModels,
+      defaultModels: useAppStore.getState().userSettings.defaultModels, maasOnly,
     });
     updateNode(node.id, patch);
     const autoSwitchToast = buildModeSwitchAutoModelToast({

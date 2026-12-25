@@ -154,7 +154,7 @@ export async function runNode(
         !explicitLocalOrByokPrefix &&
         (requestedNode.data.providerId === 'opendesign-account' ||
           Boolean(requestedNode.data.model?.startsWith('opendesign:')) ||
-          nodeUsesOpenDesignAccount(requestedNode, accountStatus, providers));
+          nodeUsesOpenDesignAccount(requestedNode, accountStatus, providers, get().runtimeConfig.featureFlags.maasOnly === true));
     }
     const [{ availability }] = await evaluateNodesForRun(store, currentCanvas, [requestedNode], selectTextModels);
     if (!stillOnCanvas(currentCanvas)) return;

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { selectTextModels } from '@/platform/models';
 import type { CanvasNode } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { isMaasOnly, useAppStore } from '@/store/useAppStore';
 import {
   evaluateCanvasNodeAvailability,
   type NodeModelAvailability,
@@ -19,7 +19,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
   const modelWarnings = useAppStore(s => s.modelWarnings);
   const defaultTextModel = useAppStore(s => s.userSettings.defaultModels?.text);
   const modelDefaults = useAppStore(s => s.modelDefaults);
-  const isZh = useAppStore(s => s.locale === 'zh-CN');
+  const isZh = useAppStore(s => s.locale === 'zh-CN'); const maasOnly = useAppStore(isMaasOnly);
 
   return useMemo(() => {
     const discoveredAgents = allLocalAgents.length > 0 ? allLocalAgents : localAgents;
@@ -46,7 +46,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
         modelsLoaded,
         modelsStatus,
         modelWarnings,
-        isZh,
+        isZh, maasOnly,
       });
   }, [
     forExecution,
@@ -61,7 +61,7 @@ export function useNodeAvailabilityEvaluator(forExecution = false) {
     modelWarnings,
     defaultTextModel,
     modelDefaults,
-    isZh,
+    isZh, maasOnly,
   ]);
 }
 

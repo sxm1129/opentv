@@ -3485,7 +3485,7 @@ ${choiceHint}
   }
 
   async buildChannelModelGuidance(toolMode: 'native' | 'mcp' = 'native', includeExamples = true): Promise<string> {
-    const listTool = toolMode === 'mcp' ? 'opentv_list_models' : 'list_models';
+    const listTool = toolMode === 'mcp' ? 'opentv_list_models' : 'list_models'; const maasOnly = this.providers.isMaasOnly?.() === true;
     const [accountStatus, models] = await Promise.all([
       this.providers.getAccountStatus?.(false).catch(() => null),
       includeExamples ? this.providers.listModels().catch(() => []) : [],
@@ -3493,8 +3493,8 @@ ${choiceHint}
     // Keep provider-supplied identifiers out of system instructions. The model
     // tool can retrieve the current catalog when an explicit choice is needed.
     if (!includeExamples) {
-      const active = accountStatus?.signedIn && accountStatus.mode === 'opendesign'
-        ? '默认渠道为 OpenDesign 订阅。' : '';
+      const active = !maasOnly && accountStatus?.signedIn && accountStatus.mode === 'opendesign'
+        ? '默认渠道为 OpenDesign 订阅。' : maasOnly ? 'Default channel: Aiapbot (MaaS). ' : '';
       return active + '指定模型前用 ' + listTool + ` 核对 available: true 和价格。未指定时可省略 model，由 ${BRAND.displayName} 按可用渠道和节点模式绑定。用户指定的模型或渠道不可用时先询问，禁止自行替换。`;
     }
 
@@ -3504,7 +3504,7 @@ ${choiceHint}
       return picked.length ? picked.map((m) => `\`${m.id}\``).join(', ') : '(none available)';
     };
 
-    if (accountStatus?.signedIn && accountStatus.mode === 'opendesign') {
+    if (!maasOnly && accountStatus?.signedIn && accountStatus.mode === 'opendesign') {
       return [
         `Active model channel: OpenDesign account (no AtlasCloud BYOK API key configured).`,
         `Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`opendesign:*\` with \`providerId: "opendesign-account"\`) or omit \`model\` so ${BRAND.displayName} auto-binds the active OpenDesign model for each node's modality and mode. Do NOT hardcode unconfigured AtlasCloud model IDs.`,
@@ -3513,13 +3513,13 @@ ${choiceHint}
     }
 
     if (usable.length > 0) {
-      return [
-        `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so ${BRAND.displayName} auto-selects from the active configured provider).`,
-        `Currently available models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`,
-      ].join(' ');
+      const lead = maasOnly
+        ? `Active model channel: Aiapbot (MaaS-only). Always call \`${listTool}\` and pick models with \`available: true\` (prefer \`lf/*\` with \`providerId: "aiapbot"\`) or omit \`model\` so ${BRAND.displayName} auto-selects from Aiapbot or a local provider.`
+        : `Before setting node models, call \`${listTool}\` to verify which models have \`available: true\` (or omit \`model\` so ${BRAND.displayName} auto-selects from the active configured provider).`;
+      return `${lead} Currently available models — Text: ${summarizeByModality('text')}; Image: ${summarizeByModality('image')}; Video: ${summarizeByModality('video')}; Audio: ${summarizeByModality('audio')}.`;
     }
 
-    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so ${BRAND.displayName} selects from whichever provider the user enables (OpenDesign sign-in or BYOK API key).`;
+    return `No model provider credentials are currently ready. Call \`${listTool}\` to check availability; omit \`model\` when building draft canvas nodes so ${BRAND.displayName} selects from whichever provider the user enables (${maasOnly ? 'Aiapbot API key or local provider' : 'OpenDesign sign-in or BYOK API key'}).`;
   }
 
   private async runNativeTurn(
@@ -4356,7 +4356,7 @@ ${choiceHint}
     const current = await currentTextTarget(this.providers, route.providerId, route).catch(() => null);
     if (!current) {
       // Keep workspace changes during dispatch distinct from a stale saved recipient.
-      if (route.providerId === 'opendesign-account') throw new WorkspaceUnavailableError();
+      if (!this.providers.isMaasOnly?.() && route.providerId === 'opendesign-account') throw new WorkspaceUnavailableError();
       throw new SessionProviderMismatchError();
     }
     const target = route.providerId === 'opendesign-account'

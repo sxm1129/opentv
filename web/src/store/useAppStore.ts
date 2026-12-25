@@ -3181,7 +3181,7 @@ function createAppStore(
             models: state.models,
             providers: state.providers,
             accountStatus: state.accountStatus,
-            defaultModels: state.userSettings.defaultModels,
+            defaultModels: state.userSettings.defaultModels, maasOnly: isMaasOnly(state),
           });
           state.updateNode(targetId, { ...modePatch, mode: autoMode }, false);
         });

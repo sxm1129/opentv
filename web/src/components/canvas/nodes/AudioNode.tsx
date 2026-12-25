@@ -234,7 +234,7 @@ export const AudioNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       models,
       providers,
       accountStatus,
-      defaultModels,
+      defaultModels, maasOnly: useAppStore.getState().runtimeConfig.featureFlags.maasOnly === true,
     });
     updateNode(id, patch);
     selectNode(id);

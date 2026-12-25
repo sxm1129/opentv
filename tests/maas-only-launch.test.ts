@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { mock, test, type TestContext } from 'node:test';
 mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { createServer } from './fixtures/server.ts';
+import { createFreefallCommandStream, listAvailableVisionModels } from '../server/freefall-engine.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { reviewKeyframes } from '../server/remake/keyframe-review.ts';
+import { buildEffectiveRuntimeConfig } from '../server/routes/maas-guards.ts';
+import { payloadSchema } from '../server/signed-config/verifier.ts';
 import { AIAPBOT_BASE_URL, AIAPBOT_DEFAULT_TEXT_MODEL } from '../shared/aiapbot-models.ts';
 import {
   isAllowedModelInMaasOnly,
@@ -17,7 +20,9 @@ import {
 } from '../shared/maas-mode.ts';
 import { getVideoAudioCapability } from '../shared/model-presentation.ts';
 import { initialRuntimeConfig } from '../shared/runtime-config.ts';
-import type { CanvasDocument } from '../shared/types.ts';
+import type { AccountStatus, CanvasDocument, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
+import { evaluateCanvasNodeAvailability, nodeUsesOpenDesignAccount } from '../web/src/components/canvas/nodeModelAvailability.ts';
+import { resolveNodeModeSwitchPatch } from '../web/src/components/canvas/nodeModeSelection.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
 
 async function setupMaasOnly(t: TestContext, configSeed?: Record<string, unknown>) {
@@ -340,4 +345,231 @@ test('HTTP server enforces MaaS-only runtimeConfig, billing 503, pricing 503, an
 
   const billingRes = await srv.app.request('/api/billing/plans');
   assert.equal(billingRes.status, 503);
+});
+
+test('maasOnly closes residual runtime, freefall, checkRun, canvas availability, mode selection, and desktop payload branches', async (t) => {
+  const { dir, configPath, providers } = await setupMaasOnly(t, {
+    providers: [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, baseUrl: AIAPBOT_BASE_URL, apiKey: 'test-aiapbot-key' }],
+  });
+  const srv = await createServer({
+    projectsDir: path.join(dir, 'projects'),
+    configPath,
+    enableWatcher: false,
+    writeRuntimeState: false,
+    prismCatalog: { env: 'off' },
+    tracking: { spmA: null },
+  });
+  t.after(() => srv.close());
+
+  // 1) AgentRuntime.buildChannelModelGuidance never advertises OpenDesign/AtlasCloud in maasOnly (empty or populated)
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    data: [
+      { id: AIAPBOT_DEFAULT_TEXT_MODEL, output_modality: 'text', input_modality: 'text,image', availability: 'available', status: 'active' },
+      { id: 'lf/minimax-h3', output_modality: 'video', input_modality: 'text,image,video,audio', availability: 'available', status: 'active' },
+    ],
+  }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  const nativeFull = await srv.agentRuntime.buildChannelModelGuidance('native', true);
+  assert.match(nativeFull, /Aiapbot \(MaaS-only\)/);
+  assert.doesNotMatch(nativeFull, /OpenDesign|AtlasCloud|opendesign:/i);
+  const nativeShort = await srv.agentRuntime.buildChannelModelGuidance('native', false);
+  assert.match(nativeShort, /Aiapbot \(MaaS\)/);
+  assert.doesNotMatch(nativeShort, /OpenDesign/);
+
+  // 2) Freefall skips OpenDesign group & blocks empty/amr/opendesign specs in maasOnly
+  const visionModels = await listAvailableVisionModels(true, providers, 'zh-CN');
+  assert.equal(visionModels.some((m) => m.group === 'opendesign' || m.spec.includes('opendesign')), false);
+  let amrCalled = false;
+  fetchMock.mock.mockImplementation(async (url: string | URL | Request) => {
+    if (String(url).includes('amr.example.com')) amrCalled = true;
+    return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  for (const spec of ['', 'amr:deepseek-v4-flash-vision-exp', 'deepseek-v4-flash-vision-exp', 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp', 'provider:volcengine-ark:doubao-1.5']) {
+    const stream = createFreefallCommandStream({
+      transcript: 'hello', jpegBase64: 'AAAA', elements: [], mode: 'guide', modelSpec: spec,
+      history: [], round: 1, previousSteps: [], dexterReady: false, amrEndpoint: 'https://amr.example.com/v1/chat/completions', amrApiKey: 'amr-test-key', providers, locale: 'zh-CN',
+    });
+    const text = await new Response(stream).text();
+    assert.match(text, /"type":"error"/, `expected error event for spec "${spec}"`);
+    assert.doesNotMatch(text, /"type":"meta"/, `must not dispatch spec "${spec}"`);
+    assert.match(text, /disabled in MaaS-only mode|not configured|API key is missing|未配置/, `unexpected error for spec "${spec}": ${text}`);
+  }
+  assert.equal(amrCalled, false, 'maasOnly must never call external AMR endpoint');
+
+  // 3) Empty-catalog guidance in maasOnly avoids OpenDesign sign-in copy
+  fetchMock.mock.mockImplementation(async () => { throw new Error('catalog offline'); });
+  srv.providers.clearModelCatalogCache();
+  const emptyGuidance = await srv.agentRuntime.buildChannelModelGuidance('mcp', true);
+  assert.match(emptyGuidance, /Aiapbot API key or local provider/);
+  assert.doesNotMatch(emptyGuidance, /OpenDesign/);
+
+  // 4) checkRun (/run-review) blocks Aiapbot / lf/* and auto-bound draft media nodes when Aiapbot catalog fails
+  const projRes = await srv.app.request('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'MaaS CheckRun' }) });
+  assert.equal(projRes.status, 201);
+  const { project: proj, canvas: initialCanvas } = (await projRes.json()) as { project: { id: string }; canvas: { id: string } };
+  const cid = initialCanvas.id;
+  const saveCanvas = async (nodes: CanvasDocument['nodes']) => {
+    const res = await srv.app.request(`/api/projects/${proj.id}/canvases/${cid}`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Main', nodes, edges: [] }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text) as { canvas: { revision: string } };
+  };
+  fetchMock.mock.mockImplementation(async () => new Response(JSON.stringify({
+    data: [
+      { id: AIAPBOT_DEFAULT_TEXT_MODEL, output_modality: 'text', input_modality: 'text,image', availability: 'available', status: 'active' },
+      { id: 'lf/minimax-h3', output_modality: 'video', input_modality: 'text,image,video,audio', availability: 'available', status: 'active' },
+    ],
+  }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  srv.providers.clearModelCatalogCache();
+  const savedExplicit = await saveCanvas([
+    { id: 'v1', type: 'video', position: { x: 0, y: 0 }, data: { label: 'V', nodeType: 'video', status: 'idle', model: 'lf/minimax-h3', providerId: 'aiapbot' } },
+  ]);
+  fetchMock.mock.mockImplementation(async () => { throw new Error('catalog offline'); });
+  srv.providers.clearModelCatalogCache();
+  const revExplicit = await srv.app.request(`/api/projects/${proj.id}/canvases/${cid}/run-review`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: savedExplicit.canvas.revision, all: true }),
+  });
+  assert.equal(revExplicit.status, 400);
+  assert.match(await revExplicit.text(), /Refresh the model list/);
+
+  const savedAuto = await saveCanvas([
+    { id: 'i1', type: 'image', position: { x: 0, y: 0 }, data: { label: 'I', nodeType: 'image', status: 'idle' } },
+  ]);
+  const revAuto = await srv.app.request(`/api/projects/${proj.id}/canvases/${cid}/run-review`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: savedAuto.canvas.revision, all: true }),
+  });
+  assert.equal(revAuto.status, 400);
+  assert.match(await revAuto.text(), /Refresh the model list/);
+
+  // Unpinned LLM text node also blocked on Aiapbot catalog failure in checkRun
+  const savedLlm = await saveCanvas([
+    { id: 't1', type: 'text', position: { x: 0, y: 0 }, data: { label: 'T', nodeType: 'text', status: 'idle', mode: 'llm' } },
+  ]);
+  const revLlm = await srv.app.request(`/api/projects/${proj.id}/canvases/${cid}/run-review`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: savedLlm.canvas.revision, all: true }),
+  });
+  assert.equal(revLlm.status, 400);
+  assert.match(await revLlm.text(), /Refresh the model list/);
+
+  // Legacy aliased node (saved directly on disk to simulate pre-upgrade canvas) also blocked in checkRun
+  const projDirs = await readdir(path.join(dir, 'projects'));
+  const canvasJsonPath = path.join(dir, 'projects', projDirs[0]!, 'canvases', `${cid}.canvas.json`);
+  const rawCanvas = JSON.parse(await readFile(canvasJsonPath, 'utf8')) as CanvasDocument;
+  rawCanvas.nodes = [{ id: 'leg1', type: 'video', position: { x: 0, y: 0 }, data: { label: 'L', nodeType: 'video', status: 'idle', model: 'alibaba/happywan/image-to-video' } }];
+  await writeFile(canvasJsonPath, JSON.stringify(rawCanvas, null, 2));
+  const reloaded = (await (await srv.app.request(`/api/projects/${proj.id}/canvases/${cid}`)).json()) as { canvas: { revision: string } };
+  const revAlias = await srv.app.request(`/api/projects/${proj.id}/canvases/${cid}/run-review`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedRevision: reloaded.canvas.revision, all: true }),
+  });
+  assert.equal(revAlias.status, 400);
+  assert.match(await revAlias.text(), /Refresh the model list/);
+
+  // 5) nodeModelAvailability & nodeModeSelection respect maasOnly (explicit & implicit Aiapbot-only)
+  const aiapbotOnly: ProviderConfig[] = [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, hasApiKey: true, baseUrl: AIAPBOT_BASE_URL }];
+  const signedIn: AccountStatus = { signedIn: true, mode: 'opendesign', connectorInstalled: true, checkedAt: '' };
+  assert.equal(nodeUsesOpenDesignAccount({ id: 'v', type: 'video', position: { x: 0, y: 0 }, data: { label: 'V', nodeType: 'video', status: 'idle', model: 'opendesign:happywan', providerId: 'opendesign-account' } }, signedIn, aiapbotOnly, true), false);
+  const blockedAvail = evaluateCanvasNodeAvailability({
+    node: { id: 'v', type: 'video', position: { x: 0, y: 0 }, data: { label: 'V', nodeType: 'video', status: 'idle', model: 'opendesign:happywan', providerId: 'opendesign-account' } },
+    models: [], providers: aiapbotOnly, accountStatus: signedIn, modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(blockedAvail.ready, false);
+  assert.match(blockedAvail.reason, /disabled in MaaS-only mode/);
+  const catalogPending = evaluateCanvasNodeAvailability({
+    forExecution: true,
+    node: { id: 'v', type: 'video', position: { x: 0, y: 0 }, data: { label: 'V', nodeType: 'video', status: 'idle', model: 'lf/minimax-h3', providerId: 'aiapbot' } },
+    models: [], providers: aiapbotOnly, accountStatus: { signedIn: false, mode: 'byok', connectorInstalled: false, checkedAt: '' },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [{ providerId: 'aiapbot', code: 'provider_catalog_failed', message: 'down' }], isZh: false, maasOnly: true,
+  });
+  assert.equal(catalogPending.ready, false);
+  assert.equal(catalogPending.catalogState, 'error');
+  assert.equal(catalogPending.kind, 'catalog_pending');
+
+  const staleOdModel: ModelDescriptor = {
+    id: 'opendesign:happywan', name: 'HappyWan', displayName: 'HappyWan', providerId: 'opendesign-account',
+    providerKind: 'opendesign-account', modality: 'video', categories: [], costTier: 'standard', available: true, supportedModes: ['video-extend'],
+  };
+  const upscalePatch = resolveNodeModeSwitchPatch({
+    nodeType: 'image', nodeData: { label: 'I', nodeType: 'image', status: 'idle', mode: 'text-to-image' },
+    modeId: 'upscale', models: [staleOdModel], providers: aiapbotOnly, accountStatus: signedIn,
+  });
+  assert.equal(upscalePatch.model, undefined);
+  assert.equal(upscalePatch.providerId, undefined);
+  const extendPatch = resolveNodeModeSwitchPatch({
+    nodeType: 'video', nodeData: { label: 'V', nodeType: 'video', status: 'idle', mode: 'text-to-video' },
+    modeId: 'video-extend', models: [staleOdModel], providers: aiapbotOnly, accountStatus: signedIn, maasOnly: true,
+  });
+  assert.equal(extendPatch.model, undefined);
+  assert.equal(extendPatch.providerId, undefined);
+
+  // R1 regressions: explicit maasOnly=false with [aiapbot, fal], maasOnly=true with [], voiceSource clearing, LF/ case, unpinned LLM, local-agent
+  const falProvider: ProviderConfig = { id: 'fal', kind: 'fal', name: 'fal.ai', enabled: true, hasApiKey: true };
+  const falModel: ModelDescriptor = { id: 'fal:kling', name: 'Kling', displayName: 'Kling', providerId: 'fal', providerKind: 'fal', modality: 'video', categories: [], costTier: 'standard', available: true, supportedModes: ['image-to-video'] };
+  const multiAvail = evaluateCanvasNodeAvailability({
+    maasOnly: false, providers: [...aiapbotOnly, falProvider], models: [falModel], accountStatus: { signedIn: false, mode: 'byok', connectorInstalled: false, checkedAt: '' },
+    node: { id: 'vf', type: 'video', position: { x: 0, y: 0 }, data: { label: 'VF', nodeType: 'video', status: 'idle', model: 'fal:kling', providerId: 'fal', mode: 'image-to-video' } },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(multiAvail.ready, true);
+  const multiMode = resolveNodeModeSwitchPatch({
+    maasOnly: false, nodeType: 'video', nodeData: { label: 'VF', nodeType: 'video', status: 'idle', model: 'fal:kling', providerId: 'fal', mode: 'image-to-video' },
+    modeId: 'image-to-video', models: [falModel], providers: [...aiapbotOnly, falProvider], accountStatus: { signedIn: false, mode: 'byok', connectorInstalled: false, checkedAt: '' },
+  });
+  assert.equal(multiMode.model, undefined);
+  const emptyProvBlock = evaluateCanvasNodeAvailability({
+    maasOnly: true, providers: [], models: [], accountStatus: null,
+    node: { id: 'vb', type: 'video', position: { x: 0, y: 0 }, data: { label: 'VB', nodeType: 'video', status: 'idle', model: 'fal:flux', providerId: 'fal' } },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(emptyProvBlock.ready, false);
+  const emptyProvMode = resolveNodeModeSwitchPatch({
+    maasOnly: true, nodeType: 'image', nodeData: { label: 'IB', nodeType: 'image', status: 'idle', mode: 'text-to-image' },
+    modeId: 'upscale', models: [], providers: [], accountStatus: null,
+  });
+  assert.equal(emptyProvMode.providerId, undefined);
+  assert.equal(emptyProvMode.model, undefined);
+  const audioPatch = resolveNodeModeSwitchPatch({
+    maasOnly: true, nodeType: 'audio',
+    nodeData: { label: 'A', nodeType: 'audio', status: 'idle', mode: 'text-to-speech', model: 'opendesign:tts', providerId: 'opendesign-account', voiceId: 'Zephyr', speakerVoice: 'Zephyr', voiceSource: 'selected' },
+    modeId: 'text-to-speech', models: [], providers: aiapbotOnly, accountStatus: null,
+  });
+  assert.equal(audioPatch.voiceId, undefined);
+  assert.equal(audioPatch.speakerVoice, undefined);
+  assert.equal(audioPatch.voiceSource, undefined);
+  const upperLfPending = evaluateCanvasNodeAvailability({
+    forExecution: true, maasOnly: true, providers: aiapbotOnly, models: [], accountStatus: { signedIn: false, mode: 'byok', connectorInstalled: false, checkedAt: '' },
+    node: { id: 'vl', type: 'video', position: { x: 0, y: 0 }, data: { label: 'VL', nodeType: 'video', status: 'idle', model: ' LF/minimax-h3 ' } },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [{ providerId: 'aiapbot', code: 'provider_catalog_failed', message: 'down' }], isZh: false,
+  });
+  assert.equal(upperLfPending.ready, false);
+  assert.equal(upperLfPending.kind, 'catalog_pending');
+  const llmPending = evaluateCanvasNodeAvailability({
+    forExecution: true, maasOnly: true, providers: aiapbotOnly, models: [], accountStatus: { signedIn: false, mode: 'byok', connectorInstalled: false, checkedAt: '' },
+    node: { id: 'tl', type: 'text', position: { x: 0, y: 0 }, data: { label: 'TL', nodeType: 'text', status: 'idle', mode: 'llm' } },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [{ providerId: 'aiapbot', code: 'provider_catalog_failed', message: 'down' }], isZh: false,
+  });
+  assert.equal(llmPending.ready, false);
+  assert.equal(llmPending.kind, 'catalog_pending');
+  const localAgentAvail = evaluateCanvasNodeAvailability({
+    maasOnly: true, providers: aiapbotOnly,
+    models: [{ id: 'local-agent/codex', name: 'Codex', displayName: 'Codex', providerId: 'local-agent', providerKind: 'local-agent', modality: 'text', categories: [], costTier: 'standard', available: true }],
+    localAgents: [{ id: 'codex', label: 'Codex', bin: 'codex', installed: true, models: [], supportsMcp: true }],
+    accountStatus: null,
+    node: { id: 'la', type: 'text', position: { x: 0, y: 0 }, data: { label: 'LA', nodeType: 'text', status: 'idle', mode: 'llm', model: 'local-agent/codex', providerId: 'local-agent' } },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
+  });
+  assert.equal(localAgentAvail.ready, true);
+
+  // 6) Static desktop runtime-config payloads stay aligned with defaultRuntimeConfig and are overridden fail-closed in maasOnly
+  for (const name of ['stable.payload.json', 'test.payload.json']) {
+    const raw = JSON.parse(await readFile(path.resolve('desktop/config/runtime-config', name), 'utf8'));
+    const parsed = payloadSchema.parse(raw);
+    const effective = buildEffectiveRuntimeConfig({
+      featureFlags: { pricingPageEnabled: parsed.featureFlags?.pricingPageEnabled ?? true, communityContentReady: parsed.featureFlags?.communityContentReady ?? false, hostedSkillsCatalogEnabled: parsed.featureFlags?.hostedSkillsCatalogEnabled ?? true },
+      notices: [],
+    }, true);
+    assert.equal(effective.featureFlags.maasOnly, true, name);
+    assert.equal(effective.featureFlags.pricingPageEnabled, false, name);
+  }
 });

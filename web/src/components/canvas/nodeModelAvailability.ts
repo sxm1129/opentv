@@ -4,7 +4,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
-import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts';
+import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isAllowedModelInMaasOnly, isAllowedProviderInMaasOnly, isExternalCloudModelPrefix, maasOnlyBlockedProviderMessage } from '../../../../shared/maas-mode.ts';
 import {
   compatibleMediaFallback,
   isArkMediaModel,
@@ -82,9 +82,7 @@ export interface EvaluateNodeModelAvailabilityInput {
   accountStatus: AccountStatus | null | undefined;
   standalone?: boolean;
   modelsLoaded: boolean;
-  modelsStatus?: CatalogLoadStatus;
-  modelWarnings: readonly ModelCatalogWarning[];
-  isZh: boolean;
+  modelsStatus?: CatalogLoadStatus; modelWarnings: readonly ModelCatalogWarning[]; isZh: boolean; maasOnly?: boolean;
 }
 
 const MODALITY_ZH: Record<ModelModality, string> = {
@@ -114,30 +112,20 @@ export function canQuoteAudioModel(
     isModelAvailable(item) && matches(item));
 }
 
-export function resolveAccountCatalogState(params: {
-  modelsLoaded: boolean;
-  modelsStatus?: CatalogLoadStatus;
-  modelWarnings: readonly ModelCatalogWarning[];
-  modality: ModelModality;
-}): CatalogAvailabilityState {
-  const { modelsLoaded, modelsStatus, modelWarnings, modality } = params;
+export function resolveAccountCatalogState(params: { modelsLoaded: boolean; modelsStatus?: CatalogLoadStatus; modelWarnings: readonly ModelCatalogWarning[]; modality: ModelModality; maasOnly?: boolean }): CatalogAvailabilityState {
+  const { modelsLoaded, modelsStatus, modelWarnings, modality, maasOnly } = params;
   if (modelsStatus === 'error') return 'error';
   if (modelsStatus === 'loading' || !modelsLoaded) return 'loading';
   const hasFailureWarning = modelWarnings.some((warning) => {
+    if (maasOnly && warning.code === 'provider_catalog_failed' && warning.providerId === 'aiapbot') return true;
     if (warning.providerId && warning.providerId !== 'opendesign-account') return false;
-    return modality === 'text'
-      ? warning.code === 'text_catalog_failed' || warning.code === 'missing_runtime_key'
-      : warning.code === 'media_catalog_failed';
+    return modality === 'text' ? warning.code === 'text_catalog_failed' || warning.code === 'missing_runtime_key' : warning.code === 'media_catalog_failed';
   });
   return hasFailureWarning ? 'error' : 'ready';
 }
 
-export function nodeUsesOpenDesignAccount(
-  node: CanvasNode,
-  accountStatus: AccountStatus | null | undefined,
-  providers: readonly ProviderConfig[],
-): boolean {
-  if (!accountStatus?.signedIn) return false;
+export function nodeUsesOpenDesignAccount(node: CanvasNode, accountStatus: AccountStatus | null | undefined, providers: readonly ProviderConfig[], maasOnly?: boolean): boolean {
+  if (maasOnly || !accountStatus?.signedIn) return false;
   if (!providers.some((p) => p.kind === 'opendesign-account' && p.enabled)) return false;
   if (node.data.providerId === 'aiapbot' || /^lf\//i.test(node.data.model ?? '')) return false;
   if (node.data.providerId === 'opendesign-account' || node.data.model?.startsWith('opendesign:')) return Boolean(accountModality(node.type, node.data));
@@ -541,33 +529,20 @@ export function evaluateNodeModelAvailability(
   input: EvaluateNodeModelAvailabilityInput,
 ): NodeModelAvailability {
   const {
-    node,
-    nodeModality,
-    modelId,
-    currentModel,
-    mappedOpenDesignModel,
-    models,
-    textModels = [],
-    selectedTextModelId,
-    localAgents,
-    providers,
-    accountStatus,
-    standalone = true,
-    modelsLoaded,
-    modelsStatus,
-    modelWarnings,
-    isZh,
+    node, nodeModality, modelId, currentModel, mappedOpenDesignModel, models, textModels = [],
+    selectedTextModelId, localAgents, providers, accountStatus, standalone = true, modelsLoaded,
+    modelsStatus, modelWarnings, isZh, maasOnly,
   } = input;
-
-  const catalogState = resolveAccountCatalogState({
-    modelsLoaded,
-    modelsStatus,
-    modelWarnings,
-    modality: nodeModality,
-  });
-
-  if (node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node)) {
-    return { ready: true, catalogState };
+  const inferMaasOnly = (flag: boolean | undefined, list: readonly ProviderConfig[]) =>
+    flag ?? (!list.some((p) => p.kind === 'opendesign-account' || p.kind === 'atlascloud') && list.some((p) => p.kind === 'aiapbot'));
+  const effectiveMaasOnly = inferMaasOnly(maasOnly, providers);
+  const catalogState = resolveAccountCatalogState({ modelsLoaded, modelsStatus, modelWarnings, modality: nodeModality, maasOnly: effectiveMaasOnly });
+  if (node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node)) return { ready: true, catalogState };
+  if (effectiveMaasOnly) {
+    const rawPid = node.data.providerId?.trim() || ''; const pidMatch = rawPid ? providers.find((p) => p.id === rawPid) : undefined;
+    const isLocalAgent = isLocalCodingAgentModel(modelId, rawPid) && !BLOCKED_EXTERNAL_PROVIDER_IDS.has(rawPid.toLowerCase()) && !isArkProvider(rawPid, '') && (!pidMatch || isAllowedProviderInMaasOnly(pidMatch));
+    const blocked = !isLocalAgent && (isExternalCloudModelPrefix(modelId) || (rawPid && (pidMatch ? !isAllowedProviderInMaasOnly(pidMatch) : (BLOCKED_EXTERNAL_PROVIDER_IDS.has(rawPid.toLowerCase()) || isArkProvider(rawPid, '')))) || (currentModel && !isAllowedModelInMaasOnly(currentModel, providers)));
+    if (blocked) return { ready: false, catalogState, kind: 'byok_model_unavailable', canSwitchWorkspace: false, reason: maasOnlyBlockedProviderMessage(rawPid || modelId || currentModel?.providerId || 'external') };
   }
 
   const channel = providers.find((item) => item.id === node.data.providerId);
@@ -589,8 +564,8 @@ export function evaluateNodeModelAvailability(
 
   const signedIn = Boolean(accountStatus?.signedIn);
   const confirmedSignedOut = accountStatus != null && !accountStatus.signedIn && !accountStatus.error;
-  const odProvider = providers.find((p) => p.kind === 'opendesign-account');
-  const odEnabled = signedIn && Boolean(odProvider?.enabled);
+  const odProvider = !effectiveMaasOnly ? providers.find((p) => p.kind === 'opendesign-account') : undefined;
+  const odEnabled = !effectiveMaasOnly && signedIn && Boolean(odProvider?.enabled);
   const atlasHasApiKey = providers.some((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const canSwitchWorkspace = Boolean(
     standalone && signedIn && (accountStatus?.workspaces?.length ?? 0) > 1,
@@ -854,7 +829,7 @@ export function evaluateNodeModelAvailability(
   const target: ExplicitByokTarget | undefined =
     explicitByok ??
     (() => {
-      const fallbackProviderId = currentModel?.providerId || 'atlascloud';
+      const fallbackProviderId = currentModel?.providerId || (effectiveMaasOnly ? 'aiapbot' : 'atlascloud');
       const fallbackProvider = providers.find((p) => p.id === fallbackProviderId);
       if (!fallbackProvider || fallbackProvider.kind === 'local-video' || fallbackProvider.kind === 'opendesign-account') {
         return undefined;
@@ -1004,10 +979,7 @@ export function evaluateCanvasNodeAvailability(params: {
   providers: readonly ProviderConfig[];
   accountStatus: AccountStatus | null | undefined;
   standalone?: boolean;
-  modelsLoaded: boolean;
-  modelsStatus?: CatalogLoadStatus;
-  modelWarnings: readonly ModelCatalogWarning[];
-  isZh: boolean;
+  modelsLoaded: boolean; modelsStatus?: CatalogLoadStatus; modelWarnings: readonly ModelCatalogWarning[]; isZh: boolean; maasOnly?: boolean;
 }): NodeModelAvailability {
   const { node, models, textModels, selectedTextModelId, providers, accountStatus } = params;
   const nodeModality = getModalityForNode(node.type);
@@ -1070,12 +1042,15 @@ export function evaluateCanvasNodeAvailability(params: {
       : {};
     result.videoSpec = { durationSec: patch.durationSec ?? durationSec, resolution: patch.resolution ?? resolution };
   }
+  const effectiveMaasOnly = params.maasOnly ?? (!providers.some((p) => p.kind === 'opendesign-account' || p.kind === 'atlascloud') && providers.some((p) => p.kind === 'aiapbot'));
+  const trimmedModel = modelId?.trim() ?? ''; const trimmedPid = node.data.providerId?.trim() ?? '';
+  const needsAiapbotCatalog = effectiveMaasOnly && (/^lf\//i.test(trimmedModel) || trimmedPid === 'aiapbot' || (!trimmedModel && !trimmedPid && Boolean(accountModality(node.type, node.data)) && (nodeModality !== 'text' || !hasConfiguredCompatibleTextProvider(providers))));
   // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
   if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
       node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||
-      providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers)) return result;
+      (!needsAiapbotCatalog && providerSatisfiesNodeWithoutAccount(node, modelId, currentModel, providers))) return result;
   const needsCatalog = modelId?.startsWith('opendesign:') || node.data.providerId === 'opendesign-account' ||
-    nodeUsesOpenDesignAccount(node, accountStatus, providers);
+    nodeUsesOpenDesignAccount(node, accountStatus, providers, effectiveMaasOnly) || needsAiapbotCatalog;
   if (!needsCatalog) return result;
   const loading = result.catalogState === 'loading';
   return {

@@ -14,7 +14,7 @@ import {
   normalizeImageMode,
   normalizeVideoMode,
 } from '../../../../shared/node-validation.ts';
-import { hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts';
+import { hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts'; import { isAllowedModelInMaasOnly } from '../../../../shared/maas-mode.ts';
 import { modeSelectionCopy } from '../../i18n/mode-selection.ts';
 import type {
   AccountStatus,
@@ -33,7 +33,7 @@ export interface ResolveNodeModeSwitchInput {
   models: readonly ModelDescriptor[];
   providers: readonly ProviderConfig[];
   accountStatus: AccountStatus | null | undefined;
-  defaultModels?: Partial<Record<'text' | 'image' | 'video' | 'audio', string>>;
+  defaultModels?: Partial<Record<'text' | 'image' | 'video' | 'audio', string>>; maasOnly?: boolean;
 }
 
 const VIDEO_FALLBACK_MODEL_BY_MODE: Record<string, string> = {
@@ -342,40 +342,25 @@ export function buildModeSwitchAutoModelToast({
 }
 
 export function resolveNodeModeSwitchPatch({
-  nodeType,
-  nodeData,
-  modeId,
-  models,
-  providers,
-  accountStatus,
-  defaultModels,
+  nodeType, nodeData, modeId, models, providers, accountStatus, defaultModels, maasOnly,
 }: ResolveNodeModeSwitchInput): Partial<CanvasNodeData> {
+  const effectiveMaasOnly = maasOnly ?? (!providers.some((p) => p.kind === 'opendesign-account' || p.kind === 'atlascloud') && providers.some((p) => p.kind === 'aiapbot'));
+  const allowModel = (m: ModelDescriptor) => !effectiveMaasOnly || isAllowedModelInMaasOnly(m, providers);
   if (nodeType === 'audio') {
     const targetMode = normalizeAudioMode(modeId);
     const audioTrackKind: CanvasNodeData['audioTrackKind'] =
-      targetMode === 'text-to-sfx'
-        ? 'sfx'
-        : targetMode === 'text-to-music'
-          ? 'bgm'
-          : 'voiceover';
+      targetMode === 'text-to-sfx' ? 'sfx' : targetMode === 'text-to-music' ? 'bgm' : 'voiceover';
     const patch: Partial<CanvasNodeData> = { mode: targetMode, audioTrackKind };
 
     const currentModel = findCurrentModelForNode('audio', nodeData, models);
-    let targetModel =
-      currentModel &&
-      isModelReadyForCurrentAccount(currentModel, providers, accountStatus) &&
-      modelSupportsMode(currentModel, 'audio', targetMode)
-        ? currentModel
-        : undefined;
+    let targetModel = currentModel && allowModel(currentModel) && isModelReadyForCurrentAccount(currentModel, providers, accountStatus) && modelSupportsMode(currentModel, 'audio', targetMode) ? currentModel : undefined;
 
     if (!targetModel) {
-      const matching = models.filter(
-        (m) => m.modality === 'audio' && modelSupportsMode(m, 'audio', targetMode),
-      );
+      const matching = models.filter((m) => m.modality === 'audio' && allowModel(m) && modelSupportsMode(m, 'audio', targetMode));
       const picked = selectMediaModel(
         matching,
         [...providers],
-        accountStatus?.signedIn,
+        effectiveMaasOnly ? false : accountStatus?.signedIn,
         'audio',
         defaultModels?.audio,
         targetMode,
@@ -387,7 +372,7 @@ export function resolveNodeModeSwitchPatch({
 
     if (targetMode !== 'text-to-speech' || !targetModel) {
       patch.voiceId = undefined;
-      patch.speakerVoice = undefined;
+      patch.speakerVoice = undefined; patch.voiceSource = undefined;
     } else {
       Object.assign(
         patch,
@@ -408,59 +393,35 @@ export function resolveNodeModeSwitchPatch({
     const modalityModels = models.filter((m) => m.modality === modality);
     const atlasHasKey = hasAtlasCloudApiKey(providers);
     const aiapbotReady = hasReadyAiapbotProvider(providers);
-    const odEnabled = Boolean(
+    const odEnabled = !effectiveMaasOnly && Boolean(
       accountStatus?.signedIn &&
         providers.some((p) => p.kind === 'opendesign-account' && p.enabled),
     );
     const preferOpenDesign =
       odEnabled && ((!atlasHasKey && !aiapbotReady) || currentModel?.providerKind === 'opendesign-account');
 
-    let targetModel =
-      currentModel &&
-      isModelReadyForCurrentAccount(currentModel, providers, accountStatus) &&
-      modelSupportsMode(currentModel, modality, targetMode)
-        ? currentModel
-        : undefined;
+    let targetModel = currentModel && allowModel(currentModel) && isModelReadyForCurrentAccount(currentModel, providers, accountStatus) && modelSupportsMode(currentModel, modality, targetMode) ? currentModel : undefined;
 
     if (!targetModel) {
       let picked: ModelDescriptor | undefined;
       if (preferOpenDesign) {
-        picked = pickPreferredOpenDesignModel(
-          modality,
-          modalityModels.filter((m) => m.providerKind === 'opendesign-account'),
-          {
-            mode: targetMode,
-            preferredModelId: defaultModels?.[modality],
-          },
-        );
+        picked = pickPreferredOpenDesignModel(modality, modalityModels.filter((m) => m.providerKind === 'opendesign-account'), { mode: targetMode, preferredModelId: defaultModels?.[modality] });
       }
       if (!picked) {
-        const modeMatching = modalityModels.filter((m) =>
-          modelSupportsMode(m, modality, targetMode),
-        );
-        picked = selectMediaModel(
-          modeMatching,
-          [...providers],
-          accountStatus?.signedIn,
-          modality,
-          defaultModels?.[modality],
-          targetMode,
-        );
+        const modeMatching = modalityModels.filter((m) => allowModel(m) && modelSupportsMode(m, modality, targetMode));
+        picked = selectMediaModel(modeMatching, [...providers], effectiveMaasOnly ? false : accountStatus?.signedIn, modality, defaultModels?.[modality], targetMode);
       }
 
       if (picked) {
         patch.model = picked.id;
         patch.providerId = picked.providerId;
         targetModel = picked;
+      } else if (effectiveMaasOnly) {
+        patch.model = undefined; patch.providerId = undefined;
       } else {
-        const fallbackId =
-          nodeType === 'video'
-            ? VIDEO_FALLBACK_MODEL_BY_MODE[targetMode]
-            : IMAGE_FALLBACK_MODEL_BY_MODE[targetMode];
+        const fallbackId = nodeType === 'video' ? VIDEO_FALLBACK_MODEL_BY_MODE[targetMode] : IMAGE_FALLBACK_MODEL_BY_MODE[targetMode];
         if (fallbackId) {
-          patch.model = fallbackId;
-          patch.providerId = 'atlascloud';
-          targetModel = modalityModels.find((m) => m.id === fallbackId);
+          patch.model = fallbackId; patch.providerId = 'atlascloud'; targetModel = modalityModels.find((m) => m.id === fallbackId);
         }
       }
     }
