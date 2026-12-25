@@ -6,9 +6,11 @@ import path from 'node:path';
 import { mock, test, type TestContext } from 'node:test';
 mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 import { createServer } from './fixtures/server.ts';
+import { installDesktopNetwork } from '../server/desktop-proxy.ts';
 import { createFreefallCommandStream, listAvailableVisionModels } from '../server/freefall-engine.ts';
 import { isFakeIpV4, isIpBlocked } from '../server/net/public-ip.ts';
 import { generateAiapbotImage, generateAiapbotVideo } from '../server/providers/aiapbot.ts';
+import { configureCompatibleProxy, proxyOptions } from '../server/providers/compatible-proxy.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { reviewKeyframes } from '../server/remake/keyframe-review.ts';
 import { buildEffectiveRuntimeConfig } from '../server/routes/maas-guards.ts';
@@ -658,4 +660,33 @@ test('Aiapbot preflight blocks TUN Fake-IP (198.18.0.0/15) before billing unless
   assert.equal(proxiedUrlFetched, true);
   assert.equal(imgResult.outputs.length, 1);
   dnsMock.mock.restore();
+});
+
+test('Opt cleanups: desktop-proxy populates proxyOptions on early env-proxy return and uppercase AIAPBOT catalog gate works', () => {
+  try {
+    const readProxy = () => proxyOptions;
+    configureCompatibleProxy({});
+    assert.equal(readProxy(), undefined);
+    const fakeParent = {
+      connected: true,
+      platform: process.platform,
+      env: { OPENTV_DESKTOP_APP: '1', NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://127.0.0.1:7890' },
+      on: () => {},
+      send: () => {},
+    } as unknown as NodeJS.Process;
+    installDesktopNetwork(fakeParent);
+    assert.equal(readProxy()?.httpsProxy, 'http://127.0.0.1:7890');
+  } finally {
+    configureCompatibleProxy({});
+  }
+
+  const aiapbotOnly: ProviderConfig[] = [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, hasApiKey: true, baseUrl: AIAPBOT_BASE_URL }];
+  const upperPidPending = evaluateCanvasNodeAvailability({
+    forExecution: true, maasOnly: true, providers: aiapbotOnly, models: [],
+    accountStatus: { signedIn: false, mode: 'byok', connectorInstalled: false, checkedAt: '' },
+    node: { id: 'vu', type: 'video', position: { x: 0, y: 0 }, data: { label: 'VU', nodeType: 'video', status: 'idle', providerId: ' AIAPBOT ' } },
+    modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [{ providerId: 'aiapbot', code: 'provider_catalog_failed', message: 'down' }], isZh: false,
+  });
+  assert.equal(upperPidPending.ready, false);
+  assert.equal(upperPidPending.kind, 'catalog_pending');
 });

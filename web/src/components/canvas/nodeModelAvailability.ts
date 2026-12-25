@@ -1014,9 +1014,10 @@ export function evaluateCanvasNodeAvailability(params: {
     textModels,
     selectedTextModelId,
   });
+  const effectiveMaasOnly = params.maasOnly ?? (!providers.some((p) => p.kind === 'opendesign-account' || p.kind === 'atlascloud') && providers.some((p) => p.kind === 'aiapbot'));
   if (params.forExecution && result.ready && node.type === 'video') {
     let model = mappedOpenDesignModel ?? currentModel;
-    if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers) ||
+    if (!modelId?.trim() && (nodeUsesOpenDesignAccount(node, accountStatus, providers, effectiveMaasOnly) ||
         node.data.providerId === 'opendesign-account')) {
       const { canvas, plannedNodeIds } = params;
       const hasImage = node.data.inputAssets?.some(asset => asset.kind === 'image') ||
@@ -1042,9 +1043,8 @@ export function evaluateCanvasNodeAvailability(params: {
       : {};
     result.videoSpec = { durationSec: patch.durationSec ?? durationSec, resolution: patch.resolution ?? resolution };
   }
-  const effectiveMaasOnly = params.maasOnly ?? (!providers.some((p) => p.kind === 'opendesign-account' || p.kind === 'atlascloud') && providers.some((p) => p.kind === 'aiapbot'));
   const trimmedModel = modelId?.trim() ?? ''; const trimmedPid = node.data.providerId?.trim() ?? '';
-  const needsAiapbotCatalog = effectiveMaasOnly && (/^lf\//i.test(trimmedModel) || trimmedPid === 'aiapbot' || (!trimmedModel && !trimmedPid && Boolean(accountModality(node.type, node.data)) && (nodeModality !== 'text' || !hasConfiguredCompatibleTextProvider(providers))));
+  const needsAiapbotCatalog = effectiveMaasOnly && (/^lf\//i.test(trimmedModel) || trimmedPid.toLowerCase() === 'aiapbot' || (!trimmedModel && !trimmedPid && Boolean(accountModality(node.type, node.data)) && (nodeModality !== 'text' || !hasConfiguredCompatibleTextProvider(providers))));
   // Keep inspection/editing available during refresh. Only dispatch needs a verified catalog.
   if (!params.forExecution || !result.ready || result.catalogState === 'ready' ||
       node.type === 'editor' || node.type === 'stage3d' || isPlainTextOrManualScript(node) ||

@@ -314,7 +314,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
                 disabled={audioCap === 'always-on'}
                 data-active={!effectiveAudioOn ? 'true' : undefined}
                 onClick={() => {
-                  if (audioCap === 'toggle') onUpdateNode({ generateAudio: false });
+                  if (audioCap !== 'always-on') onUpdateNode({ generateAudio: false });
                 }}
               >
                 {isZh ? '关闭' : 'Off'}

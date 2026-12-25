@@ -19,11 +19,17 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
   if (env.OPENTV_INSTALL_ENV_PROXY === '1') {
     delete env.OPENTV_INSTALL_ENV_PROXY;
     env.NODE_USE_ENV_PROXY = '1';
-  } else if (env.NODE_USE_ENV_PROXY === '1' && (env.HTTP_PROXY || env.HTTPS_PROXY)) return;
+  } else if (env.NODE_USE_ENV_PROXY === '1' && (env.HTTP_PROXY || env.HTTPS_PROXY)) {
+    configureCompatibleProxy(env);
+    return;
+  }
   const { setGlobalProxyFromEnv } = http as typeof http & {
     setGlobalProxyFromEnv?: (env: NodeJS.ProcessEnv) => () => void;
   };
-  if (!setGlobalProxyFromEnv && env.NODE_USE_ENV_PROXY === '1') return;
+  if (!setGlobalProxyFromEnv && env.NODE_USE_ENV_PROXY === '1') {
+    configureCompatibleProxy(env);
+    return;
+  }
   const install = () => env.NODE_USE_ENV_PROXY === '1' ? setGlobalProxyFromEnv?.(env) : undefined;
   const pending = env.OPENTV_PROXY_PENDING === '1' ? Promise.withResolvers<void>() : undefined;
   delete env.OPENTV_PROXY_PENDING;
@@ -40,6 +46,7 @@ export function installDesktopNetwork(parent: NodeJS.Process) {
   let restore: ReturnType<typeof install>;
   try {
     restore = install();
+    configureCompatibleProxy(env);
   } catch {
     warn();
   }
