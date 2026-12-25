@@ -5,7 +5,7 @@ type Source = Partial<Record<Media, string>>;
 type Decision = { key: string; value: string; messageId: string };
 const media = ['image', 'video', 'audio'] as const;
 const providerNames = new Map([
-  ['atlascloud', 'atlascloud'], ['opendesign', 'opendesign-account'], ['opendesign-account', 'opendesign-account'],
+  ['aiapbot', 'aiapbot'], ['atlascloud', 'atlascloud'], ['opendesign', 'opendesign-account'], ['opendesign-account', 'opendesign-account'],
   ['fal', 'fal'], ['fal.ai', 'fal'], ['wavespeed', 'wavespeed'], ['wavespeedai', 'wavespeed'],
   ['openai', 'openai'], ['openrouter', 'openrouter'], ['gemini', 'gemini'], ['local-minimax-h3', 'local-minimax-h3'],
 ]);

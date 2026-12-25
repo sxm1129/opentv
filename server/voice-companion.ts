@@ -1,4 +1,5 @@
 import { BRAND } from '../shared/brand.ts';
+import { defaultAiapbotTextModel } from '../shared/aiapbot-models.ts';
 import { postSpeech, voiceReadiness } from './voice-readiness.ts';
 import { voiceServices } from './voice-services.ts';
 import path from 'node:path';
@@ -1017,7 +1018,7 @@ async function resolvePlannerProviderTarget(
     const isUsable = (p: (typeof providerList)[number] | undefined): boolean => {
       if (!p || !p.enabled) return false;
       if (p.kind === 'opendesign-account') return signedIn;
-      return Boolean(p.hasApiKey) && (p.kind === 'openai-compatible' || p.kind === 'atlascloud');
+      return Boolean(p.hasApiKey) && (p.kind === 'openai-compatible' || p.kind === 'atlascloud' || p.kind === 'aiapbot');
     };
 
     const trimmedSpec = modelSpec?.trim() || '';
@@ -1048,14 +1049,13 @@ async function resolvePlannerProviderTarget(
       };
     }
 
-    const byok = providerList.find((p) => p.kind !== 'opendesign-account' && isUsable(p));
-    if (byok) {
+    for (const byok of providerList.filter((p) => p.kind !== 'opendesign-account' && isUsable(p))) {
       const catalog = await providers.listModels({ modality: 'text', providerId: byok.id }).catch(() => []);
-      const firstModel = catalog.find((m) => m.providerId === byok.id);
-      return {
-        providerId: byok.id,
-        model: byok.defaultTextModel || firstModel?.id,
-      };
+      const usable = catalog.filter((m) => m.providerId === byok.id && m.available !== false);
+      const preferred = byok.kind === 'aiapbot' ? defaultAiapbotTextModel(usable, () => true) : usable[0];
+      const verifiedDefault = byok.kind === 'aiapbot' ? usable.find((m) => m.id === byok.defaultTextModel)?.id : byok.defaultTextModel;
+      const model = verifiedDefault || preferred?.id;
+      if (model) return { providerId: byok.id, model };
     }
   } catch {
     return null;

@@ -2,10 +2,11 @@ import type { ModelDescriptor, ProviderConfig } from './types.ts';
 
 export const AIAPBOT_PROVIDER_ID = 'aiapbot';
 export const AIAPBOT_BASE_URL = 'https://api.aiapbot.com/v1';
+export const AIAPBOT_PORTAL_URL = 'https://maas.aiapbot.com';
 export const AIAPBOT_MANIFEST_VERSION = 1;
 export const AIAPBOT_DEFAULT_TEXT_MODEL = 'lf/deepseek-v4-flash';
 export const AIAPBOT_DEFAULT_IMAGE_MODEL = 'lf/minimax-h3-image-pro';
-export const AIAPBOT_DEFAULT_AUDIO_MODEL = 'lf/voxcpm2';
+export const AIAPBOT_DEFAULT_AUDIO_MODEL = 'lf/cosyvoice-v3.5-flash';
 export const AIAPBOT_PORTAL_PRICE_LABEL = 'See Portal';
 
 /** Locked H3 reference price. CNY stays in this label and never enters estimatedCostUsd. */
@@ -18,6 +19,9 @@ export interface AiapbotManifestModel {
   modality: AiapbotModality;
   displayName: string;
   supportedModes: readonly string[];
+  inputModalities?: readonly string[];
+  voices?: readonly string[];
+  defaultVoice?: string;
   resolutions?: readonly string[];
   durationMin?: number;
   durationMax?: number;
@@ -63,7 +67,7 @@ export const AIAPBOT_PRODUCTION_MODELS: readonly AiapbotManifestModel[] = [
     durationMax: 45,
     defaultDuration: 5,
     priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
-    pollBudgetMs: 240_000,
+    pollBudgetMs: 360_000,
     aliases: HAPPYWAN_ALIASES,
   },
   {
@@ -176,8 +180,27 @@ export function aiapbotDefaultMediaModel(
       : defaultAiapbotVideoModelId(normalizedMode);
   const direct = defaultId ? scoped.find((item) => item.providerKind === 'aiapbot' && item.id === defaultId && modeOk(item)) : undefined;
   if (direct) return direct;
-  if (modality !== 'video') return undefined;
   return scoped.find((item) => item.providerKind === 'aiapbot' && modeOk(item));
+}
+
+export function defaultAiapbotTextModel(
+  models: readonly ModelDescriptor[],
+  isAvailable: (model: ModelDescriptor) => boolean,
+  matchesId: (model: ModelDescriptor, targetId: string) => boolean = (model, targetId) => model.id === targetId,
+): ModelDescriptor | undefined {
+  const scoped = models.filter((item) => item.modality === 'text' && item.providerKind === 'aiapbot' && isAvailable(item));
+  return scoped.find((item) => matchesId(item, AIAPBOT_DEFAULT_TEXT_MODEL)) ?? scoped[0];
+}
+
+export function defaultAiapbotVisionTextModel(
+  models: readonly ModelDescriptor[],
+  isAvailable: (model: ModelDescriptor) => boolean,
+): ModelDescriptor | undefined {
+  const vision = models.filter((item) =>
+    item.modality === 'text' && item.providerKind === 'aiapbot' && isAvailable(item) && item.categories.includes('VISION'));
+  return vision.find((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL)
+    ?? vision[0]
+    ?? defaultAiapbotTextModel(models, isAvailable);
 }
 
 export function pickUnpinnedAiapbotModel(
@@ -190,7 +213,7 @@ export function pickUnpinnedAiapbotModel(
 ): ModelDescriptor | undefined {
   if (!hasReadyAiapbotProvider(providers)) return undefined;
   if (modality === 'text') {
-    return models.find((item) => item.modality === 'text' && item.providerKind === 'aiapbot' && item.id === AIAPBOT_DEFAULT_TEXT_MODEL && isAvailable(item));
+    return defaultAiapbotTextModel(models, isAvailable);
   }
   return aiapbotDefaultMediaModel(models, providers, modality, undefined, (mode ?? '').trim().toLowerCase(), isAvailable, matchesMode);
 }
@@ -396,9 +419,8 @@ export function manifestFromListedModel(model: ModelDescriptor): AiapbotManifest
       ...(model.capabilities?.defaultDuration !== undefined ? { defaultDuration: model.capabilities.defaultDuration } : {}),
     } : {}),
     pollBudgetMs: modality === 'image' ? 180_000
-      : modality === 'video' && /seedance/i.test(model.id) ? 360_000
-        : modality === 'video' ? 240_000
-          : 120_000,
+      : modality === 'video' ? 360_000
+        : 120_000,
     aliases: [...(model.aliases ?? [])],
     ...(model.priceLabel ? { priceLabel: model.priceLabel } : {}),
   };
@@ -412,6 +434,11 @@ export function aiapbotModelDescriptor(
   const durations = model.durationMin !== undefined && model.durationMax !== undefined
     ? Array.from({ length: model.durationMax - model.durationMin + 1 }, (_, index) => model.durationMin! + index)
     : undefined;
+  const categories = model.supportedModes.map((mode) => mode.toUpperCase());
+  if (model.modality === 'text' && model.inputModalities?.some((m) => m === 'image' || m === 'vision' || m === 'video')) {
+    categories.push('VISION');
+    if (model.inputModalities.includes('video')) categories.push('VIDEO');
+  }
   return {
     id: model.id,
     name: model.displayName,
@@ -419,7 +446,7 @@ export function aiapbotModelDescriptor(
     providerId: AIAPBOT_PROVIDER_ID,
     providerKind: 'aiapbot',
     modality: model.modality,
-    categories: model.supportedModes.map((mode) => mode.toUpperCase()),
+    categories,
     costTier: 'standard',
     ...(model.priceLabel ? { priceLabel: model.priceLabel } : {}),
     supportedModes: [...model.supportedModes],
@@ -430,6 +457,8 @@ export function aiapbotModelDescriptor(
     capabilities: {
       ...(model.resolutions ? { resolutions: [...model.resolutions], defaultResolution: model.defaultResolution } : {}),
       ...(durations ? { durations, defaultDuration: model.defaultDuration } : {}),
+      ...(model.voices?.length ? { voices: [...model.voices] } : {}),
+      ...(model.defaultVoice ? { defaultVoice: model.defaultVoice } : {}),
     },
     available,
     ...(available ? {} : {
@@ -472,14 +501,29 @@ function tierResolutions(value: unknown): string[] {
   return Object.keys(value).filter((key) => /^(?:(?:480|720|768|1080)p|2k|4k)$/i.test(key));
 }
 
+function inlineVoices(row: Record<string, unknown>): { voices?: string[]; defaultVoice?: string } {
+  const asObj = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+  const profile = asObj(row.integration_profile) ?? row;
+  const params = asObj(profile.parameters) ?? asObj(row.parameters);
+  const voice = asObj(params?.voice);
+  const rawList = Array.isArray(row.voices) && row.voices.length ? row.voices : Array.isArray(voice?.enum) ? voice.enum : [];
+  const voices = [...new Set(rawList.flatMap((v) => typeof v === 'string' && v.trim() ? [v.trim()] : []))];
+  const defaultVoice = typeof voice?.default === 'string' && voice.default.trim() ? voice.default.trim() : undefined;
+  return { ...(voices.length ? { voices } : {}), ...(defaultVoice ? { defaultVoice } : {}) };
+}
+
 export function genericAiapbotModel(id: string, modality: AiapbotModality, row: Record<string, unknown> = {}): AiapbotManifestModel {
   const input = catalogString(row.input_modality).toLowerCase();
+  const inputModalities = input ? [...new Set(input.split(/[,;/\s]+/).filter(Boolean))] : undefined;
   if (modality === 'text' || modality === 'audio') {
+    const voiceMeta = modality === 'audio' ? inlineVoices(row) : {};
     return {
       id,
       modality,
       displayName: displayModelName(id),
       supportedModes: modality === 'audio' ? ['text-to-speech'] : [],
+      ...(inputModalities?.length ? { inputModalities } : {}),
+      ...voiceMeta,
       pollBudgetMs: 120_000,
       aliases: [],
       priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
@@ -513,7 +557,7 @@ export function genericAiapbotModel(id: string, modality: AiapbotModality, row: 
     durationMin: seedance ? 4 : 3,
     durationMax: seedance ? 30 : 15,
     defaultDuration: 5,
-    pollBudgetMs: seedance ? 360_000 : 240_000,
+    pollBudgetMs: 360_000,
     aliases: [],
     priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
   };

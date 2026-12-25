@@ -1,3 +1,4 @@
+import { AIAPBOT_DEFAULT_IMAGE_MODEL, aiapbotDefaultVideoResolution } from './aiapbot-models.ts';
 import { isPortraitRestricted } from './portrait-policy.ts';
 import type { AdaptDraft, AdaptedCharacterSpec, AdaptedSceneSpec, AdaptedShotSpec } from './remake-types.ts';
 import type { AdaptProductionSettings, CanvasEdge, CanvasNode, ModelDescriptor } from './types.ts';
@@ -16,13 +17,22 @@ export function supportsCastPortrait(model: ModelDescriptor, aspectRatio?: strin
   if (model.available === false || (model.modality && model.modality !== 'image')) return false;
   if (model.supportedModes?.length && !model.supportedModes.some(mode => canonicalizeImageMode(mode) === 'text-to-image')) return false;
   const { profiles } = getActiveImageProfiles(model, 'text-to-image');
-  return !aspectRatio || !profiles.length || profiles.some(p => p.aspectRatio === aspectRatio);
+  if (aspectRatio && profiles.length && !profiles.some(p => p.aspectRatio === aspectRatio)) return false;
+  const ratios = model.capabilities?.aspectRatios;
+  if (aspectRatio && ratios?.length && !ratios.includes(aspectRatio)) return false;
+  return true;
 }
 
 // Keep the studio and direct cast API consistent even when a workspace's
 // model catalog is reordered or the preferred model is unavailable.
 export function preferredAdaptImageModel(models: ModelDescriptor[], aspectRatio?: string) {
   const candidates = models.filter(m => supportsCastPortrait(m, aspectRatio));
+  const aiapbot = candidates.filter(m => m.providerKind === 'aiapbot' || /^lf\//i.test(m.id));
+  if (aiapbot.length) {
+    const refCapable = aiapbot.filter(m => m.supportsReferenceImages !== false);
+    const pool = refCapable.length ? refCapable : aiapbot;
+    return pool.find(m => m.id === AIAPBOT_DEFAULT_IMAGE_MODEL)?.id ?? pool[0]!.id;
+  }
   const preferred = ['opendesign:nano-banana-3', 'opendesign:gpt-image-2', 'opendesign:gpt-image-2.6-flare', 'opendesign:seedream-5.5'];
   return preferred.find(id => candidates.some(m => m.id === id)) ??
     candidates.find(m => m.id.startsWith('opendesign:'))?.id ?? candidates[0]?.id ?? '';
@@ -233,8 +243,26 @@ export function configureProduction(
         delete n.data.errorMessage;
         if (n.data.status === 'error') n.data.status = 'idle';
       }
-      delete n.data.providerId;
-      if (n.type === 'audio') n.data.voiceId = voices.get(n.data.speakerName || '');
+      if (/^lf\//i.test(model)) n.data.providerId = 'aiapbot';
+      else delete n.data.providerId;
+      if (n.type === 'video') {
+        const allowed = videoModel?.id === model ? videoModel.capabilities?.resolutions : undefined;
+        if (allowed?.length) {
+          if (!n.data.resolution || !allowed.includes(n.data.resolution)) {
+            n.data.resolution = aiapbotDefaultVideoResolution(videoModel, n.data.resolution ?? '720p')
+              ?? videoModel?.capabilities?.defaultResolution ?? allowed[0];
+          }
+        } else if (n.data.resolution) {
+          delete n.data.resolution;
+        }
+      }
+      if (n.type === 'audio') {
+        const nextVoice = voices.get(n.data.speakerName || '');
+        if (nextVoice) n.data.voiceId = nextVoice;
+        else delete n.data.voiceId;
+        delete n.data.speakerVoice;
+        delete n.data.voiceSource;
+      }
     }
   }
   story.shots.forEach((shot, i) => {
@@ -292,7 +320,8 @@ export function configureProduction(
         id: ttsId, type: 'audio', position: { x: video.position.x, y: video.position.y + 150 },
         data: { label: 'S' + String(i + 1).padStart(2, '0') + ' 配音 · ' + name,
           speakerName: name, voiceId: voices.get(name), nodeType: 'audio', status: 'idle',
-          model: settings.audioModel, audioTrackKind: 'voiceover', prompt: shot.dialogue, dialogueText: shot.dialogue },
+          model: settings.audioModel, ...(/^lf\//i.test(settings.audioModel) ? { providerId: 'aiapbot' } : {}),
+          audioTrackKind: 'voiceover', prompt: shot.dialogue, dialogueText: shot.dialogue },
       });
       edges.push({ id: 'edge-' + ttsId + '-' + editor.id, source: ttsId, target: editor.id });
     }

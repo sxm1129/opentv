@@ -279,13 +279,13 @@ export async function listAvailableVisionModels(
       // 1b. Configured BYOK providers (OpenAI / Gemini / DeepSeek / OpenRouter / AtlasCloud / Custom compatible).
       const byokProviders = providerList.filter(
         (p) =>
-          (p.kind === 'openai-compatible' || p.kind === 'atlascloud') &&
+          (p.kind === 'openai-compatible' || p.kind === 'atlascloud' || p.kind === 'aiapbot') &&
           p.enabled &&
           p.hasApiKey,
       );
       for (const p of byokProviders) {
-        const pModels = textModels.filter((m) => m.providerId === p.id);
-        const visionSubset = pModels.filter((m) => LIKELY_VISION_RE.test(`${m.id} ${m.name}`));
+        const pModels = textModels.filter((m) => m.providerId === p.id && m.available !== false);
+        const visionSubset = pModels.filter((m) => m.categories.includes('VISION') || LIKELY_VISION_RE.test(`${m.id} ${m.name}`));
         const chosen = (visionSubset.length > 0 ? visionSubset : pModels)
           .map((m) => {
             const { rank, note } = getVisionModelRank(m.id, isZh);

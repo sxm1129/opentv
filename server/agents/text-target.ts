@@ -2,6 +2,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import lockfile from 'proper-lockfile';
+import { assertAiapbotBaseUrl } from '../../shared/aiapbot-models.ts';
 import { appendTextPath } from '../providers/text-url.ts';
 import type { AgentTextTarget } from '../../shared/types.ts';
 import { DEFAULT_ATLASCLOUD_BASE_URL } from '../providers/atlascloud.ts';
@@ -93,10 +94,12 @@ export async function currentTextTarget(providers: ProviderService, providerId: 
       providerId, baseUrl, apiKey: profile.runtimeKey, workspaceId: profile.workspaceId,
     }, identity.owner);
   }
-  if (provider.kind !== 'openai-compatible' && provider.kind !== 'atlascloud') return null;
+  if (provider.kind !== 'openai-compatible' && provider.kind !== 'atlascloud' && provider.kind !== 'aiapbot') return null;
   const apiKey = await providers.getAgentProviderApiKey(provider);
   const baseUrl = provider.kind === 'atlascloud'
     ? appendTextPath(new URL(provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1').href
-    : provider.baseUrl;
+    : provider.kind === 'aiapbot'
+      ? assertAiapbotBaseUrl(provider.baseUrl)
+      : provider.baseUrl;
   return apiKey === undefined || !baseUrl ? null : describeTextTarget(providers.configPath, { providerId, baseUrl, apiKey });
 }

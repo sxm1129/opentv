@@ -1,3 +1,4 @@
+import { AIAPBOT_BASE_URL, AIAPBOT_DEFAULT_TEXT_MODEL, AIAPBOT_PROVIDER_ID, assertAiapbotBaseUrl } from '../../shared/aiapbot-models.ts';
 import { KEY_REQUIRED_PRESETS } from '../../shared/compatible-provider.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../shared/model-defaults.ts';
 import { agentModelRequest } from '../../shared/agent-model-id.ts';
@@ -58,23 +59,29 @@ export function createVelaModelSource(profile = getAgentLinkProfile()): AgentMod
 async function compatibleSources(providers: ProviderService): Promise<AgentModelSource[]> {
   const configs = await providers.listProviders();
   return configs.filter((p) => p.enabled &&
-    ((p.kind === 'atlascloud' && p.hasApiKey) || (p.kind === 'openai-compatible' && p.baseUrl && (p.hasApiKey || !KEY_REQUIRED_PRESETS.has(p.id)))))
+    ((p.kind === 'aiapbot' && p.hasApiKey) || (p.kind === 'atlascloud' && p.hasApiKey) ||
+      (p.kind === 'openai-compatible' && p.baseUrl && (p.hasApiKey || !KEY_REQUIRED_PRESETS.has(p.id)))))
     .map((p) => {
-      const base = p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL;
+      const base = p.kind === 'aiapbot' ? (p.baseUrl || AIAPBOT_BASE_URL) : (p.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL);
+      const defaultText = p.defaultTextModel || (p.kind === 'aiapbot' ? AIAPBOT_DEFAULT_TEXT_MODEL : undefined);
       return {
         id: 'opentv-byok-' + p.id,
         providerId: p.id,
         async listModels(signal?: AbortSignal) {
           const rows = await providers.listModels({ providerId: p.id, modality: 'text', signal });
           const models = rows.filter(row => row.available !== false).map((row) => modelInfo({
-            id: row.id, name: row.displayName, default: row.id === p.defaultTextModel,
+            id: row.id, name: row.displayName, default: row.id === defaultText,
+            ...(row.categories.includes('VISION') ? { architecture: { input_modalities: ['text', 'image'] } } : {}),
           }));
-          if (p.defaultTextModel && !rows.some(row => row.id === p.defaultTextModel)) {
+          if (p.kind !== 'aiapbot' && p.defaultTextModel && !rows.some(row => row.id === p.defaultTextModel)) {
             models.unshift(modelInfo({ id: p.defaultTextModel, default: true }));
           }
           return models;
         },
-        async baseUrl() { return appendTextPath(new URL(base), p.kind === 'atlascloud' ? 'v1' : '').href; },
+        async baseUrl() {
+          const url = p.kind === 'aiapbot' ? assertAiapbotBaseUrl(p.baseUrl) : base;
+          return appendTextPath(new URL(url), p.kind === 'atlascloud' ? 'v1' : '').href;
+        },
         apiKey: () => providers.getAgentProviderApiKey(p),
       };
     });
@@ -87,14 +94,25 @@ export async function selectAgentModel(
   const { providerId, model } = agentModelRequest(requested);
   const automatic = !requested || requested === DEFAULT_MODEL_BY_MODALITY.text;
   const explicitAccount = requested.startsWith('opendesign:');
+  const unavailable = () => new AgentTurnError('model_unavailable', 'Select an available model and provider.');
+  const sources = !explicitAccount ? await compatibleSources(providers) : [];
+  const aiapbotSource = sources.find((source) => source.providerId === AIAPBOT_PROVIDER_ID);
+  if (!explicitAccount && automatic && aiapbotSource && !providerId) {
+    signal.throwIfAborted();
+    // fail-open: Aiapbot catalog outage on automatic turn falls through to OpenDesign/other sources.
+    const choices = await aiapbotSource.listModels(signal).catch(() => {
+      signal.throwIfAborted();
+      return [];
+    });
+    if (choices.length) return { source: aiapbotSource, model: choices.find((m) => m.isDefault) ?? choices[0] };
+  }
   if (automatic || explicitAccount) account ??= createVelaModelSource(providers.getAgentLinkProfile('turn'));
   const signedIn = (automatic || explicitAccount) && Boolean(await account?.apiKey());
-  const unavailable = () => new AgentTurnError('model_unavailable', 'Select an available model and provider.');
   // Explicit selections never fall through to another endpoint. A legacy bare
   // model can still resolve to a single local source, but never by list order.
   if (!explicitAccount && (requested || !signedIn)) {
     const matches = [];
-    for (const source of await compatibleSources(providers)) {
+    for (const source of sources) {
       if (providerId && source.providerId !== providerId) continue;
       signal.throwIfAborted();
       const choices = await source.listModels(signal).catch(() => {

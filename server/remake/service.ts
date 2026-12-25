@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { RemakeCapabilities, RemakeCastMember, RemakeLibraryItem, RemakeSample } from '../../shared/remake-types.ts';
 import type { AssetItem, ModelDescriptor } from '../../shared/types.ts';
+import { AIAPBOT_DEFAULT_AUDIO_MODEL } from '../../shared/aiapbot-models.ts';
+import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { preferredAdaptImageModel } from '../../shared/adapt-production.ts';
 import { reportPortraitFailure } from './portrait-error.ts';
 import { convertRemakePortrait } from '../media/ffmpeg.ts';
@@ -79,21 +81,25 @@ export class RemakeService {
       ]);
       // AtlasCloud also advertises its offline catalog without an API key.
       const unavailable = new Set(providers?.filter(p => !p.enabled ||
-        (['atlascloud', 'wavespeed', 'fal'].includes(p.kind) && !p.hasApiKey)).map(p => p.id));
-      return models.filter(m => !unavailable.has(m.providerId) && (!m.modality || m.modality === modality) &&
+        (['atlascloud', 'wavespeed', 'fal', 'aiapbot'].includes(p.kind) && !p.hasApiKey)).map(p => p.id));
+      return models.filter(m => m.available !== false && !unavailable.has(m.providerId) && (!m.modality || m.modality === modality) &&
         (modality !== 'audio' || !/music|sfx|sound.effects|transcri|speech.to.text/i.test([m.id, ...(m.categories ?? [])].join(' '))));
     } catch { return []; }
   }
 
   private async modelDefaults() {
     const [images, videos, audio] = await Promise.all([this.models('image'), this.models('video'), this.models('audio')]);
-    const pick = (list: ModelDescriptor[], ...preferred: string[]) =>
-      preferred.find(id => list.some(m => m.id === id)) ??
+    const i2vVideos = videos.filter(m => !m.supportedModes?.length || m.supportedModes.some(mode => canonicalizeVideoMode(mode) === 'image-to-video'));
+    const videoPool = i2vVideos.length ? i2vVideos : videos;
+    const pick = (list: ModelDescriptor[], aiapbotPreferred: string[], odPreferred: string[]) =>
+      aiapbotPreferred.find(id => list.some(m => m.id === id)) ??
+      list.find(m => m.providerKind === 'aiapbot' || /^lf\//i.test(m.id))?.id ??
+      odPreferred.find(id => list.some(m => m.id === id)) ??
       list.find(m => m.id.startsWith('opendesign:'))?.id ?? list[0]?.id ?? '';
     return {
       imageModel: preferredAdaptImageModel(images),
-      videoModel: pick(videos, 'opendesign:happywan', 'opendesign:magi-2', 'opendesign:kling-4.5-preview', 'opendesign:wan-2.7', 'opendesign:doubao-seedance-2-5-flash-261115'),
-      audioModel: pick(audio, 'opendesign:byteplus-tts-2', 'opendesign:elevenlabs-v3'),
+      videoModel: pick(videoPool, ['lf/minimax-h3', 'lf/happywan'], ['opendesign:happywan', 'opendesign:magi-2', 'opendesign:kling-4.5-preview', 'opendesign:wan-2.7', 'opendesign:doubao-seedance-2-5-flash-261115']),
+      audioModel: pick(audio, [AIAPBOT_DEFAULT_AUDIO_MODEL], ['opendesign:byteplus-tts-2', 'opendesign:elevenlabs-v3']),
     };
   }
 

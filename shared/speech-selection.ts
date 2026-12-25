@@ -5,7 +5,7 @@ export type SpeechData = Pick<CanvasNodeData, 'model' | 'providerId' | 'mode' | 
 
 export function canUseBuiltInVoice(model?: ModelDescriptor) {
   const caps = model?.capabilities;
-  return model?.providerKind === 'openai-compatible' && !caps?.voices?.length && !caps?.defaultVoice && !caps?.voiceRequired;
+  return (model?.providerKind === 'openai-compatible' || model?.providerKind === 'aiapbot') && !caps?.voices?.length && !caps?.defaultVoice && !caps?.voiceRequired;
 }
 
 // Editing preserves existing IDs, including a voice whose catalog is unavailable.

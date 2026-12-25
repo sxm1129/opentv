@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { formatAdaptationModelUsed, listAdaptMediaModels, listAdaptVideoModels, pickAdaptVideoModel, reconcileAdaptNodesForAiapbot, resolveAdaptLlmCandidates } from './adapt-models.ts';
 import { extractActionEvidence } from './action-evidence.ts';
 import { analyzeTimeline, availableReader, EVIDENCE_VERSION, type Generate } from './episode-agent.ts';
 import { READER } from './episode-video.ts';
@@ -116,8 +117,9 @@ async function callLinkLlmJson(
   maxTokens = 8192,
   timeout?: number,
 ): Promise<{ data: Record<string, unknown>; modelUsed: string }> {
+  const candidates = await resolveAdaptLlmCandidates(providers, models, messages);
   let lastError: unknown;
-  for (const model of models) {
+  for (const model of candidates) {
     try {
       const res = await providers.generateAdaptationText({
         model,
@@ -127,10 +129,8 @@ async function callLinkLlmJson(
         maxTokens,
       });
       if (res.finishReason === 'length') throw new Error('模型输出未完成，请重试。');
-      if (!res.content?.trim()) {
-        throw new Error(`Empty response from ${model}`);
-      }
-      return { data: extractJsonObject(res.content), modelUsed: `opendesign:${model}` };
+      if (!res.content?.trim()) throw new Error(`Empty response from ${model}`);
+      return { data: extractJsonObject(res.content), modelUsed: formatAdaptationModelUsed(res, model) };
     } catch (error) {
       lastError = error;
     }
@@ -171,6 +171,7 @@ function normalizeAnalysisPayload(
     contactSheetUrl?: string;
     evidence?: AdaptAnalysis['evidence'];
     sampledFrames?: Array<{ time: number; frameUrl: string }>;
+    videoModels?: readonly import('../../shared/types.ts').ModelDescriptor[];
   },
 ): AdaptAnalysis {
   const rawBeats = Array.isArray(raw.beats)
@@ -242,10 +243,10 @@ function normalizeAnalysisPayload(
       keptStructure: asString(s.keptStructure),
       visualStyle: asString(s.visualStyle, '短剧实拍'),
       recommendedKind: s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
-      recommendedVideoModel:
-        s.recommendedKind === 'comic-drama'
-          ? 'opendesign:doubao-seedance-2-5-flash-261115'
-          : 'opendesign:happywan',
+      recommendedVideoModel: pickAdaptVideoModel(
+        s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
+        meta.videoModels ?? [],
+      ),
     }));
 
   const rawFormula =
@@ -799,6 +800,7 @@ export class AdaptService {
   ): Promise<AdaptAnalysis> {
 
     const systemPrompt = buildBreakdownSystemPrompt();
+    const videoModels = await listAdaptVideoModels(this.providers);
 
     if (input.storyText?.trim()) {
       const story = input.storyText.trim();
@@ -814,12 +816,8 @@ export class AdaptService {
         4096,
       );
       const analysis = normalizeAnalysisPayload(data, {
-        id: analysisId,
-        sourceKind: 'story',
-        sourceTitle: input.title?.trim() || '短篇故事拆解',
-        sourceLabel: `${story.length} 字短篇`,
-        aspectRatio: input.aspectRatio ?? '9:16',
-        modelUsed,
+        id: analysisId, sourceKind: 'story', sourceTitle: input.title?.trim() || '短篇故事拆解',
+        sourceLabel: `${story.length} 字短篇`, aspectRatio: input.aspectRatio ?? '9:16', modelUsed, videoModels,
       });
       if (input.title?.trim()) analysis.sourceTitle = input.title.trim();
       return analysis;
@@ -888,6 +886,7 @@ export class AdaptService {
       },
       contactSheetUrl: mediaRoot + contactSheetFilename,
       sampledFrames: frames.map(s => ({ time: s.time, frameUrl: mediaRoot + s.filename })),
+      videoModels,
     });
     await rm(scratch, { recursive: true, force: true });
     if (sourceKind !== 'url' || input.title?.trim()) analysis.sourceTitle = sourceTitle;
@@ -962,6 +961,7 @@ export class AdaptService {
       4096,
     );
 
+    const videoModels = await listAdaptVideoModels(this.providers);
     const rawSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
     const batchTag = randomUUID();
     const suggestions: AdaptSuggestion[] = rawSuggestions
@@ -976,10 +976,7 @@ export class AdaptService {
         keptStructure: asString(s.keptStructure),
         visualStyle: asString(s.visualStyle, '短剧实拍'),
         recommendedKind: s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
-        recommendedVideoModel:
-          s.recommendedKind === 'comic-drama'
-            ? 'opendesign:doubao-seedance-2-5-flash-261115'
-            : 'opendesign:happywan',
+        recommendedVideoModel: pickAdaptVideoModel(s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels),
       }));
 
     if (suggestions.length !== 3) {
@@ -1048,9 +1045,8 @@ export class AdaptService {
     const planModel = liveAction && (input.videoModelMode === 'auto' || !input.videoModel)
       ? recommendScriptVideo(videoModels ?? [], true, input.videoModel)?.id : input.videoModel;
     const recommendedVideoModel = planModel ||
-      (liveAction ? 'opendesign:happywan' : chosenSuggestion?.recommendedVideoModel) ||
-      (chosenSuggestion?.recommendedKind === 'comic-drama'
-        ? 'opendesign:doubao-seedance-2-5-flash-261115' : 'opendesign:happywan');
+      (liveAction ? pickAdaptVideoModel('short-drama', videoModels ?? []) : chosenSuggestion?.recommendedVideoModel) ||
+      pickAdaptVideoModel(chosenSuggestion?.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels ?? []);
     // Re-check when compiling, since the user can switch models after reading the draft.
     const selectedModel = videoModels?.find(m => m.id === recommendedVideoModel);
     if (input.videoModelMode && (!selectedModel || selectedModel.available === false)) {
@@ -1342,11 +1338,11 @@ export class AdaptService {
         !input.videoModel?.trim() && !draft.recommendedVideoModel?.trim()) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
     }
-    const fallbackVideo = draft.recommendedKind === 'comic-drama' ? 'opendesign:doubao-seedance-2-5-flash-261115'
-      : caps.videoModel || 'opendesign:happywan';
+    const videoModels = await listAdaptVideoModels(this.providers);
+    const fallbackVideo = pickAdaptVideoModel(draft.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels, caps.videoModel);
     const videoModel = input.videoModel || draft.recommendedVideoModel || fallbackVideo;
     const audioModel = input.audioModel || caps.audioModel || 'opendesign:byteplus-tts-2';
-    const video = (await this.providers.listModels?.({ modality: 'video' }))?.find(m => m.id === videoModel);
+    const video = videoModels.find(m => m.id === videoModel);
     const videoModelMode = input.videoModelMode ?? draft.videoModelMode;
     if (videoModelMode && (!video || video.available === false)) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '视频模型当前不可用，请在「模型与声音设置」更换模型。');
@@ -1684,6 +1680,8 @@ export class AdaptService {
       autoRetake: input.autoFilmReview !== false && input.autoRetake === true,
       ...(directVideo && { directVideo }),
     }, video);
+    const { image: imageDesc, audio: audioDesc } = await listAdaptMediaModels(this.providers, imageModel, audioModel);
+    reconcileAdaptNodesForAiapbot(nodes, { image: imageDesc, video, audio: audioDesc });
     await this.store.updateProject(project.id, { entities });
     const { canvas: updatedCanvas } = await this.store.mutateCanvas(project.id, canvas.id, () => ({
       meta: null,

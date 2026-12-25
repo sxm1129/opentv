@@ -160,7 +160,7 @@ function nativeSessionOwner(identity?: { owner: string }) {
 // silently hand the saved conversation to another endpoint. Legacy bare IDs
 // carry no provider identity, so only an exact match is safe for those.
 function textProviderId(modelId: string) {
-  return modelId.startsWith('opendesign:') ? 'opendesign-account' : agentModelRequest(modelId).providerId;
+  return modelId.startsWith('opendesign:') ? 'opendesign-account' : /^lf\//i.test(modelId) ? 'aiapbot' : agentModelRequest(modelId).providerId;
 }
 
 function checkSessionProvider(session: AgentSession, input: SendAgentMessageInput) {
@@ -174,8 +174,8 @@ function checkSessionProvider(session: AgentSession, input: SendAgentMessageInpu
   if (saved === requested) return input;
   if (typeof requested === 'string') {
     if (saved.startsWith('opendesign:') && requested.startsWith('opendesign:')) return input;
-    const provider = /^byok:([^:]+):.+$/.exec(saved)?.[1];
-    if (provider && /^byok:([^:]+):.+$/.exec(requested)?.[1] === provider) return input;
+    const provider = textProviderId(saved);
+    if (provider && provider !== 'opendesign-account' && textProviderId(requested) === provider) return input;
   }
   throw new SessionProviderMismatchError();
 }
@@ -1617,7 +1617,7 @@ export class AgentRuntime {
       title: input.title || '新导演对话',
       agentId,
       modelId: input.modelId || (agentId === NATIVE_AGENT_ID
-        ? defaults?.defaultModels?.text || ''
+        ? (/^lf\//i.test(defaults?.defaultModels?.text ?? '') ? agentProviderModelId('aiapbot', defaults!.defaultModels!.text!) : defaults?.defaultModels?.text || '')
         : 'default'),
       reasoning: input.reasoning,
       mode: target.agentSourceCanvasId && input.mode !== 'plan' ? 'canvas-only' : input.mode || 'auto',

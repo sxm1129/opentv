@@ -25,7 +25,8 @@ export function speechVoiceState(model: ModelDescriptor | undefined, data: Speec
   const canUseBuiltIn = canUseBuiltInVoice(model);
   const builtIn = model && !voices.length && !required && !account &&
     (!hasNamedVoice || (canUseBuiltIn && data.voiceSource === 'built-in'));
-  const acceptsVoiceId = model?.providerKind === 'atlascloud' && !!model.capabilities?.acceptsVoiceId;
+  const acceptsVoiceId = (model?.providerKind === 'atlascloud' && !!model.capabilities?.acceptsVoiceId)
+    || (model?.providerKind === 'aiapbot' && !model.capabilities?.voices?.length);
   const needsConfirmation = Boolean(conflict || (!requested && hasHistory && !builtIn));
   const verified = needsConfirmation ? undefined : resolveSpeechVoice(model, requested);
   // An omitted enum (even with a default) cannot invalidate an explicit ID. Never carry

@@ -88,6 +88,7 @@ import {
   type ChatMessage,
   type ChatToolDefinition,
 } from './atlascloud.ts';
+import { downloadOpenDesignMediaOutput } from './opendesign-media.ts';
 import {
   arkImageInput,
   clearCompatibleModelsCache,
@@ -131,7 +132,6 @@ import {
   startLogin as startOpenDesignLogin,
   type GetAccountStatusOptions, type StartLoginOptions,
 } from './opendesign.ts';
-
 export interface CustomAgentConfig {
   id: string;
   label: string;
@@ -590,9 +590,9 @@ function endpointChanged(provider: ProviderConfig | undefined, input: ProviderEn
 }
 
 function withDefaultKey(provider: ProviderConfig, fallback?: ProviderConfig): ProviderConfig {
-  if (provider.credentialError || provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
+  if (provider.credentialError === 'API_KEY_UNREADABLE' || (provider.credentialError && provider.enabled === false) || provider.apiKey?.trim() || !fallback?.apiKey || provider.kind !== fallback.kind ||
     (provider.baseUrl && provider.baseUrl.trim() !== fallback.baseUrl)) return provider;
-  return { ...provider, apiKey: fallback.apiKey };
+  return { ...provider, apiKey: fallback.apiKey, credentialError: undefined };
 }
 
 function writableProviders(cfg: OpenTvConfigFile, defaults: ProviderConfig[]): ProviderConfig[] {
@@ -2647,10 +2647,9 @@ export class ProviderService {
 
   async generateAdaptationText(opts: Pick<Parameters<typeof generateOpenDesignText>[0],
     'model' | 'messages' | 'temperature' | 'maxTokens' | 'signal'>) {
-    const scope = await this.getOpenDesignScopeOptions();
-    const enabled = (await this.listProviders()).some(p => p.enabled && p.kind === 'opendesign-account');
-    if (!enabled) throw new Error('请先在设置中启用 OpenDesign。');
-    return generateOpenDesignText({ ...opts, ...scope });
+    const [scope, providers] = await Promise.all([this.getOpenDesignScopeOptions(), this.loadInternalProviders()]);
+    const { runAdaptationText } = await import('./aiapbot-adaptation.ts');
+    return runAdaptationText({ opts, providers, scope, listAiapbotText: (p, signal) => this.listModels({ providerId: p.id, modality: 'text', signal }), unavailable: (id, msg) => new ModelUnavailableError(id, msg) });
   }
 
   async reviewOpenDesignFrames({ system, prompt, images, signal }: FrameReviewRequest): Promise<string> {
@@ -2724,7 +2723,7 @@ export class ProviderService {
     if (req.authorizeText && provider.kind !== 'opendesign-account') {
       const baseUrl = provider.kind === 'atlascloud'
         ? appendTextPath(new URL(provider.baseUrl || DEFAULT_ATLASCLOUD_BASE_URL), 'v1').href
-        : provider.baseUrl;
+        : provider.kind === 'aiapbot' ? (provider.baseUrl || AIAPBOT_BASE_URL) : provider.baseUrl;
       if (!baseUrl) throw new MissingProviderCredentialsError('Missing text endpoint.');
       await req.authorizeText({ providerId: provider.id, baseUrl, apiKey: provider.apiKey?.trim() ?? '' });
     }
@@ -2876,7 +2875,7 @@ export class ProviderService {
         resolution: res.resolution,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
+      const downloaded = await Promise.all(res.urls.map((u) => downloadOpenDesignMediaOutput(u, req.signal, scope)));
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
       return {
         modelId: model.id,
@@ -3145,7 +3144,7 @@ export class ProviderService {
       await req.beforeDispatch?.();
     }
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotSpeech(req, model.id, provider, saveOutputIfRequested);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotSpeech(req, model, provider, saveOutputIfRequested, (id, msg) => new ModelUnavailableError(id, msg));
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({
@@ -3195,7 +3194,7 @@ export class ProviderService {
         durationSec: req.duration, charCount: Array.from(req.prompt.trim()).length,
       });
       if (res.actualCostUsd === undefined && estimatedCostUsd > 0) currentGeneration()?.recordCharge(estimatedCostUsd);
-      const downloaded = await Promise.all(res.urls.map((u) => downloadMediaOutput(u, { signal: req.signal })));
+      const downloaded = await Promise.all(res.urls.map((u) => downloadOpenDesignMediaOutput(u, req.signal, scope)));
       const outputs = await saveOutputIfRequested(downloaded, req.saveToPath);
       return {
         modelId: model.id,

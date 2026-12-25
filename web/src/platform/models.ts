@@ -1,4 +1,4 @@
-import { AIAPBOT_DEFAULT_TEXT_MODEL, aiapbotDefaultMediaModel, hasReadyAiapbotProvider } from '../../../shared/aiapbot-models.ts';
+import { aiapbotDefaultMediaModel, defaultAiapbotTextModel, hasReadyAiapbotProvider } from '../../../shared/aiapbot-models.ts';
 import { agentProviderModelId } from '../../../shared/agent-model-id.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../../../shared/model-presets.ts';
 import { canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, modelMatchesMediaMode, selectMediaModel } from '../../../shared/model-capabilities.ts';
@@ -106,7 +106,7 @@ export function modelDefaults(
       const account = available.filter((m) => m.providerKind === 'opendesign-account');
       const aiapbot = aiapbotReady
         ? (kind === 'text'
-          ? available.find((m) => m.providerKind === 'aiapbot' && m.id === AIAPBOT_DEFAULT_TEXT_MODEL)
+          ? defaultAiapbotTextModel(available, () => true)
           : aiapbotDefaultMediaModel(candidates, providers!, kind, undefined, '', isModelAvailable, modelMatchesMediaMode))
         : undefined;
       const atlas = atlasReady ? available.filter((m) => m.providerKind === 'atlascloud') : [];
@@ -137,9 +137,7 @@ export function selectTextModels(
   const atlas = providers.find((p) => p.kind === 'atlascloud' && p.enabled && p.hasApiKey);
   const scoped = signedIn && !atlas ? text.filter((m) => m.providerKind !== 'atlascloud') : text;
   const aiapbotReady = hasReadyAiapbotProvider(providers);
-  const aiapbotInScoped = aiapbotReady
-    ? scoped.some((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL && item.providerKind === 'aiapbot' && isModelAvailable(item))
-    : false;
+  const aiapbotInScoped = aiapbotReady ? Boolean(defaultAiapbotTextModel(scoped, isModelAvailable)) : false;
   const atlasInScoped = Boolean(atlas && scoped.some((item) => item.providerId === atlas.id && isModelAvailable(item)));
   // Keep host/default pins and canvas bindings on their catalog keys. Mounted
   // hostDefaults are automatic defaults, so an explicit user pin or ready
@@ -153,7 +151,7 @@ export function selectTextModels(
     ? (userPin ?? (uniquePref.length === 1 ? modelKey(uniquePref[0]) : (!preferred && (aiapbotInScoped || atlasInScoped) ? undefined : options.hostDefaults.text)))
     : userPin;
   const rows = options.agentSession ? scoped.map(m => {
-    if (m.providerKind !== 'openai-compatible' && !(m.providerKind === 'atlascloud' && atlas)) return m;
+    if (m.providerKind !== 'openai-compatible' && !(m.providerKind === 'atlascloud' && atlas) && !(m.providerKind === 'aiapbot' && aiapbotReady)) return m;
     const name = providers.find(p => p.id === m.providerId)?.name ?? m.providerId;
     return { ...m, id: agentProviderModelId(m.providerId, m.id), displayName: m.displayName + ' · ' + name };
   }) : scoped;
@@ -166,7 +164,8 @@ export function selectTextModels(
   const textModels = preview ? available : [...available, ...rows.filter(m => !isModelAvailable(m))];
   const account = available.find(m => m.providerKind === 'opendesign-account' && m.isDefault)
     ?? available.find(m => m.providerKind === 'opendesign-account');
-  const session = available.find((m) => m.id === selected);
+  const session = available.find((m) => m.id === selected ||
+    (Boolean(options.agentSession) && m.providerKind === 'aiapbot' && typeof selected === 'string' && selected.length > 0 && m.id === agentProviderModelId(m.providerId, selected)));
   if (options.agentSession && selected && selected !== 'default' && (!session || preview)) {
     return { textModels, selectedKey: '', selectedModelId: '', unavailable: true };
   }
@@ -177,7 +176,10 @@ export function selectTextModels(
   if (options.native !== false && !session && !choice && pin && !saved) {
     return agentSelection(textModels, pin, preferred ?? '');
   }
-  const aiapbotText = aiapbotReady ? available.find((item) => item.id === AIAPBOT_DEFAULT_TEXT_MODEL && item.providerKind === 'aiapbot') : undefined;
+  const aiapbotText = aiapbotReady
+    ? defaultAiapbotTextModel(available, () => true, (item, targetId) =>
+      item.id === targetId || (Boolean(options.agentSession) && item.id === agentProviderModelId(item.providerId, targetId)))
+    : undefined;
   const model = session ?? saved
     ?? (preview ? available.find(m => m.id === DEFAULT_MODEL_BY_MODALITY.text)
       : (pin ? undefined : aiapbotText) ?? (atlas && available.find(m => m.providerId === atlas.id)))
