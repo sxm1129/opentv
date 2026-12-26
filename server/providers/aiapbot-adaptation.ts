@@ -1,7 +1,4 @@
-import {
-  defaultAiapbotTextModel,
-  defaultAiapbotVisionTextModel,
-} from '../../shared/aiapbot-models.ts';
+import { AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL, defaultAiapbotTextModel, defaultAiapbotVisionTextModel } from '../../shared/aiapbot-models.ts';
 import { maasOnlyUnsupportedCapabilityMessage } from '../../shared/maas-mode.ts';
 import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
@@ -27,15 +24,31 @@ export type AdaptationTextResult = Awaited<ReturnType<typeof generateOpenDesignT
 
 export function adaptationMessagesHaveMedia(messages: readonly OpenDesignChatMessage[]): boolean {
   return messages.some((msg) =>
-    Array.isArray(msg.content) && msg.content.some((part) => part.type === 'image_url'),
+    Array.isArray(msg.content) && msg.content.some((part) => part.type === 'image_url' || part.type === 'video_url'),
   );
 }
 
 export function adaptationMessagesHaveVideo(messages: readonly OpenDesignChatMessage[]): boolean {
   return messages.some((msg) =>
     Array.isArray(msg.content) && msg.content.some((part) =>
-      part.type === 'image_url' && /^data:video\//i.test(part.image_url?.url ?? '')),
+      part.type === 'video_url'
+      || (part.type === 'image_url' && /^data:video\//i.test(part.image_url?.url ?? ''))),
   );
+}
+
+function normalizeAiapbotAdaptationMessages(messages: readonly OpenDesignChatMessage[]): OpenDesignChatMessage[] {
+  return messages.map((msg) => {
+    if (!Array.isArray(msg.content)) return msg;
+    return {
+      ...msg,
+      content: msg.content.map((part) => {
+        if (part.type === 'image_url' && part.image_url?.url && /^data:video\//i.test(part.image_url.url)) {
+          return { type: 'video_url' as const, video_url: { url: part.image_url.url } };
+        }
+        return part;
+      }),
+    };
+  });
 }
 
 function readyAiapbot(providers: readonly ProviderConfig[]): ProviderConfig | undefined {
@@ -59,7 +72,10 @@ export async function runAdaptationText(input: {
   const openDesignVideoOnly = !explicitAiapbot && (requested === READER || hasVideo);
 
   if (maasOnly) {
-    if (hasVideo || (!explicitAiapbot && requested === READER)) {
+    if (hasVideo && !explicitAiapbot) {
+      throw unavailable('aiapbot', maasOnlyUnsupportedCapabilityMessage('video-review'));
+    }
+    if (!explicitAiapbot && requested === READER) {
       throw unavailable('aiapbot', maasOnlyUnsupportedCapabilityMessage('video-review'));
     }
     if (!aiapbot) {
@@ -101,6 +117,9 @@ export async function runAdaptationText(input: {
     if (!chosen) {
       throw unavailable(requested, `Aiapbot catalog does not list text model ${requested}.`);
     }
+    if (hasVideo && !chosen.categories.includes('VIDEO')) {
+      throw unavailable(requested, `Aiapbot model ${chosen.id} does not declare video input support.`);
+    }
   } else {
     chosen = adaptationMessagesHaveMedia(opts.messages)
       ? defaultAiapbotVisionTextModel(catalog, isModelAvailable)
@@ -111,10 +130,11 @@ export async function runAdaptationText(input: {
   }
 
   const { runAiapbotText } = await import('./aiapbot.ts');
+  const normalizedMessages = hasVideo ? normalizeAiapbotAdaptationMessages(opts.messages) : opts.messages;
   const result = await runAiapbotText(
     {
       model: chosen.id,
-      messages: opts.messages as unknown as ChatMessage[],
+      messages: normalizedMessages as unknown as ChatMessage[],
       temperature: opts.temperature,
       maxTokens: opts.maxTokens,
       signal: opts.signal,
@@ -130,6 +150,27 @@ export async function runAdaptationText(input: {
     modelId: chosen.id,
     providerId: aiapbot.id,
   };
+}
+
+export async function reviewAiapbotVideo(input: {
+  system: string; prompt: string; video: string; signal: AbortSignal; checkAccount?: () => Promise<void>;
+  listModels: () => Promise<ModelDescriptor[]>;
+  generate: (req: AdaptationTextOptions) => Promise<AdaptationTextResult>;
+}): Promise<string> {
+  const models = await input.listModels();
+  input.signal.throwIfAborted();
+  if (!models.some((m) => m.id === AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL && isModelAvailable(m) && m.categories.includes('VIDEO'))) return '';
+  await input.checkAccount?.();
+  input.signal.throwIfAborted();
+  const result = await input.generate({
+    model: AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL, signal: input.signal, temperature: 0.1, maxTokens: 8192,
+    messages: [
+      { role: 'system', content: input.system },
+      { role: 'user', content: [{ type: 'text', text: input.prompt }, { type: 'video_url', video_url: { url: input.video } }] },
+    ],
+  });
+  input.signal.throwIfAborted();
+  return result.finishReason === 'length' ? '' : result.content?.trim() ?? '';
 }
 
 export async function reviewAiapbotFrames(input: {

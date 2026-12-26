@@ -3664,9 +3664,9 @@ export async function generateOpenDesignAudio(opts: {
 }
 
 export interface OpenDesignContentPart {
-  type: 'text' | 'image_url';
+  type: 'text' | 'image_url' | 'video_url';
   text?: string;
-  image_url?: { url: string };
+  image_url?: { url: string }; video_url?: { url: string };
 }
 
 export interface OpenDesignChatMessage {

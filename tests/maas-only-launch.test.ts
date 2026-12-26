@@ -16,13 +16,20 @@ import { createFreefallCommandStream, listAvailableVisionModels } from '../serve
 import { isFakeIpV4, isIpBlocked } from '../server/net/public-ip.ts';
 import { callOpenTvMcpTool } from '../server/mcp/tools.ts';
 import { MissingProviderCredentialsError } from '../server/providers/errors.ts';
-import { generateAiapbotImage, generateAiapbotVideo } from '../server/providers/aiapbot.ts';
+import { generateAiapbotImage, generateAiapbotMusicOrSfx, generateAiapbotVideo } from '../server/providers/aiapbot.ts';
 import { configureCompatibleProxy, proxyOptions } from '../server/providers/compatible-proxy.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { reviewKeyframes } from '../server/remake/keyframe-review.ts';
 import { buildEffectiveRuntimeConfig } from '../server/routes/maas-guards.ts';
 import { payloadSchema } from '../server/signed-config/verifier.ts';
-import { AIAPBOT_BASE_URL, AIAPBOT_DEFAULT_TEXT_MODEL } from '../shared/aiapbot-models.ts';
+import {
+  AIAPBOT_BASE_URL,
+  AIAPBOT_DEFAULT_TEXT_MODEL,
+  AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL,
+  modelsFromCatalogRows,
+  pickUnpinnedAiapbotModel,
+} from '../shared/aiapbot-models.ts';
+import { isModelAvailable, modelMatchesMediaMode } from '../shared/model-capabilities.ts';
 import {
   isAllowedModelInMaasOnly,
   isAllowedProviderInMaasOnly,
@@ -212,18 +219,8 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
   await assert.rejects(() => providers.resolveModel('opendesign:happywan', 'video'), /disabled in MaaS-only mode/);
   await assert.rejects(() => providers.resolveModel('fal:flux', 'image'), /disabled in MaaS-only mode/);
   await assert.rejects(() => providers.resolveModel('wavespeed:wan', 'video'), /disabled in MaaS-only mode/);
-  await assert.rejects(() => providers.resolveModel('', 'audio', undefined, undefined, { mode: 'text-to-music' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'audio', undefined, undefined, { mode: 'music' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'audio', undefined, undefined, { mode: 'bgm' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'audio', undefined, undefined, { mode: 'sfx' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'audio', undefined, undefined, { mode: 'text-to-sound-effects' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'audio', undefined, undefined, { audioTrackKind: 'sfx' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'image', undefined, undefined, { mode: 'upscale' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'image', undefined, undefined, { mode: 'image-upscale' }), /not yet available on the MaaS platform/);
   await assert.rejects(() => providers.resolveModel('', 'video', undefined, undefined, { mode: 'video-extend' }), /not yet available on the MaaS platform/);
   await assert.rejects(() => providers.resolveModel('', 'video', undefined, undefined, { mode: 'extend' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.resolveModel('', 'video', undefined, undefined, { mode: 'video-upscale' }), /not yet available on the MaaS platform/);
-  await assert.rejects(() => providers.generateAudio({ prompt: 'orchestral theme', mode: 'music' }), /not yet available on the MaaS platform/);
   await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'video', model: 'opendesign:happywan' }), /disabled in MaaS-only mode/);
   await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'image', model: 'atlascloud/image-upscaler', mode: 'upscale' }), /disabled in MaaS-only mode/);
   await assert.rejects(() => providers.resolveNodeModelBinding({ nodeType: 'audio', model: 'tts-1', providerId: 'relay-cloud' }), /disabled in MaaS-only mode/);
@@ -283,7 +280,7 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
     /Capability "generate_audio" is not yet available on the MaaS platform/,
   );
 
-  // 7) Adaptation video-review stays disabled; text/image reviews route strictly to Aiapbot
+  // 7) Non-lf/ video-review stays disabled; missing lf/doubao-seed-2.2-turbo skips reviewVideo cleanly
   await assert.rejects(
     () => providers.generateAdaptationText({
       model: 'gemini-4-neon',
@@ -896,4 +893,276 @@ test('showAccountAction hides sign-in in maasOnly and MCP opentv_account_login p
   } as never);
   assert.equal(fallbackRes.isError, true);
   assert.match(fallbackRes.content.map(c => (c.type === 'text' ? c.text : '')).join('\n'), /Local OpenDesign account service unavailable/);
+});
+
+test('live-probed MaaS upscale, music/sfx, and reviewVideo contracts work cleanly in maasOnly', async (t) => {
+  const catalogRows = [
+    { id: 'lf/lens-vida-nnsr', output_modality: 'image', input_modality: 'image', model_role: 'image_gen' },
+    { id: 'lf/lens-nnsr2-pic-common', output_modality: 'image', input_modality: 'image', model_role: 'image_gen' },
+    {
+      id: 'lf/volcengine-enhance-video-standard', output_modality: 'video', input_modality: 'video',
+      model_role: 'video_enhance', supported_resolutions: ['720P', '1080P', '2K', '4K', '6K', '8K'],
+    },
+    { id: 'lf/doubao-seed-audio-1.5', output_modality: 'audio', input_modality: 'text', model_role: 'tts' },
+    { id: 'lf/cosyvoice-v3.5-flash', output_modality: 'audio', input_modality: 'text', model_role: 'tts', voices: ['longanyang'] },
+    { id: 'lf/minimax-h3', output_modality: 'video', input_modality: 'text,image' },
+    { id: 'lf/text-only', output_modality: 'text', input_modality: 'text' },
+    {
+      id: AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL, output_modality: 'text', input_modality: 'text,image,video,audio',
+      model_role: 'chat', supports_video: true, supports_audio: true,
+    },
+  ];
+  const parsed = modelsFromCatalogRows(catalogRows);
+  const imgUp = parsed.find((m) => m.id === 'lf/lens-vida-nnsr');
+  const imgUpCommon = parsed.find((m) => m.id === 'lf/lens-nnsr2-pic-common');
+  const vidUp = parsed.find((m) => m.id === 'lf/volcengine-enhance-video-standard');
+  const audioGen = parsed.find((m) => m.id === 'lf/doubao-seed-audio-1.5');
+  const ttsOnly = parsed.find((m) => m.id === 'lf/cosyvoice-v3.5-flash')!;
+  const reviewer = parsed.find((m) => m.id === AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL);
+  assert.deepEqual(imgUp?.supportedModes, ['upscale']);
+  assert.equal(imgUp?.supportsReferenceImages, false);
+  assert.deepEqual(imgUpCommon?.supportedModes, ['upscale']);
+  assert.deepEqual(vidUp?.supportedModes, ['upscale']);
+  assert.deepEqual(vidUp?.capabilities?.resolutions, ['720P', '1080P', '2K', '4K', '6K', '8K']);
+  assert.equal(vidUp?.capabilities?.durations, undefined);
+  assert.deepEqual(audioGen?.supportedModes, ['text-to-music', 'text-to-sfx']);
+  assert.ok(reviewer?.categories.includes('VISION') && reviewer?.categories.includes('VIDEO'));
+  const tieredEnhance = modelsFromCatalogRows([{
+    id: 'lf/volcengine-enhance-video-tiers', output_modality: 'video', input_modality: 'video',
+    model_role: 'video_enhance', pricing_tiers: { '240P': {}, '6K': {}, '8K': {} },
+  }])[0];
+  assert.deepEqual(tieredEnhance?.capabilities?.resolutions, ['240P', '6K', '8K']);
+
+  // Underscore/alias canonicalization and no fallback to TTS when Seed Audio is absent.
+  const aiapbotProv: ProviderConfig[] = [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, hasApiKey: true, updatedAt: '' }];
+  assert.equal(pickUnpinnedAiapbotModel(parsed, aiapbotProv, 'image', 'image_upscale', isModelAvailable, modelMatchesMediaMode)?.id, 'lf/lens-vida-nnsr');
+  assert.equal(pickUnpinnedAiapbotModel(parsed, aiapbotProv, 'video', 'video_upscale', isModelAvailable, modelMatchesMediaMode)?.id, 'lf/volcengine-enhance-video-standard');
+  assert.equal(pickUnpinnedAiapbotModel(parsed, aiapbotProv, 'audio', 'text_to_music', isModelAvailable, modelMatchesMediaMode)?.id, 'lf/doubao-seed-audio-1.5');
+  assert.equal(pickUnpinnedAiapbotModel(parsed, aiapbotProv, 'audio', 'text_to_sfx', isModelAvailable, modelMatchesMediaMode)?.id, 'lf/doubao-seed-audio-1.5');
+  assert.equal(pickUnpinnedAiapbotModel([ttsOnly], aiapbotProv, 'audio', 'bgm', isModelAvailable, modelMatchesMediaMode), undefined);
+
+  // nodeModeSelection picks Aiapbot upscale/music/sfx models and clears stale TTS voices.
+  assert.equal(resolveNodeModeSwitchPatch({ nodeType: 'image', nodeData: { label: 'i', nodeType: 'image', status: 'idle' }, modeId: 'upscale', models: parsed, providers: aiapbotProv, accountStatus: null, maasOnly: true }).model, 'lf/lens-vida-nnsr');
+  assert.equal(resolveNodeModeSwitchPatch({ nodeType: 'video', nodeData: { label: 'v', nodeType: 'video', status: 'idle' }, modeId: 'upscale', models: parsed, providers: aiapbotProv, accountStatus: null, maasOnly: true }).model, 'lf/volcengine-enhance-video-standard');
+  for (const [modeId, trackKind] of [['bgm', 'bgm'], ['sfx', 'sfx']] as const) {
+    const sw = resolveNodeModeSwitchPatch({
+      nodeType: 'audio',
+      nodeData: { label: 'a', nodeType: 'audio', status: 'idle', model: 'lf/cosyvoice-v3.5-flash', providerId: 'aiapbot', voiceId: 'longanyang', speakerVoice: 'longanyang', voiceSource: 'selected' },
+      modeId, models: parsed, providers: aiapbotProv, accountStatus: null, maasOnly: true,
+    });
+    assert.equal(sw.model, 'lf/doubao-seed-audio-1.5');
+    assert.equal(sw.providerId, 'aiapbot');
+    assert.equal(sw.audioTrackKind, trackKind);
+    assert.equal(sw.voiceId, undefined);
+    assert.equal(sw.speakerVoice, undefined);
+    assert.equal(sw.voiceSource, undefined);
+  }
+
+  // Image upscale sends strictly { model, image } even when prompt/aspectRatio/resolution are passed.
+  const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const imgDataUrl = `data:image/png;base64,${tinyPngB64}`;
+  for (const upscaleModel of ['lf/lens-vida-nnsr', 'lf/lens-nnsr2-pic-common']) {
+    let imgBody: Record<string, unknown> | undefined;
+    const imgOut = await generateAiapbotImage(
+      { apiKey: 'k', model: upscaleModel, mode: 'upscale', prompt: 'must-omit', aspectRatio: '16:9', resolution: '4K', referenceImages: [imgDataUrl] },
+      { request: async (url, init) => { assert.equal(String(url), `${AIAPBOT_BASE_URL}/images/generations`); imgBody = JSON.parse(String(init?.body)) as Record<string, unknown>; return Response.json({ data: [{ b64_json: tinyPngB64 }] }); } },
+    );
+    assert.deepEqual(imgBody, { model: upscaleModel, image: imgDataUrl });
+    assert.equal(imgOut.outputs.length, 1);
+  }
+  await assert.rejects(
+    () => generateAiapbotImage({ apiKey: 'k', model: 'lf/lens-vida-nnsr', mode: 'upscale', prompt: '', referenceImages: [] }, { request: async () => { throw new Error('must not dispatch'); } }),
+    /requires an input image/,
+  );
+
+  // Video upscale: rejects data URL, rejects non-upscale model before URL check, avoids 1080p->2k escalation, rejects unsupported 8k, uses 1080p default, polls to completion.
+  await assert.rejects(
+    () => generateAiapbotVideo({ apiKey: 'k', model: 'lf/minimax-h3', mode: 'upscale', prompt: '', video: 'local.mp4' }, new Map(), { request: async () => { throw new Error('must not dispatch'); } }),
+    /does not support upscale/,
+  );
+  await assert.rejects(
+    () => generateAiapbotVideo({ apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'data:video/mp4;base64,AAAA' }, new Map(), { descriptor: vidUp, request: async () => { throw new Error('must not dispatch'); } }),
+    /public http:\/\/ or https:\/\/ video_url/,
+  );
+  await assert.rejects(
+    () => generateAiapbotVideo(
+      { apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'https://cdn.example/in.mp4', resolution: '1080p' },
+      new Map(),
+      { descriptor: { ...vidUp!, capabilities: { resolutions: ['720P', '2K'], defaultResolution: '720P' } }, request: async () => { throw new Error('must not dispatch'); } },
+    ),
+    /resolution must be one of 720p, 2k/,
+  );
+  await assert.rejects(
+    () => generateAiapbotVideo(
+      { apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'https://cdn.example/in.mp4', resolution: '8k' },
+      new Map(),
+      { descriptor: { ...vidUp!, capabilities: { resolutions: ['720P', '1080P'], defaultResolution: '1080P' } }, request: async () => { throw new Error('must not dispatch'); } },
+    ),
+    /resolution must be one of 720p, 1080p/,
+  );
+  let vidBody: Record<string, unknown> | undefined;
+  let vidPolled = false;
+  const vidErr = await generateAiapbotVideo(
+    { apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: 'ignored', video: 'https://cdn.example/in.mp4' },
+    new Map(),
+    {
+      descriptor: vidUp,
+      clock: { now: () => 0, wait: async () => {} },
+      request: async (url, init) => {
+        if (String(url).endsWith('/video/generations')) { vidBody = JSON.parse(String(init?.body)) as Record<string, unknown>; return Response.json({ id: 'enh-1', status: 'queued' }); }
+        if (String(url).endsWith('/video/jobs/enh-1')) { vidPolled = true; return Response.json({ status: 'failed', message: 'stop-after-poll' }); }
+        throw new Error(`unexpected ${String(url)}`);
+      },
+    },
+  ).catch((err: unknown) => err);
+  assert.equal(vidPolled, true);
+  assert.match(String(vidErr), /stop-after-poll/);
+  assert.deepEqual(vidBody, { model: 'lf/volcengine-enhance-video-standard', video_url: 'https://cdn.example/in.mp4', resolution: '1080p' });
+
+  // Music/SFX: sync bytes, async job, redirect auth-strip, 402, 5xx->billing_open (no false resume promise), abort, duration/prompt guards, redaction, Fake-IP.
+  const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fakeMp3 = Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00');
+  const musicRes = await generateAiapbotMusicOrSfx(
+    { apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'dramatic strings', duration: 15 },
+    { kind: 'music', request: async (url, init) => { calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined }); return new Response(fakeMp3, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } }); } },
+  );
+  assert.equal(calls[0]?.url, `${AIAPBOT_BASE_URL}/audio/music`);
+  assert.deepEqual(calls[0]?.body, { model: 'lf/doubao-seed-audio-1.5', prompt: 'dramatic strings', duration: 15 });
+  assert.equal(musicRes.mimeType, 'audio/mpeg');
+  assert.deepEqual(musicRes.buffer, fakeMp3);
+
+  const sfxRes = await generateAiapbotMusicOrSfx(
+    { apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'door slam', duration: 3 },
+    {
+      kind: 'sfx', clock: { now: () => 0, wait: async () => {} },
+      request: async (url, init) => {
+        const u = String(url);
+        calls.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        if (u.endsWith('/audio/sfx')) return Response.json({ id: 'sfx-1', status: 'queued' });
+        if (u.endsWith('/audio/jobs/sfx-1')) return Response.json({ status: 'succeeded', b64_json: fakeMp3.toString('base64') });
+        throw new Error(`unexpected ${u}`);
+      },
+    },
+  );
+  assert.equal(calls[1]?.url, `${AIAPBOT_BASE_URL}/audio/sfx`);
+  assert.deepEqual(calls[1]?.body, { model: 'lf/doubao-seed-audio-1.5', prompt: 'door slam', duration: 3 });
+  assert.equal(calls[2]?.url, `${AIAPBOT_BASE_URL}/audio/jobs/sfx-1`);
+  assert.equal(sfxRes.predictionId, 'sfx-1');
+  assert.equal(sfxRes.mimeType, 'audio/mpeg');
+  assert.deepEqual(sfxRes.buffer, fakeMp3);
+
+  const cdnAuth: Array<string | null> = [];
+  const redirectRes = await generateAiapbotMusicOrSfx(
+    { apiKey: 'secret-k', model: 'lf/doubao-seed-audio-1.5', prompt: 'wind' },
+    {
+      kind: 'sfx', clock: { now: () => 0, wait: async () => {} },
+      request: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith('/audio/sfx')) return Response.json({ id: 'sfx-r', status: 'queued' });
+        if (u.endsWith('/audio/jobs/sfx-r')) return Response.json({ status: 'succeeded' });
+        if (u.endsWith('/audio/jobs/sfx-r/result')) return new Response(null, { status: 302, headers: { Location: 'https://cdn.example/sfx.mp3' } });
+        if (u === 'https://cdn.example/sfx.mp3') { cdnAuth.push(new Headers(init?.headers).get('authorization')); return new Response(fakeMp3, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } }); }
+        throw new Error(`unexpected ${u}`);
+      },
+    },
+  );
+  assert.deepEqual(cdnAuth, [null]);
+  assert.deepEqual(redirectRes.buffer, fakeMp3);
+
+  await assert.rejects(() => generateAiapbotMusicOrSfx({ apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x' }, { kind: 'music', request: async () => new Response('no balance', { status: 402 }) }), /Top up in the MaaS Portal/);
+  await assert.rejects(() => generateAiapbotMusicOrSfx({ apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: '   ' }, { kind: 'music' }), /prompt is empty/);
+  await assert.rejects(() => generateAiapbotMusicOrSfx({ apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x', duration: 0 }, { kind: 'sfx' }), /0 and 360/);
+  await assert.rejects(() => generateAiapbotMusicOrSfx({ apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x', duration: 361 }, { kind: 'sfx' }), /0 and 360/);
+  const acPre = new AbortController();
+  let preDispatched = false;
+  await assert.rejects(
+    () => generateAiapbotMusicOrSfx({ apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x', signal: acPre.signal, beforeDispatch: async () => { acPre.abort(); } }, { kind: 'music', request: async () => { preDispatched = true; return new Response(fakeMp3); } }),
+    /aborted/i,
+  );
+  assert.equal(preDispatched, false);
+  const billErr = await generateAiapbotMusicOrSfx(
+    { apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x' },
+    { kind: 'music', clock: { now: () => 0, wait: async () => {} }, request: async (url) => String(url).endsWith('/audio/music') ? Response.json({ id: 'mus-500', status: 'queued' }) : new Response('err', { status: 502 }) },
+  ).catch((err: unknown) => err) as { code?: string; taskId?: string; message?: string };
+  assert.equal(billErr.code, 'provider_billing_open');
+  assert.equal(billErr.taskId, 'mus-500');
+  assert.doesNotMatch(String(billErr.message), /Retry resumes/);
+  const acPoll = new AbortController();
+  const abortPollErr = await generateAiapbotMusicOrSfx(
+    { apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x', signal: acPoll.signal },
+    { kind: 'sfx', clock: { now: () => 0, wait: async () => { acPoll.abort(); throw new DOMException('Aborted', 'AbortError'); } }, request: async (url) => String(url).endsWith('/audio/sfx') ? Response.json({ id: 'sfx-ab', status: 'queued' }) : Response.json({ status: 'queued' }) },
+  ).catch((err: unknown) => err) as { code?: string; taskId?: string };
+  assert.equal(abortPollErr.code, 'provider_billing_open');
+  assert.equal(abortPollErr.taskId, 'sfx-ab');
+  const termErr = await generateAiapbotMusicOrSfx(
+    { apiKey: 'super-secret-key', model: 'lf/doubao-seed-audio-1.5', prompt: 'private-prompt' },
+    { kind: 'sfx', clock: { now: () => 0, wait: async () => {} }, request: async (url) => String(url).endsWith('/audio/sfx') ? Response.json({ id: 'sfx-fail', status: 'queued' }) : Response.json({ status: 'failed', message: 'bad super-secret-key private-prompt' }) },
+  ).catch((err: unknown) => err);
+  assert.doesNotMatch(String(termErr), /super-secret-key|private-prompt/);
+  await assert.rejects(
+    () => generateAiapbotMusicOrSfx({ apiKey: 'k', model: 'lf/doubao-seed-audio-1.5', prompt: 'x' }, { kind: 'music', env: {}, resolve: async () => [{ address: '198.18.0.5', family: 4 }], request: async () => { throw new Error('must not dispatch'); } }),
+    /198\.18\.0\.5|fake/i,
+  );
+
+  // ProviderService end-to-end routing, validateMediaBindings, and reviewVideo gates.
+  const { providers } = await setupMaasOnly(t);
+  await providers.upsertProvider({ id: 'aiapbot', enabled: true, apiKey: 'maas-review-key' });
+  let liveRows: Array<Record<string, unknown>> = catalogRows;
+  let chatCalls = 0;
+  let finishReason = 'stop';
+  let chatBody: { model?: string; messages?: Array<{ role: string; content: unknown }> } | undefined;
+  const audioHits: Array<{ url: string; body: Record<string, unknown> }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${AIAPBOT_BASE_URL}/models`) return Response.json({ data: liveRows });
+    if (url === `${AIAPBOT_BASE_URL}/audio/music` || url === `${AIAPBOT_BASE_URL}/audio/sfx`) {
+      audioHits.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response(fakeMp3, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    }
+    if (url === `${AIAPBOT_BASE_URL}/chat/completions`) {
+      chatCalls += 1;
+      chatBody = JSON.parse(String(init?.body)) as typeof chatBody;
+      return Response.json({ choices: [{ message: { content: '{"status":"passed","issues":[]}' }, finish_reason: finishReason }] });
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  assert.equal((await providers.resolveModel('', 'image', undefined, undefined, { mode: 'image-upscale' })).model.id, 'lf/lens-vida-nnsr');
+  assert.equal((await providers.resolveModel('', 'video', undefined, undefined, { mode: 'video-upscale' })).model.id, 'lf/volcengine-enhance-video-standard');
+  assert.equal((await providers.resolveModel('', 'audio', undefined, undefined, { mode: 'text-to-music' })).model.id, 'lf/doubao-seed-audio-1.5');
+  assert.equal((await providers.resolveModel('', 'audio', undefined, undefined, { mode: 'music' })).model.id, 'lf/doubao-seed-audio-1.5');
+  assert.equal((await providers.resolveModel('', 'audio', undefined, undefined, { mode: 'text-to-sound-effects' })).model.id, 'lf/doubao-seed-audio-1.5');
+  assert.equal((await providers.resolveModel('', 'audio', undefined, undefined, { audioTrackKind: 'bgm' })).model.id, 'lf/doubao-seed-audio-1.5');
+  assert.equal((await providers.resolveModel('', 'audio', undefined, undefined, { audioTrackKind: 'sfx' })).model.id, 'lf/doubao-seed-audio-1.5');
+  await providers.generateAudio({ prompt: 'orchestral theme', mode: 'music' });
+  await providers.generateAudio({ prompt: 'door slam', audioTrackKind: 'sfx' });
+  assert.equal(audioHits[0]?.url, `${AIAPBOT_BASE_URL}/audio/music`);
+  assert.equal(audioHits[1]?.url, `${AIAPBOT_BASE_URL}/audio/sfx`);
+  await assert.rejects(() => providers.generateAudio({ model: 'lf/doubao-seed-audio-1.5', prompt: 'hello' }), /does not support text-to-speech/);
+  await assert.rejects(() => providers.generateAudio({ model: 'lf/cosyvoice-v3.5-flash', mode: 'bgm', prompt: 'drums' }), /does not support text-to-music/);
+
+  const adapter = createWorkflowProviderAdapter(providers);
+  await adapter.validateMediaBindings([
+    { id: 'iu1', type: 'image', position: { x: 0, y: 0 }, data: { label: 'IU', nodeType: 'image', status: 'idle', mode: 'upscale' } },
+    { id: 'vu1', type: 'video', position: { x: 0, y: 0 }, data: { label: 'VU', nodeType: 'video', status: 'idle', mode: 'upscale' } },
+  ], AbortSignal.timeout(5000));
+
+  assert.equal(await adapter.reviewVideo({ system: 'sys', prompt: 'brief', video: 'data:video/mp4;base64,AAAA', signal: AbortSignal.timeout(5000) }), '{"status":"passed","issues":[]}');
+  assert.equal(chatBody?.model, AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL);
+  const userParts = chatBody?.messages?.[1]?.content as Array<{ type: string; video_url?: { url: string } }>;
+  assert.equal(userParts[1]?.type, 'video_url');
+  assert.equal(userParts[1]?.video_url?.url, 'data:video/mp4;base64,AAAA');
+  await providers.generateAdaptationText({ model: AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:video/mp4;base64,BBBB' } }] }] });
+  const normParts = chatBody?.messages?.[0]?.content as Array<{ type: string; video_url?: { url: string } }> | undefined;
+  assert.equal(normParts?.[0]?.type, 'video_url');
+  finishReason = 'length';
+  assert.equal(await adapter.reviewVideo({ system: 'sys', prompt: 'brief', video: 'data:video/mp4;base64,AAAA', signal: AbortSignal.timeout(5000) }), '');
+  finishReason = 'stop';
+  const callsBeforeAccountCheck = chatCalls;
+  await assert.rejects(() => adapter.reviewVideo({ system: 'sys', prompt: 'brief', video: 'data:video/mp4;base64,AAAA', signal: AbortSignal.timeout(5000), checkAccount: async () => { throw new Error('acct'); } }), /acct/);
+  assert.equal(chatCalls, callsBeforeAccountCheck);
+  await assert.rejects(() => providers.generateAdaptationText({ model: 'lf/text-only', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:video/mp4;base64,AAAA' } }] }] }), /does not declare video input support/);
+  liveRows = catalogRows.map((row) => row.id === AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL ? { ...row, input_modality: 'text,image', supports_video: false } : row);
+  const callsWithoutVideo = chatCalls;
+  assert.equal(await adapter.reviewVideo({ system: 'sys', prompt: 'brief', video: 'data:video/mp4;base64,AAAA', signal: AbortSignal.timeout(5000) }), '');
+  assert.equal(chatCalls, callsWithoutVideo);
 });

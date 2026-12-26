@@ -1629,10 +1629,11 @@ export class ProviderService {
         throw new MissingProviderCredentialsError(`Required provider "${pinned.id}" has no credentials or conflicts with the requested model. No fallback is authorized.`);
       }
     }
-    const aiapbotPick = await (await import('./aiapbot.ts')).selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: context?.mode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
+    const aiapbotMode = fallbackModality === 'audio' ? canonicalizeAudioRequest(context?.mode, context?.audioTrackKind) : context?.mode;
+    const aiapbotPick = await (await import('./aiapbot.ts')).selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: aiapbotMode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
     const unpinnedAiapbot = !localOnly && !rawId && !explicitProviderId && !context?.requireTextModel ? pickProvider('aiapbot', 'aiapbot') : undefined;
     // fail-open: Aiapbot catalog error falls through to AtlasCloud/OpenDesign resolution.
-    if (unpinnedAiapbot?.apiKey?.trim()) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([unpinnedAiapbot], { modality: fallbackModality }).catch(() => []), [unpinnedAiapbot], fallbackModality, context?.mode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked, provider: unpinnedAiapbot }; }
+    if (unpinnedAiapbot?.apiKey?.trim()) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([unpinnedAiapbot], { modality: fallbackModality }).catch(() => []), [unpinnedAiapbot], fallbackModality, aiapbotMode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked, provider: unpinnedAiapbot }; }
     const media = !localOnly && fallbackModality !== 'text' && mediaRequest(providers, fallbackModality, rawId, explicitProviderId);
     if (media) {
       const select = await this.mediaCatalog([media], enabled);
@@ -2421,7 +2422,7 @@ export class ProviderService {
 
     const readyAiapbot = !rawModel && !rawProviderId ? enabled.find((p) => p.kind === 'aiapbot' && isByokProviderReady(p)) : undefined;
     // fail-open: catalog fetch error falls through to normal binding resolution without blocking.
-    if (readyAiapbot) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([readyAiapbot], { modality }).catch(() => []), [readyAiapbot], modality, input.mode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked.id, providerId: picked.providerId }; }
+    if (readyAiapbot) { const mode = modality === 'audio' ? canonicalizeAudioRequest(input.mode, input.audioTrackKind) : input.mode; const picked = pickUnpinnedAiapbotModel(await this.collectModels([readyAiapbot], { modality }).catch(() => []), [readyAiapbot], modality, mode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked.id, providerId: picked.providerId }; }
     if (atlasHasKey) {
       const safeProviderId = rawProviderId && rawProviderId !== 'opendesign-account' ? rawProviderId : rawModel ? atlas?.id : undefined;
       return { ...(rawModel ? { model: rawModel } : {}), ...(safeProviderId ? { providerId: safeProviderId } : {}) };
@@ -3046,7 +3047,7 @@ export class ProviderService {
       await req.beforeDispatch?.();
     }
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotSpeech(req, model, provider, saveOutputIfRequested, (id, msg) => new ModelUnavailableError(id, msg));
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotSpeech(req, model, provider, saveOutputIfRequested, (id, msg) => new ModelUnavailableError(id, msg), this.env);
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({
@@ -3157,9 +3158,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
   // A production take includes voices. Only send it to the current account's
   // video reader, never to the default text model or another provider.
   const reviewVideo: TakeReviewer = async ({ system, prompt, video, signal, checkAccount }) => {
-    if (maasOnly) return '';
     signal.throwIfAborted();
     const catalogSignal = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+    if (maasOnly) { const { reviewAiapbotVideo } = await import('./aiapbot-adaptation.ts'); return reviewAiapbotVideo({ system, prompt, video, signal, checkAccount, listModels: () => service.listModels({ modality: 'text', providerId: 'aiapbot', signal: catalogSignal }), generate: (req) => service.generateAdaptationText(req) }); }
     const models = await service.listModels({
       modality: 'text', providerId: 'opendesign-account', signal: catalogSignal,
     });
@@ -3264,14 +3265,11 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         }
         const upscaler = atlasUpscalerForNode(type, data);
         if (upscaler) {
-          const { provider } = await service.resolveModel(rawModel, modality, data.providerId, signal, context);
-          if (provider.kind !== 'atlascloud') {
-            throw new ModelUnavailableError(upscaler.id, '请配置 AtlasCloud 密钥或明确选择其他渠道的高清放大模型。');
-          }
+          const { provider } = await service.resolveModel(rawModel || undefined, modality, data.providerId, signal, context);
+          if (provider.kind === 'aiapbot') continue;
+          if (provider.kind !== 'atlascloud') throw new ModelUnavailableError(upscaler.id, '请配置 AtlasCloud 密钥或明确选择其他渠道的高清放大模型。');
           const schema = await fetchAtlasModelSchemaProperties(upscaler.id, provider.baseUrl);
-          if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), data.resolution, data.outscale)) {
-            throw new ModelUnavailableError(upscaler.id, '高清放大不支持当前规格，请重新选择放大倍率或输出分辨率。');
-          }
+          if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), data.resolution, data.outscale)) throw new ModelUnavailableError(upscaler.id, '高清放大不支持当前规格，请重新选择放大倍率或输出分辨率。');
           continue;
         }
         // Dynamic account models and aliases are only known after resolution.

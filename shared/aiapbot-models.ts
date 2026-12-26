@@ -6,7 +6,12 @@ export const AIAPBOT_PORTAL_URL = 'https://maas.aiapbot.com';
 export const AIAPBOT_MANIFEST_VERSION = 1;
 export const AIAPBOT_DEFAULT_TEXT_MODEL = 'lf/deepseek-v4-flash';
 export const AIAPBOT_DEFAULT_IMAGE_MODEL = 'lf/minimax-h3-image-pro';
+export const AIAPBOT_DEFAULT_IMAGE_UPSCALE_MODEL = 'lf/lens-vida-nnsr';
+export const AIAPBOT_DEFAULT_VIDEO_UPSCALE_MODEL = 'lf/volcengine-enhance-video-standard';
 export const AIAPBOT_DEFAULT_AUDIO_MODEL = 'lf/cosyvoice-v3.5-flash';
+export const AIAPBOT_DEFAULT_MUSIC_MODEL = 'lf/doubao-seed-audio-1.5';
+export const AIAPBOT_DEFAULT_SFX_MODEL = 'lf/doubao-seed-audio-1.5';
+export const AIAPBOT_DEFAULT_VIDEO_REVIEW_MODEL = 'lf/doubao-seed-2.2-turbo';
 export const AIAPBOT_PORTAL_PRICE_LABEL = 'See Portal';
 
 /** Locked H3 reference price. CNY stays in this label and never enters estimatedCostUsd. */
@@ -157,6 +162,23 @@ export function aiapbotDefaultVideoResolution(
   return defaultResolution;
 }
 
+function canonicalizeAiapbotMode(modality: AiapbotModality, mode?: string): string {
+  const value = (mode ?? '').trim().toLowerCase().replace(/_/g, '-');
+  if (!value) return '';
+  if (modality === 'image') {
+    return value === 'image-upscale' ? 'upscale' : value;
+  }
+  if (modality === 'video') {
+    return canonicalAiapbotVideoMode(value);
+  }
+  if (modality === 'audio') {
+    if (value === 'music' || value === 'bgm' || value === 'text-to-bgm') return 'text-to-music';
+    if (value === 'sfx' || value === 'sound-effects' || value === 'text-to-sound-effects') return 'text-to-sfx';
+    if (value === 'tts' || value === 'voiceover' || value === 'speech') return 'text-to-speech';
+  }
+  return value;
+}
+
 export function aiapbotDefaultMediaModel(
   models: readonly ModelDescriptor[],
   providers: ReadonlyArray<Pick<ProviderConfig, 'kind' | 'enabled'> & { id?: string; hasApiKey?: boolean; apiKey?: string }>,
@@ -167,8 +189,9 @@ export function aiapbotDefaultMediaModel(
   matchesMode: (model: ModelDescriptor, modality: 'image' | 'video' | 'audio', mode: string) => boolean,
 ): ModelDescriptor | undefined {
   if (!hasReadyAiapbotProvider(providers)) return undefined;
+  const canonicalMode = canonicalizeAiapbotMode(modality, normalizedMode);
   const scoped = models.filter((item) => item.modality === modality && isAvailable(item));
-  const modeOk = (item: ModelDescriptor) => !normalizedMode || matchesMode(item, modality, normalizedMode);
+  const modeOk = (item: ModelDescriptor) => !canonicalMode || matchesMode(item, modality, canonicalMode);
   if (preferred) {
     const modeMatch = (item: ModelDescriptor, exact: boolean) => (exact ? item.id === preferred : Boolean(item.aliases?.includes(preferred))) && modeOk(item);
     if (scoped.some((item) => item.providerKind !== 'aiapbot' && modeMatch(item, true))) return undefined;
@@ -178,9 +201,17 @@ export function aiapbotDefaultMediaModel(
     const aliasAiapbot = scoped.find((item) => item.providerKind === 'aiapbot' && modeMatch(item, false));
     if (aliasAiapbot) return aliasAiapbot;
   }
-  const defaultId = modality === 'image' ? AIAPBOT_DEFAULT_IMAGE_MODEL
-    : modality === 'audio' ? AIAPBOT_DEFAULT_AUDIO_MODEL
-      : defaultAiapbotVideoModelId(normalizedMode);
+  const defaultId = modality === 'image'
+    ? (canonicalMode === 'upscale' ? AIAPBOT_DEFAULT_IMAGE_UPSCALE_MODEL : AIAPBOT_DEFAULT_IMAGE_MODEL)
+    : modality === 'audio'
+      ? (canonicalMode === 'text-to-music'
+        ? AIAPBOT_DEFAULT_MUSIC_MODEL
+        : canonicalMode === 'text-to-sfx'
+          ? AIAPBOT_DEFAULT_SFX_MODEL
+          : AIAPBOT_DEFAULT_AUDIO_MODEL)
+      : (canonicalMode === 'upscale'
+        ? AIAPBOT_DEFAULT_VIDEO_UPSCALE_MODEL
+        : defaultAiapbotVideoModelId(canonicalMode));
   const direct = defaultId ? scoped.find((item) => item.providerKind === 'aiapbot' && item.id === defaultId && modeOk(item)) : undefined;
   if (direct) return direct;
   return scoped.find((item) => item.providerKind === 'aiapbot' && modeOk(item));
@@ -226,6 +257,7 @@ export function canonicalAiapbotVideoMode(mode?: string): string {
   if (!value || value === 't2v') return 'text-to-video';
   if (value === 'i2v') return 'image-to-video';
   if (value === 'extend' || value === 'video-extend') return 'video-extend';
+  if (value === 'video-upscale') return 'upscale';
   if (value === 'first-last-frame-to-video') return 'first-last-frame';
   if (value === 'ref2v' || value === 'reference-to-video') return 'reference-to-video';
   return value;
@@ -255,9 +287,9 @@ export function mapAiapbotResolution(value: string | undefined, allowed?: readon
 
 export interface AiapbotVideoWire {
   model: string;
-  prompt: string;
-  ratio: string;
-  aigc_watermark: false;
+  prompt?: string;
+  ratio?: string;
+  aigc_watermark?: false;
   duration?: number;
   resolution?: string;
   /** First frame. The gateway maps image_url to type first_frame. */
@@ -270,6 +302,24 @@ export interface AiapbotVideoWire {
   video_url?: string;
   /** Reference audio. The gateway maps audio_url to type reference_audio. */
   audio_url?: string;
+}
+
+const VIDEO_ENHANCE_ALLOWED_RESOLUTIONS = new Set([
+  '240p', '360p', '480p', '540p', '720p', '1080p', '2k', '4k', '6k', '8k',
+]);
+
+export function isAiapbotImageUpscaleModel(id: string | undefined): boolean {
+  const lower = (id ?? '').trim().toLowerCase();
+  return lower === 'lf/lens-vida-nnsr' || lower === 'lf/lens-nnsr2-pic-common';
+}
+
+export function isAiapbotVideoUpscaleModel(id: string | undefined): boolean {
+  const lower = (id ?? '').trim().toLowerCase();
+  return lower.includes('enhance-video');
+}
+
+export function isAiapbotSeedAudioModel(id: string | undefined): boolean {
+  return /seed-audio/i.test((id ?? '').trim());
 }
 
 export interface AiapbotVideoDraft {
@@ -297,6 +347,30 @@ export function buildAiapbotVideoWire(
     throw new Error(
       `${model.id} does not support ${mode}. Supported modes: ${model.supportedModes.join(', ')}.`,
     );
+  }
+  if (mode === 'upscale') {
+    const videoUrl = draft.videoUrl?.trim() ?? '';
+    if (!/^https?:\/\//i.test(videoUrl)) {
+      throw new Error(`${model.id} upscale requires a public http:// or https:// video_url (local files and base64 data URLs are not supported).`);
+    }
+    let resolution: string | undefined;
+    if (draft.resolution?.trim()) {
+      const requested = draft.resolution.trim().toLowerCase();
+      const allowed = model.resolutions?.length
+        ? new Set(model.resolutions.map((item) => item.toLowerCase()).filter((item) => VIDEO_ENHANCE_ALLOWED_RESOLUTIONS.has(item)))
+        : VIDEO_ENHANCE_ALLOWED_RESOLUTIONS;
+      if (!allowed.has(requested)) {
+        throw new Error(`${model.id} resolution must be one of ${[...allowed].join(', ')}.`);
+      }
+      resolution = requested;
+    } else if (model.defaultResolution) {
+      resolution = model.defaultResolution.toLowerCase();
+    }
+    return {
+      model: model.id,
+      video_url: videoUrl,
+      ...(resolution ? { resolution } : {}),
+    };
   }
   const references = draft.referenceImageUrls ?? [];
   const hasFrame = Boolean(draft.imageUrl || draft.lastImageUrl);
@@ -500,9 +574,12 @@ function genericVideoModes(id: string, input: string): string[] {
   return ['text-to-video', 'image-to-video', 'first-last-frame'];
 }
 
-function tierResolutions(value: unknown): string[] {
+function tierResolutions(value: unknown, includeEnhance = false): string[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
-  return Object.keys(value).filter((key) => /^(?:(?:480|720|768|1080)p|2k|4k)$/i.test(key));
+  const pattern = includeEnhance
+    ? /^(?:(?:240|360|480|540|720|768|1080)p|[2468]k)$/i
+    : /^(?:(?:480|720|768|1080)p|2k|4k)$/i;
+  return Object.keys(value).filter((key) => pattern.test(key));
 }
 
 function inlineVoices(row: Record<string, unknown>): { voices?: string[]; defaultVoice?: string } {
@@ -520,12 +597,15 @@ export function genericAiapbotModel(id: string, modality: AiapbotModality, row: 
   const input = catalogString(row.input_modality).toLowerCase();
   const inputModalities = input ? [...new Set(input.split(/[,;/\s]+/).filter(Boolean))] : undefined;
   if (modality === 'text' || modality === 'audio') {
-    const voiceMeta = modality === 'audio' ? inlineVoices(row) : {};
+    const voiceMeta = modality === 'audio' && !isAiapbotSeedAudioModel(id) ? inlineVoices(row) : {};
+    const audioModes = modality === 'audio'
+      ? (isAiapbotSeedAudioModel(id) ? ['text-to-music', 'text-to-sfx'] : ['text-to-speech'])
+      : [];
     return {
       id,
       modality,
       displayName: displayModelName(id),
-      supportedModes: modality === 'audio' ? ['text-to-speech'] : [],
+      supportedModes: audioModes,
       ...(inputModalities?.length ? { inputModalities } : {}),
       ...voiceMeta,
       pollBudgetMs: 120_000,
@@ -534,14 +614,35 @@ export function genericAiapbotModel(id: string, modality: AiapbotModality, row: 
     };
   }
   if (modality === 'image') {
-    const modes = ['text-to-image'];
-    if (input.includes('image')) modes.push('image-to-image');
+    const isUpscaleOnly = isAiapbotImageUpscaleModel(id)
+      || (Boolean(inputModalities?.length) && inputModalities!.every((m) => m === 'image'));
+    const modes = isUpscaleOnly ? ['upscale'] : ['text-to-image'];
+    if (!isUpscaleOnly && input.includes('image')) modes.push('image-to-image');
     return {
       id,
       modality,
       displayName: displayModelName(id),
       supportedModes: modes,
       pollBudgetMs: 180_000,
+      aliases: [],
+      priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
+    };
+  }
+  const isVideoEnhance = catalogString(row.model_role).toLowerCase() === 'video_enhance' || isAiapbotVideoUpscaleModel(id);
+  if (isVideoEnhance) {
+    const rawRes = Array.isArray(row.supported_resolutions)
+      ? row.supported_resolutions.flatMap((v) => typeof v === 'string' && v.trim() ? [v.trim()] : [])
+      : [];
+    const listed = rawRes.length ? rawRes : tierResolutions(row.pricing_tiers, true);
+    const resolutions = listed.length ? listed : ['720P', '1080P', '2K', '4K', '6K', '8K'];
+    return {
+      id,
+      modality,
+      displayName: displayModelName(id),
+      supportedModes: ['upscale'],
+      resolutions,
+      defaultResolution: resolutions.find((item) => item.toLowerCase() === '1080p') ?? resolutions[0],
+      pollBudgetMs: 360_000,
       aliases: [],
       priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
     };

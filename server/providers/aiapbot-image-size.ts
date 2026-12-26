@@ -205,6 +205,7 @@ export async function enrichAiapbotImageCapabilities(
 ) {
   await Promise.all(models.map(async (model) => {
     if (model.modality !== 'image' || model.available === false) return;
+    if (model.supportedModes?.length === 1 && model.supportedModes[0] === 'upscale') return;
     const sizes = await loadAiapbotImageSizes({ ...opts, modelId: model.id });
     const aspectRatios = sizes.length
       ? aiapbotAspectRatiosFromSizes(sizes)

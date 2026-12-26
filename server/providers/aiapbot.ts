@@ -13,6 +13,8 @@ import {
   defaultAiapbotVideoModelId,
   genericAiapbotModel,
   intersectAiapbotCatalog,
+  isAiapbotImageUpscaleModel,
+  isAiapbotVideoUpscaleModel,
   manifestFromListedModel,
   modelsFromCatalogRows,
   pickUnpinnedAiapbotModel,
@@ -21,8 +23,7 @@ import {
   type AiapbotVideoWire,
 } from '../../shared/aiapbot-models.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
-import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { isModelAvailable, modelMatchesMediaMode, speechVoiceState } from '../../shared/model-capabilities.ts';
+import { canonicalizeAudioRequest, canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
 import type { DnsResolver } from '../net/public-ip.ts'; import {
   AiapbotPortalError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody, downloadResult,
   errorText, httpError, imageBuffers, inferMediaMime, raceAbort, readBoundedBytes, readBoundedJson, readBoundedText,
@@ -32,17 +33,18 @@ import { SAFE_DOWNLOAD_LIMITS } from './safe-download.ts';
 import { clearImageTaskKeys, recordImageTaskKey } from './aiapbot-images.ts';
 import { enrichAiapbotImageCapabilities, resolveAiapbotImageSize } from './aiapbot-image-size.ts';
 import { fitAiapbotVideoFrame } from './aiapbot-video-frames.ts';
-import { normalizeAiapbotSpeechOutput, repairStreamingWavBuffer } from './aiapbot-speech-format.ts';
+import { repairStreamingWavBuffer } from './aiapbot-speech-format.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
 import { MissingProviderCredentialsError, VideoPendingError, VideoRecoveryAccessError } from './errors.ts';
 import { dedupeOpenDesignVideoReferenceImages } from './opendesign.ts';
-import type { AudioGenerationRequest, ImageGenerationRequest, TextGenerationRequest, VideoGenerationRequest } from './store.ts';
+import type { ImageGenerationRequest, TextGenerationRequest, VideoGenerationRequest } from './store.ts';
 
 export { AiapbotRequestError, AiapbotPortalError, aiapbotPortalError, redactAiapbotError, type AiapbotFetch } from './aiapbot-http.ts';
+export { generateAiapbotMusicOrSfx, generateAiapbotSpeech, runAiapbotSpeech } from './aiapbot-audio.ts';
 
-const POLL_INTERVAL_MS = 5_000;
-const POLL_5XX_LIMIT = 3;
+export const POLL_INTERVAL_MS = 5_000;
+export const POLL_5XX_LIMIT = 3;
 const IN_PROGRESS = new Set(['queued', 'running', 'processing', 'pending']);
 const SUCCESS = new Set(['succeeded']);
 const TERMINAL = new Set(['failed', 'cancelled', 'canceled']);
@@ -52,12 +54,12 @@ export interface AiapbotClock {
   wait(ms: number, signal: AbortSignal): Promise<void>;
 }
 
-const defaultClock: AiapbotClock = {
+export const defaultClock: AiapbotClock = {
   now: () => Date.now(),
   wait: (ms, signal) => delay(ms, undefined, { signal }),
 };
 
-function pollSignal(caller: AbortSignal | undefined, clock: AiapbotClock | undefined, timeoutMs: number) {
+export function pollSignal(caller: AbortSignal | undefined, clock: AiapbotClock | undefined, timeoutMs: number) {
   if (clock) return caller ?? new AbortController().signal;
   const deadline = AbortSignal.timeout(timeoutMs);
   return caller ? AbortSignal.any([caller, deadline]) : deadline;
@@ -69,7 +71,7 @@ export function aiapbotAccountHash(apiKey: string): string {
   return createHash('sha256').update(apiKey.trim()).digest('hex');
 }
 
-function billingStillOpen(id: string, kind = 'video'): Error {
+export function billingStillOpen(id: string, kind = 'video'): Error {
   return aiapbotBillingOpenError(id, kind);
 }
 
@@ -211,7 +213,12 @@ export function routeAiapbotModel(input: {
   }
   const requestedMode = /video-extend/i.test(raw) || /video-extend/i.test(resolved)
     ? 'video-extend'
-    : input.mode ? canonicalAiapbotVideoMode(input.mode) : '';
+    : input.mode
+      ? (input.modality === 'video' ? canonicalAiapbotVideoMode(input.mode)
+        : input.modality === 'image' ? canonicalizeImageMode(input.mode)
+          : input.modality === 'audio' ? canonicalizeAudioRequest(input.mode)
+            : input.mode.trim().toLowerCase())
+      : '';
   if (requestedMode && model.supportedModes.length && !model.supportedModes.includes(requestedMode)) {
     return {
       action: 'unavailable',
@@ -222,7 +229,7 @@ export function routeAiapbotModel(input: {
   return { action: 'use', provider, modelId: model.id };
 }
 
-function runtimeModel(
+export function runtimeModel(
   id: string,
   modality: AiapbotModality,
   manifest?: readonly AiapbotManifestModel[],
@@ -247,7 +254,7 @@ function rememberTask(accepted: Map<string, Promise<string>>, key: string, pendi
   }, forget);
 }
 
-async function encodeMedia(input: string | Buffer, apiKey: string, mimeHint?: string): Promise<string> {
+export async function encodeMedia(input: string | Buffer, apiKey: string, mimeHint?: string): Promise<string> {
   try {
     if (Buffer.isBuffer(input)) {
       const repaired = repairStreamingWavBuffer(input);
@@ -273,6 +280,24 @@ async function videoPayload(
   req: VideoGenerationRequest,
   apiKey: string,
 ): Promise<AiapbotVideoWire> {
+  const isUpscale = canonicalizeVideoMode(req.mode) === 'upscale'
+    || isAiapbotVideoUpscaleModel(model.id)
+    || (model.supportedModes.length === 1 && model.supportedModes[0] === 'upscale');
+  if (isUpscale) {
+    if (!model.supportedModes.includes('upscale')) {
+      throw new Error(`${model.id} does not support upscale. Supported modes: ${model.supportedModes.join(', ')}.`);
+    }
+    const rawVideo = typeof req.video === 'string' ? req.video.trim() : '';
+    if (!/^https?:\/\//i.test(rawVideo)) {
+      throw new Error(`${model.id} upscale requires a public http:// or https:// video_url (local files and base64 data URLs are not supported).`);
+    }
+    return buildAiapbotVideoWire(model, {
+      mode: 'upscale',
+      prompt: '',
+      videoUrl: rawVideo,
+      resolution: req.resolution,
+    }, req.model);
+  }
   const imageFrame = req.image ? await fitAiapbotVideoFrame(req.image) : undefined;
   const lastFrame = req.lastImage ? await fitAiapbotVideoFrame(req.lastImage) : undefined;
   const imageUrl = imageFrame ? await encodeMedia(imageFrame.media, apiKey, imageFrame.mimeType) : undefined;
@@ -518,11 +543,20 @@ export async function generateAiapbotImage(
   } else {
     const references: string[] = [];
     for (const reference of req.referenceImages ?? []) references.push(await encodeMedia(reference, req.apiKey));
-    const size = await resolveAiapbotImageSize(req, req.apiKey, model.id, baseUrl, request, signal);
-    const payload = JSON.stringify({
-      model: model.id, prompt: req.prompt, ...(size ? { size } : {}),
-      ...(references.length === 1 ? { image: references[0] } : {}), ...(references.length > 1 ? { image: references } : {}),
-    });
+    const isUpscale = canonicalizeImageMode(req.mode) === 'upscale'
+      || isAiapbotImageUpscaleModel(model.id)
+      || (model.supportedModes.length === 1 && model.supportedModes[0] === 'upscale');
+    let payload: string;
+    if (isUpscale) {
+      if (!references.length) throw new Error(`${model.id} upscale requires an input image.`);
+      payload = JSON.stringify({ model: model.id, image: references[0] });
+    } else {
+      const size = await resolveAiapbotImageSize(req, req.apiKey, model.id, baseUrl, request, signal);
+      payload = JSON.stringify({
+        model: model.id, prompt: req.prompt, ...(size ? { size } : {}),
+        ...(references.length === 1 ? { image: references[0] } : {}), ...(references.length > 1 ? { image: references } : {}),
+      });
+    }
     const submit = async (): Promise<AiapbotImageSubmit> => {
       const response = await request(`${baseUrl}/images/generations`, { method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: payload, signal: submitSignal(options.clock) });
       const body = await readJson(response, req.apiKey, req.prompt);
@@ -633,41 +667,6 @@ export async function generateAiapbotImage(
   }
 }
 
-export async function generateAiapbotSpeech(
-  req: AudioGenerationRequest & { baseUrl?: string; apiKey: string; model: string },
-  options: { request?: AiapbotFetch; manifest?: readonly AiapbotManifestModel[] } = {},
-): Promise<{ buffer: Buffer; mimeType: string }> {
-  const model = runtimeModel(req.model, 'audio', options.manifest);
-  if (!model) throw new Error(`${req.model} is not an Aiapbot speech model.`);
-  const baseUrl = assertAiapbotBaseUrl(req.baseUrl);
-  const request = options.request ?? fetch;
-  const signal = req.signal ?? AbortSignal.timeout(120_000);
-  signal.throwIfAborted();
-  if (!req.prompt.trim()) throw new Error('Speech text is empty.');
-  const referenceAudio = req.referenceAudio
-    ? await encodeMedia(req.referenceAudio, req.apiKey, 'audio/wav')
-    : undefined;
-  signal.throwIfAborted();
-  await req.beforeDispatch?.();
-  const response = await request(`${baseUrl}/audio/speech`, {
-    method: 'POST',
-    headers: aiapbotHeaders(req.apiKey, true),
-    body: JSON.stringify({
-      model: model.id,
-      input: req.prompt,
-      ...(req.voice?.trim() ? { voice: req.voice.trim() } : {}),
-      ...(referenceAudio ? { reference_audio: referenceAudio } : {}),
-      response_format: 'mp3',
-    }),
-    signal,
-  });
-  if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(); }
-  if (!response.ok) throw httpError(response.status, await readBoundedText(response, signal), req.apiKey, req.prompt);
-  const buffer = await readBoundedBytes(response, SAFE_DOWNLOAD_LIMITS.audio, signal);
-  if (!buffer.length) throw new Error('Aiapbot speech response was empty.');
-  return normalizeAiapbotSpeechOutput(buffer, response.headers.get('content-type')?.split(';')[0]?.trim());
-}
-
 export async function generateAiapbotText(
   req: TextGenerationRequest & { baseUrl?: string; apiKey: string; model: string },
   options: { request?: AiapbotFetch; manifest?: readonly AiapbotManifestModel[] } = {},
@@ -723,9 +722,18 @@ export async function selectAiapbot(input: {
     if (listed.failed || !picked) throw fail.unavailable(AIAPBOT_PROVIDER_ID, 'Aiapbot catalog does not list this model, so it was not sent to another provider.');
     return { model: picked, provider };
   }
+  const canonicalMode = input.mode
+    ? (input.modality === 'video' ? canonicalAiapbotVideoMode(input.mode)
+      : input.modality === 'image' ? canonicalizeImageMode(input.mode)
+        : input.modality === 'audio' ? canonicalizeAudioRequest(input.mode)
+          : input.mode.trim().toLowerCase())
+    : '';
   const model = listed.models.find((item) => item.id === (route.action === 'use' ? route.modelId : '') && item.modality === input.modality);
   if (listed.failed || !model || model.available === false) {
     throw fail.unavailable(route.action === 'use' ? route.modelId : AIAPBOT_PROVIDER_ID, 'Aiapbot catalog does not list this model, so it was not sent to another provider.');
+  }
+  if (canonicalMode && (input.modality === 'image' || input.modality === 'video' || input.modality === 'audio') && !modelMatchesMediaMode(model, input.modality, canonicalMode)) {
+    throw fail.unavailable(model.id, `${model.id} does not support ${canonicalMode}.`);
   }
   return { model, provider };
 }
@@ -765,7 +773,7 @@ export async function loadAiapbotCatalog(
   }
 }
 
-function requireAiapbotKey(provider: ProviderConfig): string {
+export function requireAiapbotKey(provider: ProviderConfig): string {
   const apiKey = provider.apiKey?.trim();
   if (!apiKey) throw new MissingProviderCredentialsError('Aiapbot API key is missing. Add it in Settings.');
   return apiKey;
@@ -787,12 +795,4 @@ export async function runAiapbotImage(req: ImageGenerationRequest, modelId: stri
 export async function runAiapbotVideo(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, env?: Readonly<Record<string, string | undefined>>) {
   const result = await generateAiapbotVideo({ ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: model.id }, tasks, { descriptor: model, env });
   return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs: await save(result.outputs, req.saveToPath) };
-}
-
-export async function runAiapbotSpeech(req: AudioGenerationRequest, model: ModelDescriptor, provider: ProviderConfig, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, unavailable: (modelId: string, message: string) => Error) {
-  const { voice, blocked } = speechVoiceState(model, { voiceId: req.voice });
-  if (blocked) throw unavailable(model.id, `Invalid TTS voice for ${model.id}. Choose a supported voice.`);
-  if (req.referenceAudio) await validateProviderMediaInput(req.referenceAudio, 'audio', { signal: req.signal });
-  const speech = await generateAiapbotSpeech({ ...req, voice, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: model.id });
-  return { modelId: model.id, voiceId: voice, providerId: provider.id, estimatedCostUsd: 0, outputs: await save([speech], req.saveToPath) };
 }

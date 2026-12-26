@@ -1,6 +1,6 @@
 import { AIAPBOT_PROVIDER_ID, sameAiapbotBaseUrl } from './aiapbot-models.ts';
 import { isArkProvider } from './compatible-provider.ts';
-import { canonicalizeAudioRequest, canonicalizeImageMode, canonicalizeVideoMode } from './model-capabilities.ts';
+import { canonicalizeVideoMode } from './model-capabilities.ts';
 import type { ModelDescriptor, ModelModality, ProviderConfig } from './types.ts';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -19,9 +19,6 @@ export const BLOCKED_EXTERNAL_PROVIDER_IDS = new Set([
 ]);
 
 export const MAAS_UNSUPPORTED_MEDIA_MODES = new Set([
-  'text-to-music',
-  'text-to-sfx',
-  'upscale',
   'video-extend',
 ]);
 
@@ -104,24 +101,13 @@ export function isAllowedModelInMaasOnly(
 
 export function isMaasUnsupportedMode(
   mode?: string,
-  audioTrackKind?: string,
+  _audioTrackKind?: string,
   modality?: ModelModality,
 ): boolean {
   const m = (mode ?? '').trim().toLowerCase().replace(/_/g, '-');
   if (MAAS_UNSUPPORTED_MEDIA_MODES.has(m)) return true;
-  const track = (audioTrackKind ?? '').trim().toLowerCase();
-  if (track === 'bgm' || track === 'sfx') return true;
-  const trackKind = track === 'voiceover' ? 'voiceover' : undefined;
-  if (!modality || modality === 'image') {
-    if (canonicalizeImageMode(mode) === 'upscale') return true;
-  }
   if (!modality || modality === 'video') {
-    const vid = canonicalizeVideoMode(mode);
-    if (vid === 'upscale' || vid === 'video-extend') return true;
-  }
-  if (!modality || modality === 'audio') {
-    const aud = canonicalizeAudioRequest(mode, trackKind);
-    if (aud === 'text-to-music' || aud === 'text-to-sfx') return true;
+    if (canonicalizeVideoMode(mode) === 'video-extend') return true;
   }
   return false;
 }
