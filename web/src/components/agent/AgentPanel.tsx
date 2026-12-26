@@ -67,7 +67,7 @@ import { api } from '@/api/client';
 import { GenerationModelMentions } from './GenerationModelMentions';
 import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/ComposerAttachmentTray';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
+import { agentDraftKey, agentDraftScope, canvasKey, isMaasOnly, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
 import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
 import {
@@ -125,7 +125,7 @@ function useCanvasDraftField<T extends string | MentionItem[] | AssetRef[]>(key:
 
 export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock }) => {
   const t = useI18n();
-  const locale = useAppStore((s) => s.locale);
+  const locale = useAppStore((s) => s.locale); const maasOnly = useAppStore(isMaasOnly);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const projects = useAppStore((s) => s.projects);
@@ -984,7 +984,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       }
       const pending = hasPendingSelection(canvasKey(ctx.activeProjectId, ctx.activeCanvasId));
       if (!pending && ctx.activeSession && !ctx.currentModelId) {
-        const signIn = ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
+        const signIn = !useAppStore.getState().runtimeConfig.featureFlags.maasOnly && ctx.signedIn === false && ctx.activeSession.modelId?.startsWith('opendesign:');
         pushToast(
           ctx.modelsLoading
             ? ctx.isZh
@@ -1268,22 +1268,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     activeProjectId ? { work_id: activeProjectId } : undefined,
   );
 
-  if (!activeProjectId) return null;
-
-  const isRunning = activeSession?.state === 'running';
-  const pendingApprovals = activeSession?.approvals ?? [];
-  const activeApproval = pendingApprovals[0] ?? null;
-  const hasPendingApproval = Boolean(activeApproval);
-  const queuedMessages = activeSession?.queuedMessages ?? [];
-  const hasNonDefaultSettings =
-    currentMode !== 'auto' ||
-    currentPermissionMode === 'on-request' ||
-    Boolean(choices.executionScope) ||
-    Boolean(choices.requiredProviderId);
-  const panelClass = dock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
-  const sessionScopeLabel =
-    currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
-
   const starterPrompts = useMemo(
     () =>
       isZh
@@ -1333,6 +1317,22 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           ],
     [isZh],
   );
+
+  if (!activeProjectId) return null;
+
+  const isRunning = activeSession?.state === 'running';
+  const pendingApprovals = activeSession?.approvals ?? [];
+  const activeApproval = pendingApprovals[0] ?? null;
+  const hasPendingApproval = Boolean(activeApproval);
+  const queuedMessages = activeSession?.queuedMessages ?? [];
+  const hasNonDefaultSettings =
+    currentMode !== 'auto' ||
+    currentPermissionMode === 'on-request' ||
+    Boolean(choices.executionScope) ||
+    Boolean(choices.requiredProviderId);
+  const panelClass = dock === 'floating' ? 'otv-agent-floating' : 'otv-agent-sidebar';
+  const sessionScopeLabel =
+    currentAgentId === 'opentv-native' ? (isZh ? '本地' : 'Local') : engineLabel;
 
   return (
     <aside
@@ -1535,7 +1535,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
         )}
       </div>
 
-      {currentAgentId === 'opentv-native' && accountStatus?.reauthRequired && (
+      {!maasOnly && currentAgentId === 'opentv-native' && accountStatus?.reauthRequired && (
         <Button variant="secondary" size="sm" onClick={() => openModal('settings', 'account')}>
           {isZh ? '授权已过期，重新登录后请手动发送' : 'Session expired. Sign in, then send manually.'}
         </Button>
@@ -2439,54 +2439,32 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
                 <RiEqualizerLine size={13} />
               </PopoverTrigger>
 
-              {isRunning && !input.trim() && attachments.length === 0 ? (
+              {isRunning && (
                 <Button
-                  variant="secondary"
-                  size="xs"
-                  type="button"
+                  variant="secondary" size="xs" type="button"
                   className="otv-agent-composer-send-btn otv-composer-stop-btn"
-                  data-testid="agent-composer-send-btn"
+                  data-testid={(!input.trim() && attachments.length === 0) ? 'agent-composer-send-btn' : 'agent-composer-stop-btn'}
                   onClick={() => {
                     if (!activeSession) return;
-                    trackUiClick('agent_panel', 'stop_turn', {
-                      option_value: currentMode,
-                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                      chat_id: activeSession.id,
-                    });
+                    trackUiClick('agent_panel', 'stop_turn', { option_value: currentMode, ...(activeProjectId ? { work_id: activeProjectId } : {}), chat_id: activeSession.id });
                     void stopAgentSession(activeProjectId, activeSession.id);
                   }}
-                  title={isZh ? '停止当前执行' : 'Stop'}
-                  aria-label={isZh ? '停止当前执行' : 'Stop'}
+                  title={isZh ? '停止当前执行' : 'Stop'} aria-label={isZh ? '停止当前执行' : 'Stop'}
                 >
                   <RiStopFill size={10} />
                 </Button>
-              ) : (
+              )}
+              {(!isRunning || Boolean(input.trim()) || attachments.length > 0) && (
                 <Button
-                  variant="primary"
-                  size="xs"
-                  type="button"
+                  variant="primary" size="xs" type="button"
                   className="otv-agent-composer-send-btn otv-turn-action"
                   data-testid="agent-composer-send-btn"
-                  disabled={
-                    (!input.trim() && attachments.length === 0) ||
-                    hasPendingApproval ||
-                    sending ||
-                    updating ||
-                    uploadingFiles ||
-                    !currentModelId ||
-                    !canvas
-                  }
+                  disabled={(!input.trim() && attachments.length === 0) || hasPendingApproval || sending || updating || uploadingFiles || !currentModelId || !canvas}
                   onClick={() => {
-                    trackUiClick('agent_panel', 'send_message', {
-                      option_value: currentMode,
-                      trigger: 'button',
-                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                      ...(activeSession?.id ? { chat_id: activeSession.id } : {}),
-                    });
+                    trackUiClick('agent_panel', 'send_message', { option_value: currentMode, trigger: 'button', ...(activeProjectId ? { work_id: activeProjectId } : {}), ...(activeSession?.id ? { chat_id: activeSession.id } : {}) });
                     void handleSendText(input);
                   }}
-                  title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'}
-                  aria-label={isZh ? '发送消息' : 'Send'}
+                  title={isZh ? '发送消息 (Enter)' : 'Send (Enter)'} aria-label={isZh ? '发送消息' : 'Send'}
                 >
                   <RiArrowUpLine size={14} />
                 </Button>

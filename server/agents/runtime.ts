@@ -1,3 +1,5 @@
+import { safeReadProjectFileContent } from '../projects/safe-file-read.ts';
+import { AIAPBOT_DEFAULT_TEXT_MODEL } from '../../shared/aiapbot-models.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, registerTurn, turnEnvironment, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
@@ -2496,12 +2498,13 @@ ${choiceHint}
             : type === 'video'
               ? '720p'
               : undefined;
+        const maasOnly = this.providers.isMaasOnly();
         // A text node created by create_canvas_node defaults to inference so routing treats it as LLM text.
         const requestedModel =
           typeof args.model === 'string' && args.model
             ? typeof args.providerId === 'string' ? args.model : resolveModelAlias(args.model)
             : type === 'text'
-              ? DEFAULT_MODEL_BY_MODALITY.text
+              ? (maasOnly ? AIAPBOT_DEFAULT_TEXT_MODEL : DEFAULT_MODEL_BY_MODALITY.text)
               : undefined;
         const routing = await loadGraphModels(this.providers, [{ ...args, type, model: requestedModel }]);
         const binding = await this.providers.resolveNodeModelBinding({
@@ -2559,7 +2562,7 @@ ${choiceHint}
             modeLower !== 'text-to-image' &&
             modeLower !== 't2i');
         // Let account defaults win and leave dedicated/non-default sub-modes to the executor.
-        if (!nodeData.model && !(type === 'audio' && nodeData.providerId) && modality && !requiresSpecializedModel(nodeData) && !hasNonDefaultSubMode) {
+        if (!maasOnly && !nodeData.model && !(type === 'audio' && nodeData.providerId) && modality && !requiresSpecializedModel(nodeData) && !hasNonDefaultSubMode) {
           nodeData.model = DEFAULT_MODEL_BY_MODALITY[modality];
         }
         const { node, canvas: updated } = await this.projectStore.addNode(projectId, defaultCanvasId, {
@@ -5627,23 +5630,6 @@ ${choiceHint}
     projectId: string,
     relativePath: string,
   ): Promise<{ path: string; content: string; size: number; truncated: boolean }> {
-    const projectDir = path.resolve(await this.resolveProjectDir(projectId));
-    const resolved = path.resolve(projectDir, relativePath);
-    if (resolved !== projectDir && !resolved.startsWith(`${projectDir}${path.sep}`)) {
-      throw new Error('Access denied: path escapes project directory');
-    }
-    const info = await stat(resolved);
-    if (!info.isFile()) {
-      throw new Error('Not a file');
-    }
-    const MAX_BYTES = 200_000;
-    const raw = await readFile(resolved, 'utf8');
-    const truncated = raw.length > MAX_BYTES;
-    return {
-      path: path.relative(projectDir, resolved).replace(/\\/g, '/'),
-      content: truncated ? `${raw.slice(0, MAX_BYTES)}\n... (文件过大，已截断)` : raw,
-      size: info.size,
-      truncated,
-    };
+    return safeReadProjectFileContent(await this.resolveProjectDir(projectId), relativePath);
   }
 }

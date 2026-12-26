@@ -1,4 +1,4 @@
-import { BRAND } from '../shared/brand.ts'; import { isArkProvider } from '../shared/compatible-provider.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isExternalCloudModelPrefix, maasOnlyBlockedProviderMessage } from '../shared/maas-mode.ts';
+import { BRAND } from '../shared/brand.ts'; import { isArkProvider } from '../shared/compatible-provider.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isExternalCloudModelPrefix, isLoopbackProviderBaseUrl, maasOnlyBlockedProviderMessage } from '../shared/maas-mode.ts';
 // Freefall-aligned streaming vision planner engine:
 // 1. Pluggable vision model registry reusing the app's ProviderService (OpenDesign Cloud + BYOK)
 //    plus built-in zero-Ollama MLX-VLM (Qwen2.5-VL-7B) and optional Ollama / AMR fallback
@@ -894,13 +894,8 @@ function resolveModelTarget(modelSpec: string, amrEndpoint: string, amrApiKey: s
   if (spec.startsWith('ollama:') || spec.startsWith('local:')) {
     const model = spec.replace(/^(?:ollama|local):/, '').trim() || 'qwen2.5vl:7b';
     const url = (customLocalUrl || LOCAL_OLLAMA_DEFAULT_URL).trim();
-    return {
-      kind: 'http',
-      url,
-      model,
-      headers: { 'Content-Type': 'application/json' },
-      isAmr: false,
-    };
+    if (!isLoopbackProviderBaseUrl(url)) return { error: 'Local vision endpoint must use 127.0.0.1, localhost, or ::1.' };
+    return { kind: 'http', url, model, headers: { 'Content-Type': 'application/json' }, isAmr: false };
   }
 
   const model = spec.startsWith('amr:') ? spec.slice('amr:'.length).trim() : spec;

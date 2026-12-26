@@ -2175,7 +2175,7 @@ export class WorkflowExecutor {
       !options.overrides?.model && !options.overrides?.mode && this.providers.reviewVideo
       ? input => this.providers.reviewVideo!({ ...input, checkAccount: options.checkAccount }) : undefined;
     const state = reader && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
-      ? priorState(canvas, nodeId) : undefined;
+      ? priorState(canvas, nodeId, this.providers.reviewFramesAllowAiapbot) : undefined;
     const plannedPrompt = inputs?.combinedPrompt ?? accepted?.take.prompt ?? '';
     const combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
     const validationContext = inputs ? this.buildModelValidationContext(
@@ -2578,7 +2578,7 @@ export class WorkflowExecutor {
             !currentNode.data.mode && !currentNode.data.prompt?.includes('data:')) {
           const origin = (await this.store.readAssetIndex(project.rootDir))[state.source.relativePath];
           if (origin?.id === state.source.id && origin.source === 'generated' &&
-              origin.nodeId === state.sourceNode && origin.model?.startsWith('opendesign:') &&
+              origin.nodeId === state.sourceNode && (origin.model?.startsWith('opendesign:') || (this.providers.reviewFramesAllowAiapbot && origin.model?.startsWith('lf/'))) &&
               origin.canvasId === canvas.id) {
             reportDirection('正在提取上一段收尾画面，接续同一动作…');
             const source = await this.store.resolveAssetAbsolutePath(project.id, state.source.relativePath);
@@ -2704,7 +2704,7 @@ export class WorkflowExecutor {
         const aspectRatio = effectiveNode.data.aspectRatio ?? project.aspectRatio ?? '9:16';
         resolvedTakeAspectRatio = aspectRatio;
         resolvedTakeDurationSec = durationSec;
-        if (!atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
+        if (!isUpscale && !atlasUpscalerId('video', effectiveNode.data)) resolvedTakeResolution ??= '720p';
         const videoPrompt =
           isTextToVideo || isLipsync || isUpscale
             ? combinedPrompt
@@ -2937,12 +2937,12 @@ export class WorkflowExecutor {
           (updatePatch as Record<string, unknown>).__extraTakes = extraTakes;
         }
         updatePatch.adaptContinuity = undefined;
-        if (reader && usedModel?.startsWith('opendesign:') && savedRefs.length === 1 &&
-            productionSequence(canvas)?.cuts.some(c => c.left.video.id === nodeId)) {
+        if (reader && (usedModel?.startsWith('opendesign:') || (this.providers.reviewFramesAllowAiapbot && usedModel?.startsWith('lf/'))) && savedRefs.length === 1 &&
+            productionSequence(canvas, this.providers.reviewFramesAllowAiapbot)?.cuts.some(c => c.left.video.id === nodeId)) {
           const ref = savedRefs[0];
           const file = await this.store.resolveAssetAbsolutePath(project.id, ref.relativePath);
           reportDirection('正在核对上一段的实际收尾、人物位置和道具…');
-          const observed = await noteEnding(canvas, nodeId, ref, file, reader, controller.signal);
+          const observed = await noteEnding(canvas, nodeId, ref, file, reader, controller.signal, this.providers.reviewFramesAllowAiapbot);
           if (observed) updatePatch.adaptContinuity = { ...observed, sourceAssetId: state?.source.id };
         }
       } else if (effectiveNode.type === 'audio') {
@@ -3131,7 +3131,7 @@ export class WorkflowExecutor {
           releaseStitchCommit?.();
           releaseStitchCommit = undefined;
           job = { ...job, cancellable: true };
-          const timeline = await filmSequence(this.store, project.id, canvas, upstream.videoClipPaths);
+          const timeline = await filmSequence(this.store, project.id, canvas, upstream.videoClipPaths, this.providers.reviewFramesAllowAiapbot);
           if (timeline) {
             reportDirection('正在审片，核对整集动作、声音和镜头衔接…');
             const result = await reviewFilm(timeline, absOutputPath, stitched.durationSec, reader, controller.signal);
@@ -3874,7 +3874,7 @@ export class WorkflowExecutor {
       }
     }
     const scheduled = isAdaptation && !guarded && project.adaptationMeta && this.providers.reviewVideo
-      ? shootingSchedule(initialCanvas, targetIds) : initialCanvas;
+      ? shootingSchedule(initialCanvas, targetIds, this.providers.reviewFramesAllowAiapbot) : initialCanvas;
     const levels = this.computeTopologicalLevels(scheduled, targetIds);
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;

@@ -7,10 +7,11 @@ import { observeTake, type TakeReviewer } from './take-observer.ts';
 export type FilmReview = NonNullable<CanvasNodeData['adaptFilmReview']>;
 type Entry = { shot: ScriptShot; video: CanvasNode; image?: CanvasNode };
 type Cut = { left: Entry; right: Entry; handoff: 'continue' | 'reverse' };
-const isOD = (node: CanvasNode) => node.data.model?.startsWith('opendesign:') &&
-  (!node.data.providerId || node.data.providerId === 'opendesign-account');
+const isReviewableNode = (node: CanvasNode, allowAiapbot = false) =>
+  (node.data.model?.startsWith('opendesign:') && (!node.data.providerId || node.data.providerId === 'opendesign-account'))
+  || (allowAiapbot && node.data.model?.startsWith('lf/') && (!node.data.providerId || node.data.providerId === 'aiapbot'));
 
-export function productionSequence(canvas: CanvasDocument) {
+export function productionSequence(canvas: CanvasDocument, allowAiapbot = false) {
   const nodes = new Map(canvas.nodes.map(n => [n.id, n]));
   const editor = nodes.get('adapt-editor');
   const settings = editor?.data.adaptProduction;
@@ -22,12 +23,12 @@ export function productionSequence(canvas: CanvasDocument) {
   for (const [i, shot] of script.entries()) {
     const video = nodes.get('adapt-shot-' + (i + 1) + '-vid');
     if (!video || shot.index !== i + 1 || video.id !== shot.videoNodeId ||
-        video.type !== 'video' || !isOD(video) || video.data.inputAssets?.length) return;
+        video.type !== 'video' || !isReviewableNode(video, allowAiapbot) || video.data.inputAssets?.length) return;
     const inputs = canvas.edges.filter(e => e.target === video.id);
     const image = shot.imageNodeId ? nodes.get(shot.imageNodeId) : undefined;
     if (settings.directVideo) {
       if (inputs.length || video.data.mode !== 'text-to-video') return;
-    } else if (!image || image.id !== 'adapt-shot-' + (i + 1) + '-img' || !isOD(image) ||
+    } else if (!image || image.id !== 'adapt-shot-' + (i + 1) + '-img' || !isReviewableNode(image, allowAiapbot) ||
         image.type !== 'image' || inputs.length !== 1 || inputs[0].source !== image.id ||
         (inputs[0].targetHandle && !['in','first_frame'].includes(inputs[0].targetHandle)) ||
         (video.data.mode && !['first-frame','image-to-video'].includes(video.data.mode))) return;
@@ -46,8 +47,8 @@ export function productionSequence(canvas: CanvasDocument) {
 
 // Scheduling constraints are not canvas links. Never hand a predecessor's
 // video to a video-to-video input, change the saved graph, or expand a selection.
-export function shootingSchedule(canvas: CanvasDocument, selected?: Set<string>) {
-  const sequence = productionSequence(canvas);
+export function shootingSchedule(canvas: CanvasDocument, selected?: Set<string>, allowAiapbot = false) {
+  const sequence = productionSequence(canvas, allowAiapbot);
   if (!sequence?.cuts.length) return canvas;
   const edges = [...canvas.edges];
   for (const { left, right } of sequence.cuts) {
@@ -58,8 +59,8 @@ export function shootingSchedule(canvas: CanvasDocument, selected?: Set<string>)
   return { ...canvas, edges };
 }
 
-export function priorState(canvas: CanvasDocument, nodeId: string) {
-  const cut = productionSequence(canvas)?.cuts.find(c => c.right.video.id === nodeId || c.right.image?.id === nodeId);
+export function priorState(canvas: CanvasDocument, nodeId: string, allowAiapbot = false) {
+  const cut = productionSequence(canvas, allowAiapbot)?.cuts.find(c => c.right.video.id === nodeId || c.right.image?.id === nodeId);
   if (!cut) return;
   const { left, handoff } = cut;
   const source = left.video.data.outputAssets?.[0];
@@ -88,8 +89,8 @@ export async function captureEnding(file: string, signal: AbortSignal) {
 }
 
 export async function noteEnding(canvas: CanvasDocument, nodeId: string, ref: AssetRef, file: string,
-  review: TakeReviewer, signal: AbortSignal) {
-  const shot = productionSequence(canvas)?.cuts.find(c => c.left.video.id === nodeId)?.left.shot;
+  review: TakeReviewer, signal: AbortSignal, allowAiapbot = false) {
+  const shot = productionSequence(canvas, allowAiapbot)?.cuts.find(c => c.left.video.id === nodeId)?.left.shot;
   if (!shot) return;
   const { ffmpeg } = await resolveMediaBinaries();
   const result = ffmpeg && await observeTake({
@@ -106,20 +107,20 @@ export type FilmSegment = { nodeId: string; shotNumber: number; start: number; e
 
 // Only review a complete cut of generated, in-project OpenDesign takes.
 // A custom edit containing imports, other providers or a partial preview is local.
-export async function filmSequence(store: ProjectStore, projectId: string, canvas: CanvasDocument, clips: Clip[]) {
-  const sequence = productionSequence(canvas);
+export async function filmSequence(store: ProjectStore, projectId: string, canvas: CanvasDocument, clips: Clip[], allowAiapbot = false) {
+  const sequence = productionSequence(canvas, allowAiapbot);
   if (!sequence || sequence.entries.size !== clips.length || new Set(clips.map(c => c.nodeId)).size !== clips.length) return;
   const assets = await store.listAssets(projectId);
   const inputs = canvas.edges.filter(e => e.target === 'adapt-editor');
   if (canvas.nodes.find(n => n.id === 'adapt-editor')?.data.inputAssets?.length) return;
   for (const edge of inputs) {
     const node = canvas.nodes.find(n => n.id === edge.source);
-    if (!node || !isOD(node) || node.data.status !== 'completed' || node.data.stale ||
+    if (!node || !isReviewableNode(node, allowAiapbot) || node.data.status !== 'completed' || node.data.stale ||
         !(sequence.entries.has(node.id) || node.type === 'audio' && /^adapt-shot-\d+-tts$/.test(node.id))) return;
     const ref = node.data.outputAssets?.[0];
     if (!ref || ref.sourceProjectId || node.data.outputAssets?.length !== 1 ||
         !assets.some(a => a.id === ref.id && a.relativePath === ref.relativePath && a.nodeId === node.id &&
-          a.source === 'generated' && a.canvasId === canvas.id && a.model?.startsWith('opendesign:'))) return;
+          a.source === 'generated' && a.canvasId === canvas.id && (a.model?.startsWith('opendesign:') || (allowAiapbot && a.model?.startsWith('lf/'))))) return;
   }
   const timeline: FilmSegment[] = [];
   let start = 0;

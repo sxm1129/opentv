@@ -19,9 +19,10 @@ import {
 } from '@shared/canvas-ports';
 import { validateCanvasNodeMediaHealth } from '@shared/node-validation';
 import type { CanvasNodeData, NodeType } from '@shared/types';
+import { maasCopy } from '@/i18n/maas';
 import { membership } from '@/i18n/membership';
 import { isPaidMultimodalPlan } from '@/utils/monetization';
-import { planLabel, useAppStore } from '@/store/useAppStore';
+import { isMaasOnly, planLabel, showAccountAction, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
 import { AiapbotPortalLink } from '../../common/AiapbotPortalLink';
@@ -84,7 +85,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       : undefined,
   );
   const openSettings = useAppStore((s) => s.openSettings);
-  const canLogin = useAppStore(s => s.canLogin);
+  const maasOnly = useAppStore(isMaasOnly);
+  const canLogin = useAppStore(showAccountAction);
   const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const [hovered, setHovered] = useState(false);
@@ -141,7 +143,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             : null;
   const [errorEntryId, setErrorEntryId] = useState<string>(() => createTrackingEntryId());
   useElementViewed(
-    Boolean(isError && errorHookId) && (pricingEnabled || data.errorCode === 'auth_expired'),
+    Boolean(isError && errorHookId) && !maasOnly && (pricingEnabled || data.errorCode === 'auth_expired'),
     isError && errorHookId ? `node_err:${id}:${errorHookId}` : null,
     'canvas_node_error',
     data.errorCode === 'auth_expired' ? 'signin_cta' : 'paywall_cta',
@@ -166,7 +168,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     s.getActiveProject()?.videoOrders?.some(order => order.canvasId === s.activeCanvasId &&
       order.nodeId === id && (order.status === 'pending' || order.status === 'succeeded')));
   const errorSummary = data.errorCode === 'auth_expired'
-    ? isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)'
+    ? maasOnly ? maasCopy(locale).setupSubtitle : (isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)')
     : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.');
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
@@ -527,7 +529,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             {(data.errorCode === 'insufficient_balance' ||
               showTierUpgrade ||
               data.errorCode === 'auth_expired' ||
-              isByokError) && (
+              isByokError ||
+              isBillingOpen) && (
               <div
                 style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
                 data-testid={`node-error-cta-${data.errorCode}`}
@@ -565,7 +568,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     <span>{isZh ? '升级 Plus 解锁' : 'Upgrade to Plus'}</span>
                   </AttributedOutboundLink>
                 )}
-                {data.errorCode === 'auth_expired' && (
+                {!maasOnly && data.errorCode === 'auth_expired' && (
                   <Button
                     type="button"
                     variant="primary"
@@ -578,7 +581,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                     <span>{isZh ? '重新登录' : 'Sign in again'}</span>
                   </Button>
                 )}
-                {data.errorCode !== 'auth_expired' && (
+                {(maasOnly || data.errorCode !== 'auth_expired') && (
                   <Button
                     type="button"
                     variant="secondary"

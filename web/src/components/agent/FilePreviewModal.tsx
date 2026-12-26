@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiDownload2Line from 'open-design-ui/icons/download-2-line';
@@ -7,6 +7,7 @@ import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import { buildAssetUrl } from '@shared/asset-urls';
 import { api } from '@/api/client';
 import { FileKindIcon } from '@/components/common/ComposerAttachmentTray';
+import { ModalDialog, ModalTitle } from '@/components/modals/ModalDialog';
 import { useAppStore } from '@/store/useAppStore';
 import { getFileVisualKind } from '@/utils/composerFiles';
 import { formatUserError } from '@/utils/errorDisplay';
@@ -30,6 +31,7 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
   const [content, setContent] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const targetLineRef = useRef<HTMLDivElement | null>(null);
 
   const visualKind = filePreview ? getFileVisualKind(filePreview.path) : 'file';
   const canReadText = filePreview ? isTextPreviewable(filePreview.path) : false;
@@ -69,19 +71,28 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
     };
   }, [filePreview, canReadText, isZh]);
 
+  useEffect(() => {
+    if (!loading && filePreview?.line && targetLineRef.current) {
+      targetLineRef.current.scrollIntoView({ block: 'center' });
+    }
+  }, [loading, content, filePreview?.line]);
+
   if (!filePreview) return null;
 
   const lines = content ? content.split('\n') : [];
 
   return (
-    <div className="otv-file-modal-overlay" onClick={closeFilePreview}>
-      <div className="otv-file-modal" onClick={(e) => e.stopPropagation()}>
+    <ModalDialog
+      onDismiss={closeFilePreview}
+      className="otv-file-modal"
+      testId="file-preview-modal"
+    >
         <div className="otv-file-modal-header">
-          <div className="otv-file-modal-title otv-truncate">
+          <ModalTitle className="otv-file-modal-title otv-truncate">
             <FileKindIcon name={filePreview.path} size={14} />
             <span className="otv-truncate">{filePreview.path}</span>
             {filePreview.line ? <span className="otv-file-line-tag">L{filePreview.line}</span> : null}
-          </div>
+          </ModalTitle>
           <div className="otv-file-modal-actions">
             {canReadText && content && (
               <Button
@@ -155,7 +166,11 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
                 const ln = idx + 1;
                 const isTarget = filePreview.line === ln;
                 return (
-                  <div key={ln} className={`otv-file-code-line ${isTarget ? 'is-highlight' : ''}`}>
+                  <div
+                    key={ln}
+                    ref={isTarget ? targetLineRef : undefined}
+                    className={`otv-file-code-line ${isTarget ? 'is-highlight' : ''}`}
+                  >
                     <span className="otv-file-ln">{ln}</span>
                     <span className="otv-file-text">{lineText || ' '}</span>
                   </div>
@@ -164,7 +179,6 @@ export const FilePreviewModal: React.FC<{ isZh?: boolean }> = ({ isZh = true }) 
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -11,6 +11,9 @@ function chinese(deps: McpDeps): boolean {
 }
 
 export function accountHint(deps: McpDeps): string {
+  if (deps.providers.isMaasOnly()) {
+    return `Configure your Aiapbot API key in ${BRAND.displayName} Settings -> Model Providers (/settings/providers).`;
+  }
   return chinese(deps)
     ? `调用 opentv_account_login 登录 OpenDesign，或在 ${BRAND.displayName} 设置 → 模型供应商（/settings/providers）配置自带 API Key。`
     : `Call opentv_account_login to sign in to OpenDesign, or add your own API key in ${BRAND.displayName} Settings → Model Providers (/settings/providers).`;

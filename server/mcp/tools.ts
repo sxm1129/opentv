@@ -1142,7 +1142,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
         media,
         providers: sanitizedProviders,
         readyProviderCount: enabledReadyProviders.length,
-        ...(providerList.some(p => p.credentialError === 'KEYCHAIN_UNAVAILABLE') ? { accountHint: protectedCredentialHint(deps) } : !account?.signedIn ? { accountHint: accountHint(deps) } : {}),
+        ...(providerList.some(p => p.credentialError === 'KEYCHAIN_UNAVAILABLE') ? { accountHint: protectedCredentialHint(deps) } : (deps.providers.isMaasOnly() ? enabledReadyProviders.length === 0 : !account?.signedIn) ? { accountHint: accountHint(deps) } : {}),
         account: account
           ? {
               ...accountSummary(account.signedIn, sanitizedProviders),

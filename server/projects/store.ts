@@ -1682,7 +1682,7 @@ export class ProjectStore {
     const stem = path.basename(cleanName, ext);
     const uniqueName = `${stem}-${randomUUID().slice(0, 6)}${ext}`;
     const relativePath = `assets/${subdir}/${uniqueName}`;
-    const absPath = path.join(project.rootDir, relativePath);
+    const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
 
     await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });
@@ -1761,7 +1761,7 @@ export class ProjectStore {
       }
       const rawStem = path.parse(relativePath).name.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'video';
       const posterRel = `assets/thumbnails/cover-${rawStem}.jpg`;
-      const posterAbs = path.join(latest.rootDir, posterRel);
+      const posterAbs = await this.resolveAssetAbsolutePath(latest.id, posterRel);
       this.notifyWrite(latest.id);
       const ok = await extractVideoPosterFrame(absPath, posterAbs, signal);
       if (ok) {
@@ -1790,7 +1790,7 @@ export class ProjectStore {
     const stem = path.basename(cleanName, ext);
     const uniqueName = `${stem}-${randomUUID().slice(0, 6)}${ext}`;
     const relativePath = `assets/${subdir}/${uniqueName}`;
-    const absPath = path.join(project.rootDir, relativePath);
+    const absPath = await this.resolveAssetAbsolutePath(projectId, relativePath);
 
     await this.readAssetIndex(project.rootDir);
     await mkdir(path.dirname(absPath), { recursive: true });

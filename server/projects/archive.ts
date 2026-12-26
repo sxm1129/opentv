@@ -778,7 +778,7 @@ async function importCanvas(
   // Copy bundle assets into the target project directory without clobbering existing files.
   for (const [relName, data] of fileMap.entries()) {
     if (!relName.startsWith('assets/')) continue;
-    const targetPath = path.join(project.rootDir, relName);
+    const targetPath = await store.resolveAssetAbsolutePath(project.id, relName);
     if (existsSync(targetPath)) continue;
     await mkdir(path.dirname(targetPath), { recursive: true });
     const temporary = targetPath + '.tmp-' + randomUUID();

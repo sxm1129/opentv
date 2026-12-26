@@ -133,7 +133,8 @@ export interface VoiceAmrConfig {
 // endpoint and the key are set explicitly. There is no built-in endpoint and no
 // key file; without them, vision falls back to ProviderService and text planning
 // is reported as unavailable.
-export function resolveVoiceAmrConfig(env: NodeJS.ProcessEnv = process.env): VoiceAmrConfig | null {
+export function resolveVoiceAmrConfig(env: NodeJS.ProcessEnv = process.env, maasOnly = false): VoiceAmrConfig | null {
+  if (maasOnly) return null;
   const endpoint = env.OPENTV_VOICE_AMR_ENDPOINT?.trim();
   const apiKey = env.OPENDESIGN_AMR_API_KEY?.trim();
   if (!endpoint || !apiKey) return null;
@@ -659,8 +660,7 @@ function createVisionPlanNdjsonStream(input: {
   transcript: string;
   jpegBase64: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
-  round?: number;
-  previousSteps?: string[];
+  round?: number; previousSteps?: string[]; maasOnly?: boolean;
 }): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   return new ReadableStream<Uint8Array>({
@@ -669,7 +669,7 @@ function createVisionPlanNdjsonStream(input: {
       const emit = (obj: Record<string, unknown>) => {
         controller.enqueue(encoder.encode(`${JSON.stringify({ ...obj, elapsedMs: Math.round(performance.now() - t0) })}\n`));
       };
-      const amr = resolveVoiceAmrConfig();
+      const amr = resolveVoiceAmrConfig(voiceEnv, input.maasOnly);
       if (!amr) {
         emit({ type: 'meta', observation: AMR_NOT_CONFIGURED, reply: '未配置视觉规划服务' });
         emit({ type: 'done', done: true });
@@ -773,11 +773,10 @@ async function planVisionDexterSteps(input: {
   transcript: string;
   jpegBase64: string;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
-  round?: number;
-  previousSteps?: string[];
+  round?: number; previousSteps?: string[]; maasOnly?: boolean;
 }): Promise<{ observation: string; reply: string; steps: VisionDexterStep[]; done: boolean; latencyMs: number }> {
   const t0 = performance.now();
-  const amr = resolveVoiceAmrConfig();
+  const amr = resolveVoiceAmrConfig(voiceEnv, input.maasOnly);
   if (!amr) {
     return {
       observation: AMR_NOT_CONFIGURED,
@@ -1070,7 +1069,7 @@ async function completePlannerJson(options: {
   providers?: ProviderService;
   modelSpec?: string;
 }): Promise<string | null> {
-  const amr = resolveVoiceAmrConfig();
+  const amr = resolveVoiceAmrConfig(voiceEnv, options.providers?.isMaasOnly?.() === true);
   if (amr) {
     const response = await fetch(amr.endpoint, {
       method: 'POST',
@@ -1175,7 +1174,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
     if (speechOnly) return c.json({ ...speech, amphionLiveReady: amphion.amphionLiveReady, amphionLiveWsUrl: amphion.amphionLiveWsUrl });
     const locale = c.req.query('locale');
     const localMlxReady = await isLocalMlxAvailable();
-    const amrReady = Boolean(resolveVoiceAmrConfig());
+    const maasOnly = providers?.isMaasOnly?.() === true; const amrReady = Boolean(resolveVoiceAmrConfig(env, maasOnly));
     const visionModels = await listAvailableVisionModels(amrReady, providers, locale);
     return c.json({
       ...speech,
@@ -1217,13 +1216,13 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
     } catch {
       dexterReady = false;
     }
-    const amrConfig = resolveVoiceAmrConfig();
+    const maasOnly = providers?.isMaasOnly?.() === true; const amrConfig = resolveVoiceAmrConfig(env, maasOnly);
     const stream = createFreefallCommandStream({
       transcript,
       jpegBase64,
       elements: Array.isArray(body.elements) ? body.elements : [],
       mode,
-      modelSpec: typeof body.modelSpec === 'string' && body.modelSpec.trim() ? body.modelSpec.trim() : DEFAULT_VISION_MODEL_SPEC,
+      modelSpec: typeof body.modelSpec === 'string' && body.modelSpec.trim() ? body.modelSpec.trim() : (maasOnly ? '' : DEFAULT_VISION_MODEL_SPEC),
       customLocalUrl: typeof body.customLocalUrl === 'string' ? body.customLocalUrl.trim() : undefined,
       history: Array.isArray(body.history) ? body.history : [],
       round: typeof body.round === 'number' ? body.round : 1,
@@ -1273,11 +1272,10 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
       return c.json({ error: 'missing transcript or jpegBase64' }, 400);
     }
     const stream = createVisionPlanNdjsonStream({
-      transcript,
-      jpegBase64,
-      history: Array.isArray(body.history) ? body.history : [],
+      transcript, jpegBase64, history: Array.isArray(body.history) ? body.history : [],
       round: typeof body.round === 'number' ? body.round : 1,
       previousSteps: Array.isArray(body.previousSteps) ? body.previousSteps : [],
+      maasOnly: providers?.isMaasOnly?.() === true,
     });
     return new Response(stream, {
       status: 200,
@@ -1305,11 +1303,10 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
     }
     try {
       const plan = await planVisionDexterSteps({
-        transcript,
-        jpegBase64,
-        history: Array.isArray(body.history) ? body.history : [],
+        transcript, jpegBase64, history: Array.isArray(body.history) ? body.history : [],
         round: typeof body.round === 'number' ? body.round : 1,
         previousSteps: Array.isArray(body.previousSteps) ? body.previousSteps : [],
+        maasOnly: providers?.isMaasOnly?.() === true,
       });
       return c.json(plan);
     } catch (err) {

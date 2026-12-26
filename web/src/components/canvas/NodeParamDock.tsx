@@ -14,7 +14,6 @@ import RiAddLine from 'open-design-ui/icons/add-line';
 import RiAiGenerate3dLine from 'open-design-ui/icons/ai-generate-3d-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
 import RiAtLine from 'open-design-ui/icons/at-line';
-import RiBox3Line from 'open-design-ui/icons/box-3-line';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiCodeSSlashLine from 'open-design-ui/icons/code-s-slash-line';
@@ -48,7 +47,6 @@ import RiUserAddLine from 'open-design-ui/icons/user-add-line';
 import RiVidicon2Line from 'open-design-ui/icons/vidicon-2-line';
 import RiVolumeMuteLine from 'open-design-ui/icons/volume-mute-line';
 import RiVolumeUpLine from 'open-design-ui/icons/volume-up-line';
-import { DirectorChairIcon } from '@/components/common/ToolIcons';
 import { GenerationModeIcon, type GenerationMode } from './GenerationModeIcon';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
@@ -119,7 +117,7 @@ import { buildLocalCodingAgentModels } from '@shared/local-agent-models';
 import { api } from '@/api/client';
 import { modelKey, nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { canvasKey, isMaasOnly, planLabel, selectAudioNodeModel, showPricing, useAppStore } from '@/store/useAppStore';
+import { canvasKey, isMaasOnly, planLabel, selectAudioNodeModel, showAccountAction, showPricing, useAppStore } from '@/store/useAppStore';
 import {
   buildModeSwitchAutoModelToast,
   countNodeMediaInputs,
@@ -883,7 +881,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   );
   const plan = useAppStore(planLabel);
   const pricing = useAppStore(showPricing);
-  const canLogin = useAppStore(s => s.canLogin);
+  const canLogin = useAppStore(showAccountAction);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -910,7 +908,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const jobs = useAppStore((s) => s.jobs);
   const cancelJob = useAppStore((s) => s.cancelJob);
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
-  const openDirector3D = useAppStore((s) => s.openDirector3D);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
   const uploadAsset = useAppStore((s) => s.uploadAsset);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -2316,104 +2313,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
   };
 
-  if (node.type === 'stage3d') {
-    const s3d = node.data.stage3d;
-    const actorCount = s3d?.actors?.length ?? 0;
-    const camCount = s3d?.cameras?.length ?? 0;
-    const propCount = s3d?.props?.length ?? 0;
-    const scenePromptValue = s3d?.scenePrompt ?? node.data.prompt ?? '';
-
-    return (
-      <div
-        ref={dockRef}
-        className="otv-param-dock-wrap nowheel"
-        data-placement={placement}
-        data-popover-direction={resolvedPopoverDirection}
-        data-embedded={embedded ? 'true' : undefined}
-        style={anchorStyle}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {embedded && <LazyStyle id="dock-semantics" css={dockSemanticsCss} />}
-        <div className="otv-param-dock otv-param-dock-slim">
-          <div className="otv-dock-workbench-header">
-            <div className="otv-dock-workbench-badges">
-              <span className="otv-badge otv-badge-cyan">
-                <RiBox3Line size={11} aria-hidden="true" />
-                <span>{isZh ? '3D 虚拟片场' : '3D Stage'}</span>
-              </span>
-              <span className="otv-badge">
-                {isZh ? `${actorCount} 角色` : `${actorCount} actors`}
-              </span>
-              <span className="otv-badge">
-                {isZh ? `${camCount} 机位` : `${camCount} cams`}
-              </span>
-              <span className="otv-badge">
-                {isZh ? `${propCount} 道具` : `${propCount} props`}
-              </span>
-            </div>
-
-            <div className="otv-dock-workbench-actions">
-              <Button
-                type="button"
-                variant="plain"
-                size="xs"
-                className="otv-dock-optimize-btn"
-                data-loading={optimizing ? 'true' : 'false'}
-                data-testid="dock-optimize-prompt-btn"
-                disabled={optimizing}
-                onClick={() => void handleOptimizePrompt()}
-                title={isZh ? '按 3D 片场场景优化提示词' : 'Optimize prompt for 3D stage'}
-              >
-                {optimizing ? (
-                  <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
-                ) : (
-                  <RiMagicLine size={12} aria-hidden="true" />
-                )}
-                <span>{isZh ? '优化提示词' : 'Optimize'}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                data-testid="dock-open-director-3d-btn"
-                icon={<DirectorChairIcon size={13} />}
-                onClick={() => openDirector3D(node.id)}
-              >
-                <span>{isZh ? '打开 3D 导演台' : 'Open 3D Director'}</span>
-              </Button>
-            </div>
-          </div>
-
-          <input
-            type="text"
-            className="otv-dock-stage3d-input"
-            value={scenePromptValue}
-            onChange={(e) => {
-              const val = e.target.value;
-              updateNode(node.id, {
-                prompt: val,
-                stage3d: {
-                  cameras: s3d?.cameras ?? [],
-                  actors: s3d?.actors ?? [],
-                  ...s3d,
-                  scenePrompt: val,
-                },
-              });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                openDirector3D(node.id);
-              }
-            }}
-            placeholder={isZh ? '描述想要搭建的 3D 场景…' : 'Describe the 3D scene to build…'}
-            aria-label={isZh ? '3D 场景描述' : '3D scene prompt'}
-          />
-        </div>
-      </div>
-    );
-  }
-
   if (node.type === 'editor') {
     const tl = node.data.editorTimeline;
     const ar = tl?.aspectRatio ?? node.data.aspectRatio ?? '9:16';
@@ -2565,7 +2464,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     </Badge>
                   </span>
                 </TabsTrigger>
-                <TabsTrigger value="text-to-music" className="flex-1" disabled={maasOnly} title={maasOnly ? mc.unsupportedCapability : undefined}>
+                <TabsTrigger value="text-to-music" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
                     <GenerationModeIcon mode="text-to-music" size={12} />
                     <span>{isZh ? '音乐配乐' : 'Music'}</span>
@@ -2574,7 +2473,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     </Badge>
                   </span>
                 </TabsTrigger>
-                <TabsTrigger value="text-to-sfx" className="flex-1" disabled={maasOnly} title={maasOnly ? mc.unsupportedCapability : undefined}>
+                <TabsTrigger value="text-to-sfx" className="flex-1">
                   <span className="otv-dock-audio-tab-inner">
                     <GenerationModeIcon mode="text-to-sfx" size={12} />
                     <span>{isZh ? '音效' : 'SFX'}</span>
@@ -3574,6 +3473,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     localAgentModels={filteredLocalAgentModels}
                     currentModel={currentModel}
                     canLogin={canLogin}
+                    maasOnly={maasOnly}
+                    locale={locale}
+                    lockedModality={nodeModality}
+                    onOpenProviders={() => {
+                      setOpenPop(null);
+                      openSettings('providers');
+                    }}
                     providers={providers}
                     accountStatus={accountStatus}
                     pricing={pricing}
@@ -3593,6 +3499,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       useAppStore.getState().openSettings('local');
                     }}
                     onSelectModel={(m, selectionPlan) => {
+                      if (m.modality !== nodeModality) return;
                       const nextPatch: Partial<CanvasNode['data']> = { model: m.id, providerId: m.providerId };
                       let crossModeToast: string | undefined;
                       if (node.type === 'audio') {
@@ -3676,7 +3583,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                         type="button"
                         variant="plain"
                         className={cn('otv-mention-item', displayedMode?.id === m.id && 'active')}
-                        disabled={aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly)} title={aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly) ? (maasOnly && isMaasUnsupportedMode(m.id) ? mc.unsupportedCapability : translations.settings.aiapbotModeUnsupported) : undefined} onClick={() => { if (!aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly)) handleSelectMode(m.id); }}
+                        disabled={aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly, models)} title={aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly, models) ? (maasOnly && isMaasUnsupportedMode(m.id) ? mc.unsupportedCapability : translations.settings.aiapbotModeUnsupported) : undefined} onClick={() => { if (!aiapbotModeLocked(effectiveModel, node.type, m.id, maasOnly, models)) handleSelectMode(m.id); }}
                       >
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
                           <GenerationModeIcon mode={m.id} />
@@ -3930,7 +3837,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                                     key={tk.id}
                                     type="button"
                                     variant="plain"
-                                    className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')} disabled={maasOnly && tk.id !== 'voiceover'} title={maasOnly && tk.id !== 'voiceover' ? mc.unsupportedCapability : undefined}
+                                    className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')}
                                     onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
                                   >
                                     {tk.label}

@@ -11,6 +11,8 @@ import { cn } from 'open-design-ui/cn';
 import { getModelPresentation } from '@shared/model-presentation';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AccountStatus, ModelDescriptor, ModelModality, ProviderConfig } from '@shared/types';
+import { maasCopy } from '@/i18n/maas';
+import type { Locale } from '@/i18n/locale';
 import { ModelAvatar } from '@/components/common/BrandIcons';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
 import { modelKey } from '@/platform/models';
@@ -35,6 +37,10 @@ interface DockModelPickerContentProps {
   currentModel?: ModelDescriptor;
   onSelectModel: (model: ModelDescriptor, plan?: VideoModelSelectionPlan) => void;
   canLogin: boolean;
+  maasOnly?: boolean;
+  locale?: Locale;
+  lockedModality?: ModelModality;
+  onOpenProviders?: () => void;
   providers: ProviderConfig[];
   accountStatus: AccountStatus | null;
   pricing: boolean;
@@ -59,6 +65,10 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
   currentModel,
   onSelectModel,
   canLogin,
+  maasOnly = false,
+  locale = 'en-US',
+  lockedModality,
+  onOpenProviders,
   providers,
   accountStatus,
   pricing,
@@ -69,6 +79,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
   onOpenLocalH3Settings,
   onOpenLocalAgentsSettings,
 }) => {
+  const searchPlaceholder = isZh ? '搜索模型名称…' : 'Search models…';
   const view = useMembership(modelTab === 'video' && pricing && !!accountStatus?.signedIn);
   const [expanded, setExpanded] = useState<string>();
   const renderModelRow = (m: ModelDescriptor) => {
@@ -254,7 +265,7 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
               { id: 'video', label: view.text.video },
               { id: 'audio', label: view.text.audio },
             ] as const
-          ).map((m) => (
+          ).filter((m) => !lockedModality || m.id === lockedModality).map((m) => (
             <Button
               key={m.id}
               type="button"
@@ -273,12 +284,25 @@ export const DockModelPickerContent: React.FC<DockModelPickerContentProps> = ({
             type="text"
             value={modelSearch}
             onChange={(e) => onModelSearchChange(e.target.value)}
-            placeholder={isZh ? '搜索模型名称…' : 'Search models…'}
+            aria-label={searchPlaceholder}
+            placeholder={searchPlaceholder}
           />
         </div>
       </div>
 
-      {canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
+      {maasOnly && !hasConfiguredByokProvider(providers) && onOpenProviders && (() => {
+        const mc = maasCopy(locale);
+        return (
+          <div className="otv-model-banner otv-model-banner-signin" data-testid="model-picker-maas-banner">
+            <span style={{ fontSize: 'var(--od-text-xs)', fontWeight: 500 }}>{mc.accountMissingBadge}</span>
+            <Button type="button" variant="primary" size="sm" onClick={onOpenProviders}>
+              <span>{mc.configureKey}</span>
+            </Button>
+          </div>
+        );
+      })()}
+
+      {!maasOnly && canLogin && !hasConfiguredByokProvider(providers) && !accountStatus?.signedIn && (
         <div
           className="otv-model-banner otv-model-banner-signin"
           data-testid="model-picker-signin-banner"

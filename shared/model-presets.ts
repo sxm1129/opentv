@@ -976,13 +976,13 @@ export function findCuratedModel(idOrAlias: string): ModelDescriptor | undefined
 }
 
 export function atlasUpscalerForNode(
-  type: NodeType,
-  data: Pick<CanvasNodeData, 'model' | 'providerId' | 'mode'>,
-  models?: readonly ModelDescriptor[],
+  type: NodeType, data: Pick<CanvasNodeData, 'model' | 'providerId' | 'mode'>, models?: readonly ModelDescriptor[],
 ) {
   const id = atlasUpscalerId(type, data);
   if (!id) return;
-  return models?.find(model => model.id === id && model.providerKind === 'atlascloud') ?? findCuratedModel(id);
+  const matched = models?.find(model => model.id === id && model.providerKind === 'atlascloud');
+  if (matched || (!data.model?.trim() && models?.length && !models.some(m => m.providerKind === 'atlascloud') && models.some(m => m.providerKind === 'aiapbot'))) return matched;
+  return findCuratedModel(id);
 }
 
 export function validUpscaleSpec(model: ModelDescriptor, resolution: unknown, outscale?: unknown): boolean {

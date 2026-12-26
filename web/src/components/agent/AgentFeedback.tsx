@@ -5,9 +5,11 @@ import { useI18n } from '@/store/useI18n';
 import { getTranslations } from '@/i18n';
 import { workspaceUnavailable } from '@/i18n/pricing';
 import { Button } from 'open-design-ui/button';
+import { AiapbotPortalLink } from '@/components/common/AiapbotPortalLink';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';
+import { maasCopy } from '@/i18n/maas';
 import type { AgentTurnError } from '@shared/types';
-import { useAppStore } from '@/store/useAppStore';
+import { isMaasOnly, showPricing, useAppStore } from '@/store/useAppStore';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
 
@@ -30,7 +32,9 @@ export function AgentErrorNotice({ error, partialAnswer }: { error: AgentTurnErr
   const openSettings = useAppStore((s) => s.openSettings);
   const copy = useI18n().agentFeedback;
   const [entryId, setEntryId] = useState<string>(() => createTrackingEntryId());
-  const pricingEnabled = useAppStore(s => s.runtimeConfig.featureFlags.pricingPageEnabled);
+  const pricingEnabled = useAppStore(showPricing);
+  const maasOnly = useAppStore(isMaasOnly);
+  const mc = maasCopy(locale);
   const isBillingError = error.code === 'tier_limit_exceeded' || error.code === 'insufficient_balance';
   const isAuthError = error.code === 'not_signed_in';
   const hookId =
@@ -43,7 +47,7 @@ export function AgentErrorNotice({ error, partialAnswer }: { error: AgentTurnErr
           : null;
   const [viewKey] = useState<string>(() => `agent_error:${error.code}:${entryId}`);
   useElementViewed(
-    Boolean(hookId) && (!isBillingError || pricingEnabled),
+    Boolean(hookId) && !maasOnly && (!isBillingError || pricingEnabled),
     hookId ? viewKey : null,
     'agent_error',
     isAuthError ? 'signin_cta' : 'paywall_cta',
@@ -88,6 +92,16 @@ export function AgentErrorNotice({ error, partialAnswer }: { error: AgentTurnErr
     return <div className="otv-muted">{copy.stopped}</div>;
   }
   if (isAuthError) {
+    if (maasOnly) {
+      return (
+        <div role="alert">
+          <div>{mc.setupSubtitle}</div>
+          <Button type="button" size="sm" onClick={() => openSettings('providers')}>
+            {mc.configureKey}
+          </Button>
+        </div>
+      );
+    }
     return (
       <div role="alert">
         <div>{copy.auth}</div>
@@ -129,18 +143,22 @@ export function AgentErrorNotice({ error, partialAnswer }: { error: AgentTurnErr
       {reset && Number.isFinite(reset.getTime()) && (
         <div>{copy.reset}{reset.toLocaleString(locale)}</div>
       )}
-      <AttributedOutboundLink
-        targetKind={tier ? 'billing_plan' : 'billing_recharge'}
-        hookId={billingHookId}
-        entryId={entryId}
-        onEntryIdRotated={setEntryId}
-        area="agent_error"
-        element={billingHookId}
-        billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
-        onOpenExternal={getHost().available(external) ? openRecharge : undefined}
-      >
-        {action}
-      </AttributedOutboundLink>
+      {maasOnly ? (
+        <AiapbotPortalLink />
+      ) : pricingEnabled ? (
+        <AttributedOutboundLink
+          targetKind={tier ? 'billing_plan' : 'billing_recharge'}
+          hookId={billingHookId}
+          entryId={entryId}
+          onEntryIdRotated={setEntryId}
+          area="agent_error"
+          element={billingHookId}
+          billingUrl={safeRechargeUrl(rechargeUrl ?? recharge_url)}
+          onOpenExternal={getHost().available(external) ? openRecharge : undefined}
+        >
+          {action}
+        </AttributedOutboundLink>
+      ) : null}
     </div>
   );
 }

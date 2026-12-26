@@ -518,7 +518,13 @@ export function reconcileAudioNodeModelUpdate(
   if (!mode && (modelChanged || providerChanged)) {
     const supported = target && ['text-to-music', 'text-to-sfx', 'text-to-speech']
       .filter(candidate => openDesignModelSupportsRequest(target, 'audio', { mode: candidate }));
-    mode = canonicalizeAudioRequest(supported?.length === 1 ? supported[0] : inferModeFromModelId('audio', id));
+    const currentMode = canonicalizeAudioRequest(current.mode, current.audioTrackKind);
+    const inferred = inferModeFromModelId('audio', id);
+    mode = canonicalizeAudioRequest(
+      supported?.length === 1
+        ? supported[0]
+        : inferred ?? (supported?.length && (!currentMode || !supported.includes(currentMode)) ? supported[0] : undefined),
+    );
   }
   if (mode) {
     patch.mode = mode;
@@ -551,13 +557,16 @@ async function applyAiapbotTemplateModel(
   }
   if (node.type === 'image') await reconcileAiapbotImageAspect(service, undefined, node.data, false);
   if (node.type === 'audio') {
-    const voice = selectQuickVoice(model, { ...node.data, voiceId: undefined, speakerVoice: undefined });
+    const voice = selectQuickVoice(model, { ...node.data, voiceId: undefined, speakerVoice: undefined, voiceSource: undefined, previousVoice: undefined });
+    delete node.data.previousVoice;
     if (voice) {
       node.data.voiceId = voice;
       node.data.speakerVoice = voice;
+      node.data.voiceSource = 'default';
     } else {
       delete node.data.voiceId;
       delete node.data.speakerVoice;
+      delete node.data.voiceSource;
     }
   }
 }

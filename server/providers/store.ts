@@ -1054,7 +1054,7 @@ export class ProviderService {
   }
 
   async withWorkflowAccount<T>(expectedScope: string | undefined, run: () => Promise<T>) {
-    return withWorkflowAccount(await this.getOpenDesignScopeOptions(), expectedScope, run);
+    return this.maasOnly ? run() : withWorkflowAccount(await this.getOpenDesignScopeOptions(), expectedScope, run);
   }
 
   async getAccountStatus(refresh = false): Promise<AccountStatus> {
@@ -1078,11 +1078,11 @@ export class ProviderService {
   }
 
   async getCanvasDraftScope() {
-    return localCanvasDraftScope(await this.getOpenDesignScopeOptions());
+    return this.maasOnly ? 'local' : localCanvasDraftScope(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentSessionIdentity() {
-    return getAgentSessionIdentity(await this.getOpenDesignScopeOptions());
+    return this.maasOnly ? undefined : getAgentSessionIdentity(await this.getOpenDesignScopeOptions());
   }
 
   async getAgentLinkProfile(usage: 'catalog' | 'turn' | 'dispatch' = 'catalog') {
@@ -2578,7 +2578,7 @@ export class ProviderService {
   }
 
   async generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
-    if (hasWorkflowAccount()) return this.dispatchText(req);
+    if (this.maasOnly || hasWorkflowAccount()) return this.dispatchText(req);
     // Direct Agent, prompt optimization and entity calls can await model discovery before dispatch.
     return withWorkflowAccount(await this.getOpenDesignScopeOptions(), undefined, () => this.dispatchText(req),
       () => this.getOpenDesignScopeOptions());
@@ -2844,7 +2844,7 @@ export class ProviderService {
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
   async recoverImage(order: import('../../shared/image-order.ts').ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>) {
-    const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot'); return (await import('./aiapbot-images.ts')).recoverAiapbotImage(order, provider?.apiKey, update);
+    const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot'); const mod = await import('./aiapbot-images.ts'); return mod.recoverAiapbotImage(order, provider?.apiKey, async (status) => { if (status === 'failed' || status === 'succeeded') mod.clearImageTaskKeys(this.aiapbotTasks, order.taskId); await update(status); });
   }
 
   async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {

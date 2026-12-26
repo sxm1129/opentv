@@ -7,7 +7,9 @@ import { getHost } from '../../host';
 import { getTranslations } from '../../i18n';
 import { canTryStreaming, connectStreamingAsr, encodeWav16k, SAMPLE_RATE_TARGET, openVoiceCapture, useVoiceInput } from './useVoiceInput';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
-import { canOpenExport, canvasKey, isCanvasDraftChecking, useAppStore } from '../../store/useAppStore';
+import { isExternalCloudModelPrefix } from '@shared/maas-mode';
+import { canOpenExport, canvasKey, isCanvasDraftChecking, isMaasOnly, useAppStore } from '../../store/useAppStore';
+import { maasCopy } from '../../i18n/maas';
 import {
   captureFrameAndThumb,
   captureFrameAndThumbFromDataUrl,
@@ -129,7 +131,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   const t = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const locale = useAppStore((s) => s.locale);
+  const locale = useAppStore((s) => s.locale); const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
   const skT = useMemo(() => getTranslations(locale).openskydive, [locale]);
   const exportOpen = useAppStore(s => s.modal?.kind === 'export');
   const isZh = locale === 'zh-CN';
@@ -145,9 +147,11 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     isDesktopHost && initialPrefs.screenControl !== false ? 'dexter' : 'bridge',
   );
   const [freefallMode, setFreefallMode] = useState<FreefallMode>(initialPrefs.mode);
-  const [visionModelSpec, setVisionModelSpec] = useState<string>(
-    initialPrefs.visionModelSpec || 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp',
-  );
+  const [visionModelSpec, setVisionModelSpec] = useState<string>(() => {
+    const saved = initialPrefs.visionModelSpec?.trim() ?? '';
+    if (maasOnly) return (!saved || saved.startsWith('provider:opendesign-account:') || saved.startsWith('amr:') || isExternalCloudModelPrefix(saved.replace(/^provider:[^:]+:/, ''))) ? '' : saved;
+    return saved || 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp';
+  });
   const [customLocalUrl, setCustomLocalUrl] = useState<string>(initialPrefs.customLocalUrl);
   const [guideAnnotations, setGuideAnnotations] = useState<GuideAnnotation[]>([]);
   const [guideAnswer, setGuideAnswer] = useState<string | null>(null);
@@ -263,28 +267,21 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
 
   useEffect(() => {
     if (!open) return;
+    const syncStatus = (signal: AbortSignal) => {
+      if (document.hidden || signal.aborted) return;
+      getVoiceStatus(locale, signal, false, sttEngine === 'duplex').then((data) => {
+        if (signal.aborted || !data) return;
+        setBackendStatus(data);
+        if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
+          const cur = visionModelSpecRef.current;
+          const curValid = (data.visionModels as FreefallModelOption[]).some((m) => m.spec === cur && m.available);
+          if (!cur || !curValid) { setVisionModelSpec(data.defaultVisionModel); writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel }); }
+        }
+      });
+    };
     return observeOpenSkydiveVisibility((signal) => {
-      const poll = () => {
-        if (document.hidden || signal.aborted) return;
-        getVoiceStatus(locale, signal, false, sttEngine === 'duplex')
-          .then((data) => {
-            if (signal.aborted || !data) return;
-            setBackendStatus(data);
-            // Auto-adopt the best available vision model if the stored spec is unavailable or legacy.
-            if (Array.isArray(data.visionModels) && typeof data.defaultVisionModel === 'string' && data.defaultVisionModel) {
-              const cur = visionModelSpecRef.current;
-              const curValid = (data.visionModels as FreefallModelOption[]).some(
-                (m) => m.spec === cur && m.available,
-              );
-              if (!cur || !curValid) {
-                setVisionModelSpec(data.defaultVisionModel);
-                writeOpenSkydivePrefs({ visionModelSpec: data.defaultVisionModel });
-              }
-            }
-          });
-      };
-      poll();
-      const timer = window.setInterval(poll, 12_000);
+      syncStatus(signal);
+      const timer = window.setInterval(() => syncStatus(signal), 12_000);
       signal.addEventListener('abort', () => window.clearInterval(timer));
     });
   }, [open, locale, sttEngine]);
@@ -1471,8 +1468,8 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       if (activeMode !== 'guide') setGuideAnswer(null);
       if (activeMode === 'drive') armWatcher(cleaned);
 
-      // Auto-collapse popover once on send so the VLM captures the unobstructed canvas.
-      if (document.querySelector('[data-testid="voice-companion-hud"] .otv-sk-popover')) {
+      // Auto-collapse drawer once on send so the VLM captures the unobstructed canvas.
+      if (document.querySelector('[data-testid="voice-companion-hud"] .otv-sk-drawer')) {
         setOpen(false);
         await new Promise((r) => window.setTimeout(r, 100));
       }
@@ -1544,6 +1541,10 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       const abortCtrl = new AbortController();
       freefallAbortRef.current = abortCtrl;
 
+      if (!visionModelSpecRef.current) {
+        const st = await getVoiceStatus(locale, abortCtrl.signal, false, sttEngine === 'duplex');
+        if (st?.defaultVisionModel) { visionModelSpecRef.current = st.defaultVisionModel; setBackendStatus(st); setVisionModelSpec(st.defaultVisionModel); writeOpenSkydivePrefs({ visionModelSpec: st.defaultVisionModel }); }
+      }
       const res = await fetch('/api/voice-companion/freefall-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2838,16 +2839,16 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
   }, []);
 
   const availableVisionModels: FreefallModelOption[] = backendStatus?.visionModels || [
-    {
+    ...(maasOnly ? [] : [{
       spec: 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp',
       label: 'DeepSeek V4 Flash Vision',
-      vendor: 'provider',
-      group: 'opendesign',
+      vendor: 'provider' as const,
+      group: 'opendesign' as const,
       groupLabel: 'OpenDesign 云端账号',
       model: 'opendesign:deepseek-v4-flash-vision-exp',
       available: true,
       note: '极速看屏 · 推荐',
-    },
+    }]),
     {
       spec: 'builtin-local:qwen2.5-vl-7b',
       label: 'Qwen2.5-VL-7B (内置纯离线)',
@@ -2997,16 +2998,12 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               type="button"
               variant="ghost"
               size="xs"
-              className={`otv-sk-circle-btn otv-tip-below ${micActive ? 'is-stop' : 'is-mic'}`}
+              className={`otv-sk-circle-btn ${micActive ? 'is-stop' : 'is-mic'}`}
               onClick={() => (micActive ? stopMic() : void startMic())}
-              data-tip={
+              data-icon-tooltip={
                 micActive
-                  ? isZh
-                    ? '停止收音 · 双击 Esc 急停'
-                    : 'Stop listening · Double-Esc emergency stop'
-                  : isZh
-                    ? '开始语音对话 · ⌥Space'
-                    : 'Start voice control · ⌥Space'
+                  ? isZh ? '停止收音 · 双击 Esc 急停' : 'Stop listening · Double-Esc emergency stop'
+                  : isZh ? '开始语音对话 · ⌥Space' : 'Start voice control · ⌥Space'
               }
               aria-label={micActive ? (isZh ? '停止收音' : 'Stop listening') : (isZh ? '开始语音对话' : 'Start voice control')}
             >
@@ -3026,9 +3023,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               type="button"
               variant="ghost"
               size="xs"
-              className={`otv-sk-circle-btn otv-tip-below otv-tip-right ${open ? 'is-open' : ''}`}
+              className={`otv-sk-circle-btn ${open ? 'is-open' : ''}`}
               onClick={() => setOpen((v) => !v)}
-              data-tip={
+              data-icon-tooltip={
                 open
                   ? isZh
                     ? '收起控制面板'
@@ -3298,9 +3295,11 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
                   size="xs"
                   className="otv-sk-ghost-btn otv-tip-below otv-tip-right"
                   data-tip={
-                    isZh
-                      ? '前往总设置配置 OpenDesign 账号或自定义 API Key 供应商'
-                      : 'Configure OpenDesign account or custom BYOK API keys in Settings'
+                    maasOnly
+                      ? mc.visionHint
+                      : isZh
+                        ? '前往总设置配置 OpenDesign 账号或自定义 API Key 供应商'
+                        : 'Configure OpenDesign account or custom BYOK API keys in Settings'
                   }
                   onClick={() => {
                     setOpen(false);

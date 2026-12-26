@@ -78,7 +78,7 @@
   box-shadow: none;
 }
 
-.otv-vc-root :is(.otv-sk-pill, .otv-sk-popover, .otv-sk-mini-orb) :is(button, select):focus-visible,
+.otv-vc-root :is(.otv-sk-pill, .otv-sk-drawer, .otv-sk-mini-orb) :is(button, select):focus-visible,
 .otv-vc-root .otv-sk-mini-orb:focus-visible {
   outline: 1px solid var(--otv-sk-hud-border-strong);
   outline-offset: 1px;

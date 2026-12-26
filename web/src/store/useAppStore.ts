@@ -2005,24 +2005,20 @@ function createAppStore(
         project.activeCanvasId ?? canvases?.[0]?.id ?? project.canvases?.[0]?.id ?? 'canvas-1';
       let targetCanvasId = canvasId ?? fallbackCanvasId;
 
-      const canvasMap = { ...get().canvases };
-      for (const c of canvases ?? []) canvasMap[canvasKey(projectId, c.id)] = c;
-      if (activeCanvas) canvasMap[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
+      const loadedCanvases: Record<string, CanvasDocument> = {};
+      for (const c of canvases ?? []) loadedCanvases[canvasKey(projectId, c.id)] = c;
+      if (activeCanvas) loadedCanvases[canvasKey(projectId, activeCanvas.id)] = activeCanvas;
 
       if (!canvases?.some(doc => doc.id === targetCanvasId) && activeCanvas?.id !== targetCanvasId) {
         try {
-          const loaded = await api.getCanvas(projectId, targetCanvasId);
-          canvasMap[canvasKey(projectId, targetCanvasId)] = loaded;
+          loadedCanvases[canvasKey(projectId, targetCanvasId)] = await api.getCanvas(projectId, targetCanvasId);
         } catch {
           if (canvasId && targetCanvasId !== fallbackCanvasId) {
             targetCanvasId = fallbackCanvasId;
-            if (!canvasMap[canvasKey(projectId, targetCanvasId)]) {
+            if (!loadedCanvases[canvasKey(projectId, targetCanvasId)] && !get().canvases[canvasKey(projectId, targetCanvasId)]) {
               try {
-                const fallbackLoaded = await api.getCanvas(projectId, targetCanvasId);
-                canvasMap[canvasKey(projectId, targetCanvasId)] = fallbackLoaded;
-              } catch {
-                // fallback if canvas needs creation
-              }
+                loadedCanvases[canvasKey(projectId, targetCanvasId)] = await api.getCanvas(projectId, targetCanvasId);
+              } catch { /* fallback if canvas needs creation */ }
             }
           }
         }
@@ -2034,7 +2030,8 @@ function createAppStore(
 
       set((state) => {
         const key = canvasKey(projectId, targetCanvasId);
-        if (canvasMap[key]) rememberCanvasBase(undefined, canvasMap[key]);
+        const mergedCanvases = { ...state.canvases, ...loadedCanvases };
+        if (mergedCanvases[key]) rememberCanvasBase(undefined, mergedCanvases[key]);
         return {
           route: 'workspace',
           startupDraftScope: draftScope,
@@ -2047,7 +2044,7 @@ function createAppStore(
           activeProjectId: projectId,
           activeCanvasId: targetCanvasId,
           viewMode: 'canvas',
-          canvases: canvasMap,
+          canvases: mergedCanvases,
           canvasMediaHealth: { ...state.canvasMediaHealth, [key]: {} },
           selectedNodeId: null,
           selectedNodeIds: [],
@@ -2330,20 +2327,21 @@ function createAppStore(
 
   createCanvas: async (projectId, name) => {
     if (hasUnsavedChanges() && !await confirmCanvasLeave()) return undefined;
-    workspaceNavSeq += 1;
+    const navSeq = ++workspaceNavSeq;
     try {
       const canvas = await api.createCanvas(projectId, name);
       const { project } = await api.getProject(projectId);
-      set((state) => ({
-        projects: state.projects.map((p) => (p.id === projectId ? project : p)),
-        activeCanvasId: canvas.id,
-        viewMode: 'canvas',
-        canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
-        activeSessionId: { ...state.activeSessionId, [canvasKey(projectId, canvas.id)]: '' },
-        selectedNodeId: null,
-        selectedNodeIds: [],
-      }));
-      void get().loadSessions(projectId, canvas.id);
+      let switched = false;
+      set((state) => {
+        const stay = navSeq === workspaceNavSeq && state.activeProjectId === projectId;
+        switched = stay;
+        return {
+          projects: state.projects.map((p) => (p.id === projectId ? project : p)),
+          canvases: { ...state.canvases, [canvasKey(projectId, canvas.id)]: canvas },
+          ...(stay ? { activeCanvasId: canvas.id, viewMode: 'canvas' as const, activeSessionId: { ...state.activeSessionId, [canvasKey(projectId, canvas.id)]: '' }, selectedNodeId: null, selectedNodeIds: [] } : {}),
+        };
+      });
+      if (switched) void get().loadSessions(projectId, canvas.id);
       return canvas;
     } catch (err) {
       get().pushToast(err instanceof Error ? err.message : 'Failed to create canvas', 'error');

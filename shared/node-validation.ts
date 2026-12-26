@@ -2,7 +2,7 @@ import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
 import { getFrameReferenceConflictModel, isModelAvailable, matchOpenDesignModel, modelMatchesMediaMode } from './model-capabilities.ts';
-import { isSeedanceModel } from './compatible-provider.ts';
+import { isSeedanceModel } from './compatible-provider.ts'; import { isAiapbotImageUpscaleModel, isAiapbotVideoUpscaleModel } from './aiapbot-models.ts';
 import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscaleSpec } from './model-presets.ts';
 import {
   collectCanvasMediaRefs, isWorkflowSource,
@@ -446,7 +446,7 @@ export function normalizeImageMode(
   const modelLower = resolveModelAlias(model ?? '').toLowerCase();
 
   // Specialized image models cannot be downgraded to text-to-image by a stale default mode.
-  if (modelLower.includes('upscal')) {
+  if (modelLower.includes('upscal') || isAiapbotImageUpscaleModel(modelLower)) {
     return explicitMode === 'image-to-image' ? 'image-to-image' : 'upscale';
   }
   if (
@@ -539,7 +539,7 @@ export function normalizeVideoMode(
 
   // Unambiguous specialized models enforce their required mode even if node.data.mode holds a stale default.
   if (modelLower.includes('lipsync')) return 'lipsync';
-  if (modelLower.includes('video-upscaler') || modelLower.includes('upscal')) {
+  if (modelLower.includes('video-upscaler') || modelLower.includes('upscal') || isAiapbotVideoUpscaleModel(modelLower)) {
     return 'upscale';
   }
   if (modelLower.includes('video-extend')) return 'video-extend';

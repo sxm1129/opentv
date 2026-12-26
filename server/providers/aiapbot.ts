@@ -426,17 +426,18 @@ export async function generateAiapbotVideo(
     signal.throwIfAborted();
     existing = key ? accepted.get(key) : undefined;
   }
-  if (existing) {
-    id = await raceAbort(existing, signal);
-  } else {
+  const makeReceipt = (taskId: string) => ({
+    taskId, taskUrl: `${baseUrl}/video/jobs/${encodeURIComponent(taskId)}`, workspaceId: AIAPBOT_ORDER_WORKSPACE,
+    accountHash: aiapbotAccountHash(req.apiKey), modelId: model.id, providerId: AIAPBOT_PROVIDER_ID,
+  });
+  if (existing) { id = await raceAbort(existing, signal); } else {
     const pendingSubmit = submit();
     if (key) rememberTask(accepted, key, pendingSubmit);
+    // fail-open: caller already aborted; persist accepted billable task best-effort without poisoning shared waiters.
+    void pendingSubmit.then((taskId) => { if (signal.aborted && taskId) void req.onReceipt?.({ ...makeReceipt(taskId), status: 'pending', waitTimedOut: true })?.catch(() => {}); }).catch(() => {});
     id = await raceAbort(pendingSubmit, signal);
   }
-  const receipt = {
-    taskId: id, taskUrl: `${baseUrl}/video/jobs/${encodeURIComponent(id)}`, workspaceId: AIAPBOT_ORDER_WORKSPACE,
-    accountHash: aiapbotAccountHash(req.apiKey), modelId: model.id, providerId: AIAPBOT_PROVIDER_ID,
-  };
+  const receipt = makeReceipt(id);
   await req.onReceipt?.({ ...receipt, status: 'pending' });
   const started = clock.now();
   let serverErrors = 0;

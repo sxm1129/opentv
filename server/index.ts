@@ -15,7 +15,7 @@ import { registerArchiveRoutes, registerPromptRoutes } from './routes/archive-pr
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { aliasAiapbotModelId } from '../shared/aiapbot-models.ts'; import { isMaasOnlyMode } from '../shared/maas-mode.ts';
-import { buildEffectiveRuntimeConfig, installMaasApiGuards } from './routes/maas-guards.ts';
+import { buildEffectiveRuntimeConfig, installMaasApiGuards } from './routes/maas-guards.ts'; import { assetFileSecurityHeaders } from './routes/asset-security.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, mediaType, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
 import { membershipRoutes } from './tv-membership.ts';
@@ -1287,13 +1287,7 @@ export async function createServer(
       const webStream = Readable.toWeb(createReadStream(absPath, { start, end }), { strategy: { highWaterMark: 2 } }) as ReadableStream;
       return new Response(webStream, {
         status: 206,
-        headers: {
-          'Content-Type': contentType,
-          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-          'Content-Length': String(chunkSize),
-          'Accept-Ranges': 'bytes',
-          ...validator.headers,
-        },
+        headers: { 'Content-Type': contentType, 'Content-Range': `bytes ${start}-${end}/${fileSize}`, 'Content-Length': String(chunkSize), 'Accept-Ranges': 'bytes', ...assetFileSecurityHeaders(contentType), ...validator.headers },
       });
     }
 
@@ -1303,12 +1297,7 @@ export async function createServer(
       : Readable.toWeb(createReadStream(absPath), { strategy: { highWaterMark: 2 } }) as ReadableStream;
     return new Response(webStream, {
       status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Content-Length': String(fileSize),
-        'Accept-Ranges': 'bytes',
-        ...validator.headers,
-      },
+      headers: { 'Content-Type': contentType, 'Content-Length': String(fileSize), 'Accept-Ranges': 'bytes', ...assetFileSecurityHeaders(contentType), ...validator.headers },
     });
   });
 
