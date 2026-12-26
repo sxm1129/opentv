@@ -47,10 +47,14 @@ export async function resolverFile(cache, url, { sha256, size }, download = fetc
   }
 }
 
-export function resolverSourceUrl(version) {
-  const { updateFeedOrigin, updateFeedPrefix } = brand.internal;
-  const channel = version.includes('-') ? 'test' : 'stable';
-  return `${updateFeedOrigin}/${updateFeedPrefix}/${channel}/${version}/resolver-sources.tar`;
+export function resolverSourceUrl(version, env = process.env) {
+  if ((env.OPENTV_RELEASE_TARGET ?? '').trim().toLowerCase() === 'r2') {
+    const { updateFeedOrigin, updateFeedPrefix } = brand.internal;
+    const channel = version.includes('-') ? 'test' : 'stable';
+    return `${updateFeedOrigin}/${updateFeedPrefix}/${channel}/${version}/resolver-sources.tar`;
+  }
+  const tag = version.startsWith('v') ? version : `v${version}`;
+  return `https://github.com/${brand.repository.defaultSlug}/releases/download/${tag}/resolver-sources.tar`;
 }
 
 export async function stageResolver(platform, arch, desktop = path.resolve(import.meta.dirname, '..')) {

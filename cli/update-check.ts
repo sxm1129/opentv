@@ -6,7 +6,7 @@ import { OPENTV_INSTALLER_APP_VERSION } from '../server/mcp/hosts.ts';
 import { resolveOpenTvHome } from '../server/mcp/runtime-state.ts';
 import { discoverDesktopAppPath } from './open.ts';
 
-export const OFFICIAL_DESKTOP_FEED_BASE = 'https://releases.open-design.ai/opentv/desktop/stable';
+export const OFFICIAL_DESKTOP_FEED_BASE = `https://github.com/${BRAND.repositorySlug}/releases/latest/download`;
 export const OFFICIAL_RELEASES_URL = `https://github.com/${BRAND.repositorySlug}/releases/latest`;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 2_500;
@@ -36,14 +36,20 @@ interface UpdateCacheRecord {
 export function getDesktopDownloadUrl(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
+  version?: string,
 ): string {
+  const cleanVersion = version?.trim().replace(/^v/i, '');
+  if (!cleanVersion || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(cleanVersion)) {
+    return OFFICIAL_RELEASES_URL;
+  }
+  const tagBase = `https://github.com/${BRAND.repositorySlug}/releases/download/v${cleanVersion}`;
   if (platform === 'darwin') {
     return arch === 'arm64'
-      ? `${OFFICIAL_DESKTOP_FEED_BASE}/latest/${BRAND.artifactPrefix}-mac-arm64.dmg`
-      : `${OFFICIAL_DESKTOP_FEED_BASE}/latest/${BRAND.artifactPrefix}-mac-x64.dmg`;
+      ? `${tagBase}/${BRAND.artifactPrefix}-${cleanVersion}-mac-arm64.dmg`
+      : `${tagBase}/${BRAND.artifactPrefix}-${cleanVersion}-mac-x64.dmg`;
   }
   if (platform === 'win32') {
-    return `${OFFICIAL_DESKTOP_FEED_BASE}/latest/${BRAND.artifactPrefix}-win-x64-setup.exe`;
+    return `${tagBase}/${BRAND.artifactPrefix}-${cleanVersion}-win-x64-setup.exe`;
   }
   return OFFICIAL_RELEASES_URL;
 }
@@ -158,7 +164,6 @@ export async function checkClientUpdate(options: {
     env.OPENTV_APP_VERSION?.trim() ||
     (await readCliStateAppVersion(env)) ||
     OPENTV_INSTALLER_APP_VERSION;
-  const downloadUrl = getDesktopDownloadUrl(platform, arch);
   const desktopAppPath = await discoverDesktopAppPath({ env, platform }).catch(() => null);
   const desktopInstalled = Boolean(desktopAppPath);
 
@@ -174,6 +179,7 @@ export async function checkClientUpdate(options: {
     latestVersion: string | null,
     meta: { releaseDate?: string; checkedAt?: string; cached: boolean; offlineOrSkipped?: boolean },
   ): ClientUpdateCheckResult => {
+    const downloadUrl = getDesktopDownloadUrl(platform, arch, latestVersion ?? undefined);
     const updateAvailable = Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0);
     let updateHint: string | undefined;
     if (updateAvailable && latestVersion) {

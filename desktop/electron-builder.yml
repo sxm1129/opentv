@@ -3,9 +3,9 @@ extends: file:scripts/channel.cjs
 
 publish:
   provider: generic
-  url: https://releases.open-design.ai/opentv/desktop/stable/
+  url: https://github.com/sxm1129/opentv/releases/latest/download/
   channel: latest
-  # Download changed blocks using individual byte ranges on R2.
+  # Download changed blocks using individual byte ranges.
   useMultipleRangeRequest: false
 
 directories:

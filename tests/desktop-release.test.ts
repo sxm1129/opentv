@@ -598,7 +598,14 @@ test('resolver source must accompany the installers and participate in release c
     name, size: readFileSync(join(output, name)).length, digest: 'sha256:' + await sha256(join(output, name)),
   })));
   const manifest = plan({ tag_name: options.tag, draft: false, published_at: date, prerelease: false, assets });
-  assert.equal(manifest.files.find(file => file.name === 'resolver-sources.tar')?.url, resolverSourceUrl(manifest.version));
+  assert.equal(
+    manifest.files.find(file => file.name === 'resolver-sources.tar')?.url,
+    resolverSourceUrl(manifest.version, { OPENTV_RELEASE_TARGET: 'r2' }),
+  );
+  assert.equal(
+    resolverSourceUrl(manifest.version, {}),
+    `https://github.com/${BRAND.repositorySlug}/releases/download/v${manifest.version}/resolver-sources.tar`,
+  );
   assert.equal(readFileSync(join(output, 'resolver-sources.tar'), 'utf8'), 'archive');
   assert.ok(readFileSync(join(output, 'SHA256SUMS.txt'), 'utf8').includes(
     createHash('sha256').update('archive').digest('hex') + '  resolver-sources.tar'));
@@ -640,8 +647,12 @@ test('manual installer URLs resolve to published channel objects on both channel
     ] as const) {
       const file = manifest.files.find(file => file.platform === id)!;
       const url = manualInstaller(channel, os, arch);
-      assert.ok(copies.some(copy => new URL('/' + copy.key, file.url).href === url &&
-        copy.source === new URL(file.url).pathname.slice(1)), url);
+      if (channel === 'stable') {
+        assert.equal(url, `https://github.com/${BRAND.repositorySlug}/releases/latest`);
+      } else {
+        assert.ok(copies.some(copy => new URL('/' + copy.key, file.url).href === url &&
+          copy.source === new URL(file.url).pathname.slice(1)), url);
+      }
     }
   }
 });

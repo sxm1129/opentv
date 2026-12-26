@@ -31,12 +31,11 @@ import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
 import { api } from '../../api/client';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
+import { maasCopy } from '../../i18n/maas';
 import { MaasAccountSettingsPage } from './MaasAccountSettingsPage';
 import { isMaasOnly, showAccountAction, showPricing, planLabel, useAppStore, type ThemeMode } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
-import {
-  trackUiClick,
-} from '../../tracking/tracert';
+import { trackUiClick } from '../../tracking/tracert';
 import { getClientDiagnosticsSnapshot } from '../../diagnostics/clientDiagnostics';
 import { normalizeTrackingAgentId } from '@shared/tracking-config';
 import type { CanvasInputMode, CanvasScrollbarMode } from '../../utils/canvasInput';
@@ -68,7 +67,7 @@ export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
   const t = useI18n();
   const isZh = locale === 'zh-CN';
-  const maasOnly = useAppStore(isMaasOnly);
+  const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
   const theme = useAppStore((s) => s.theme);
   const section = useAppStore(s => s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
@@ -629,10 +628,10 @@ export function SettingsCenter() {
           <div className="otv-sc-page-inner otv-sc-page-inner--wide">
             <div className="otv-sc-page-header">
               <h1 className="otv-sc-page-title">
-                {isZh ? '订阅与用量' : 'Subscription & usage'}
+                {maasOnly ? mc.usageTitle : isZh ? '订阅与用量' : 'Subscription & usage'}
               </h1>
               <p className="otv-sc-page-desc">
-                {t.usage.subtitle}
+                {maasOnly ? mc.usageSubtitle : t.usage.subtitle}
               </p>
             </div>
 

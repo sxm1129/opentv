@@ -1476,9 +1476,8 @@ const CanvasInner: React.FC = () => {
         return;
       }
       if (ev.code === 'Space' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-        ev.preventDefault();
-        setSpacePanning(true);
-        return;
+        if (target?.closest('button, a[href], [role="button"], [role="switch"], [role="checkbox"], [role="menuitem"], [role="option"], [role="tab"]') || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        ev.preventDefault(); setSpacePanning(true); return;
       }
       const isMod = ev.metaKey || ev.ctrlKey;
       if (isMod) {

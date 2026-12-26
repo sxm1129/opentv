@@ -105,7 +105,7 @@ jobs:
                 -f 'inputs[include_mac_x64]=true' -f 'inputs[include_windows]=true' -f 'inputs[sign]=true' -f 'inputs[notarize]=true')
             else
               id=$(dispatch desktop-candidate.yml -f 'inputs[profile]=release' -f 'inputs[api_env]=prod' \
-                -f 'inputs[update_channel]=none' -f 'inputs[mac_arm64_runner]=macos-15' \
+                -f "inputs[update_channel]=$CHANNEL" -f 'inputs[mac_arm64_runner]=macos-15' \
                 -f 'inputs[include_mac_x64]=true' -f 'inputs[include_windows]=false' -f 'inputs[sign]=true' -f 'inputs[notarize]=true')
             fi
             [[ "$id" =~ ^[1-9][0-9]*$ ]] || exit 1

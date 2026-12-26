@@ -387,8 +387,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
           target.isContentEditable);
 
       if (e.key === 'Escape') {
-        closeModal();
-        return;
+        if (isTyping || e.defaultPrevented || document.querySelector('[role="menu"], [role="listbox"], [data-slot="select-popup"]')) return;
+        closeModal(); return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         if (isTyping) return;

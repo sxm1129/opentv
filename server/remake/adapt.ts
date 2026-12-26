@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { formatAdaptationModelUsed, listAdaptMediaModels, listAdaptVideoModels, pickAdaptVideoModel, reconcileAdaptNodesForAiapbot, resolveAdaptLlmCandidates } from './adapt-models.ts';
+import { formatAdaptationModelUsed, listAdaptMediaModels, listAdaptVideoModels, pickAdaptVideoModel, reconcileAdaptNodesForAiapbot, resolveAdaptLlmCandidates, sanitizeAdaptVideoModel } from './adapt-models.ts';
 import { extractActionEvidence } from './action-evidence.ts';
 import { analyzeTimeline, availableReader, EVIDENCE_VERSION, type Generate } from './episode-agent.ts';
 import { READER } from './episode-video.ts';
@@ -171,7 +171,7 @@ function normalizeAnalysisPayload(
     contactSheetUrl?: string;
     evidence?: AdaptAnalysis['evidence'];
     sampledFrames?: Array<{ time: number; frameUrl: string }>;
-    videoModels?: readonly import('../../shared/types.ts').ModelDescriptor[];
+    videoModels?: readonly import('../../shared/types.ts').ModelDescriptor[]; maasOnly?: boolean;
   },
 ): AdaptAnalysis {
   const rawBeats = Array.isArray(raw.beats)
@@ -245,7 +245,7 @@ function normalizeAnalysisPayload(
       recommendedKind: s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
       recommendedVideoModel: pickAdaptVideoModel(
         s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
-        meta.videoModels ?? [],
+        meta.videoModels ?? [], undefined, meta.maasOnly,
       ),
     }));
 
@@ -817,7 +817,7 @@ export class AdaptService {
       );
       const analysis = normalizeAnalysisPayload(data, {
         id: analysisId, sourceKind: 'story', sourceTitle: input.title?.trim() || '短篇故事拆解',
-        sourceLabel: `${story.length} 字短篇`, aspectRatio: input.aspectRatio ?? '9:16', modelUsed, videoModels,
+        sourceLabel: `${story.length} 字短篇`, aspectRatio: input.aspectRatio ?? '9:16', modelUsed, videoModels, maasOnly: Boolean(this.providers.isMaasOnly?.()),
       });
       if (input.title?.trim()) analysis.sourceTitle = input.title.trim();
       return analysis;
@@ -886,7 +886,7 @@ export class AdaptService {
       },
       contactSheetUrl: mediaRoot + contactSheetFilename,
       sampledFrames: frames.map(s => ({ time: s.time, frameUrl: mediaRoot + s.filename })),
-      videoModels,
+      videoModels, maasOnly: Boolean(this.providers.isMaasOnly?.()),
     });
     await rm(scratch, { recursive: true, force: true });
     if (sourceKind !== 'url' || input.title?.trim()) analysis.sourceTitle = sourceTitle;
@@ -976,7 +976,7 @@ export class AdaptService {
         keptStructure: asString(s.keptStructure),
         visualStyle: asString(s.visualStyle, '短剧实拍'),
         recommendedKind: s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama',
-        recommendedVideoModel: pickAdaptVideoModel(s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels),
+        recommendedVideoModel: pickAdaptVideoModel(s.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels, undefined, Boolean(this.providers.isMaasOnly?.())),
       }));
 
     if (suggestions.length !== 3) {
@@ -1042,11 +1042,11 @@ export class AdaptService {
     if (input.videoModelMode === 'fixed' && !input.videoModel?.trim()) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
     }
-    const planModel = liveAction && (input.videoModelMode === 'auto' || !input.videoModel)
+    const maasOnly = Boolean(this.providers.isMaasOnly?.()); const planModel = liveAction && (input.videoModelMode === 'auto' || !input.videoModel)
       ? recommendScriptVideo(videoModels ?? [], true, input.videoModel)?.id : input.videoModel;
     const recommendedVideoModel = planModel ||
-      (liveAction ? pickAdaptVideoModel('short-drama', videoModels ?? []) : chosenSuggestion?.recommendedVideoModel) ||
-      pickAdaptVideoModel(chosenSuggestion?.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels ?? []);
+      (liveAction ? pickAdaptVideoModel('short-drama', videoModels ?? [], undefined, maasOnly) : sanitizeAdaptVideoModel(chosenSuggestion?.recommendedVideoModel, maasOnly)) ||
+      pickAdaptVideoModel(chosenSuggestion?.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels ?? [], undefined, maasOnly);
     // Re-check when compiling, since the user can switch models after reading the draft.
     const selectedModel = videoModels?.find(m => m.id === recommendedVideoModel);
     if (input.videoModelMode && (!selectedModel || selectedModel.available === false)) {
@@ -1332,16 +1332,16 @@ export class AdaptService {
     const chosenSuggestion = draft.suggestionSnapshot ??
       await this.suggestion(analysis, draft.suggestionId ?? input.suggestionId);
     const aspectRatio: AspectRatio = input.aspectRatio ?? draft.aspectRatio ?? analysis.aspectRatio ?? '9:16';
-    const caps = await this.remake.capabilities();
-    const imageModel = input.imageModel || caps.imageModel || 'opendesign:nano-banana-3';
+    const caps = await this.remake.capabilities(); const maasOnly = Boolean(this.providers.isMaasOnly?.());
+    const imageModel = input.imageModel || caps.imageModel || (maasOnly ? '' : 'opendesign:nano-banana-3');
     if ((input.videoModelMode ?? draft.videoModelMode) === 'fixed' &&
         !input.videoModel?.trim() && !draft.recommendedVideoModel?.trim()) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
     }
     const videoModels = await listAdaptVideoModels(this.providers);
-    const fallbackVideo = pickAdaptVideoModel(draft.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels, caps.videoModel);
-    const videoModel = input.videoModel || draft.recommendedVideoModel || fallbackVideo;
-    const audioModel = input.audioModel || caps.audioModel || 'opendesign:byteplus-tts-2';
+    const fallbackVideo = pickAdaptVideoModel(draft.recommendedKind === 'comic-drama' ? 'comic-drama' : 'short-drama', videoModels, caps.videoModel, maasOnly);
+    const videoModel = input.videoModel || sanitizeAdaptVideoModel(draft.recommendedVideoModel, maasOnly) || fallbackVideo;
+    const audioModel = input.audioModel || caps.audioModel || (maasOnly ? '' : 'opendesign:byteplus-tts-2');
     const video = videoModels.find(m => m.id === videoModel);
     const videoModelMode = input.videoModelMode ?? draft.videoModelMode;
     if (videoModelMode && (!video || video.available === false)) {

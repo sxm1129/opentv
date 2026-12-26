@@ -4,6 +4,7 @@ import {
   defaultAiapbotTextModel,
   defaultAiapbotVisionTextModel,
 } from '../../shared/aiapbot-models.ts';
+import { isExternalCloudModelPrefix } from '../../shared/maas-mode.ts';
 import { canonicalizeVideoMode, isModelAvailable } from '../../shared/model-capabilities.ts';
 import type { CanvasNode, ModelDescriptor } from '../../shared/types.ts';
 import { aiapbotUndeclaredImageAspectRatios } from '../providers/aiapbot-image-tables.ts';
@@ -20,10 +21,17 @@ function supportsAdaptI2v(model: ModelDescriptor): boolean {
   return !model.supportedModes?.length || model.supportedModes.some((mode) => canonicalizeVideoMode(mode) === 'image-to-video');
 }
 
+export function sanitizeAdaptVideoModel(modelId: string | undefined, maasOnly: boolean): string | undefined {
+  const trimmed = modelId?.trim();
+  if (!trimmed) return undefined;
+  return maasOnly && isExternalCloudModelPrefix(trimmed) ? undefined : trimmed;
+}
+
 export function pickAdaptVideoModel(
   kind: 'comic-drama' | 'short-drama',
   videoModels: readonly ModelDescriptor[],
   fallback?: string,
+  maasOnly = false,
 ): string {
   const aiapbotVideos = videoModels.filter(
     (m) => (m.providerKind === 'aiapbot' || isAiapbotModelId(m.id)) && isModelAvailable(m),
@@ -41,7 +49,9 @@ export function pickAdaptVideoModel(
     if (happywan) return happywan.id;
     return pool[0]!.id;
   }
-  if (fallback) return fallback;
+  const safeFallback = sanitizeAdaptVideoModel(fallback, maasOnly);
+  if (safeFallback) return safeFallback;
+  if (maasOnly) return 'lf/minimax-h3';
   return kind === 'comic-drama' ? 'opendesign:doubao-seedance-2-5-flash-261115' : 'opendesign:happywan';
 }
 

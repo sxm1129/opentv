@@ -140,7 +140,9 @@ jobs:
             inputs.sign && inputs.notarize && inputs.include_mac_x64 &&
             ((inputs.include_windows != false && steps.channel.outputs.channel == 'stable' &&
               vars.WINDOWS_SIGNER == 'ssign' && steps.signing.outputs.ready == 'true') ||
-             (inputs.include_windows == false && steps.channel.outputs.channel == 'none' && inputs.include_linux != true)) &&
+             (inputs.include_windows == false &&
+              (steps.channel.outputs.channel == 'stable' || steps.channel.outputs.channel == 'none') &&
+              inputs.include_linux != true)) &&
             (inputs.mac_arm64_runner == 'macos-15' || inputs.mac_arm64_runner == 'macos-26') }}
       matrix: ${{ steps.plan.outputs.matrix }}
       update_channel: ${{ steps.channel.outputs.channel }}

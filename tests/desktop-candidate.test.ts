@@ -181,7 +181,8 @@ test('only the approved runners for the signed protected tag production matrix c
   assert.equal(allow({}, { channel: 'none' }), false);
   assert.equal(allow({ include_windows: false }, { channel: 'none', signer: 'none', ready: '' }), true);
   assert.equal(allow({ include_windows: false }, { channel: 'none', signer: 'none', ready: '', prerelease: 'true' }), false);
-  assert.equal(allow({ include_windows: false }, { channel: 'stable', signer: 'none', ready: '' }), false);
+  assert.equal(allow({ include_windows: false }, { channel: 'stable', signer: 'none', ready: '' }), true);
+  assert.equal(allow({ include_windows: false }, { channel: 'stable', signer: 'none', ready: '', prerelease: 'true' }), false);
   assert.equal(allow({ include_windows: false, include_linux: true }, { channel: 'none', signer: 'none', ready: '' }), false);
   assert.equal(allow({ include_windows: false }, { channel: 'test', signer: 'none', ready: '' }), false);
   assert.equal(allow({ include_windows: false, notarize: false }, { channel: 'none', signer: 'none', ready: '' }), false);

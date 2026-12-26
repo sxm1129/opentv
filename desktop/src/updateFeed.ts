@@ -2,27 +2,42 @@ import { BRAND } from '../../shared/brand.ts';
 import { compareVersions, releaseTag } from '../../shared/desktop-version.ts';
 
 export type UpdateChannel = 'stable' | 'test' | 'none';
-const origins = new Set(['https://releases.open-design.ai', 'https://releases-cn.open-design.ai']);
+const r2Origins = new Set(['https://releases.open-design.ai', 'https://releases-cn.open-design.ai']);
+const githubAssetOrigins = new Set(['https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com']);
 
 export function feedUrl(channel: UpdateChannel) {
+  if (channel === 'stable') return 'https://github.com/' + BRAND.repositorySlug + '/releases/latest/download/';
   return 'https://releases.open-design.ai/opentv/desktop/' + channel + '/';
 }
 
 // Apply the same rules to every redirect. Keep the channel boundary intact
-// even when an approved CDN places it under a different path prefix.
+// across GitHub Releases redirects and legacy R2 CDN mirrors.
 export function trustedUpdateUrl(value: string, channel: UpdateChannel) {
   const url = URL.parse(value);
-  if (!url) return false;
+  if (!url || channel === 'none' || url.protocol !== 'https:' || url.username || url.password ||
+      url.hash || /%|\\/.test(url.pathname)) {
+    return false;
+  }
   const parts = url.pathname.split('/');
-  return channel !== 'none' && url.protocol === 'https:' && origins.has(url.origin) && !url.username && !url.password &&
-    !url.hash && !/%|\\/.test(url.pathname) && parts.includes(channel) &&
-    !parts.includes(channel === 'stable' ? 'test' : 'stable');
+  if (parts.includes('..')) return false;
+  if (r2Origins.has(url.origin)) {
+    return parts.includes(channel) && !parts.includes(channel === 'stable' ? 'test' : 'stable');
+  }
+  if (channel !== 'stable') return false;
+  if (githubAssetOrigins.has(url.origin)) return url.pathname.length > 1;
+  if (url.origin !== 'https://github.com') return false;
+  const repoPrefix = '/' + BRAND.repositorySlug + '/releases/';
+  if (!url.pathname.startsWith(repoPrefix)) return false;
+  const rest = url.pathname.slice(repoPrefix.length);
+  return /^latest\/download\/[^/]+$/.test(rest) || /^download\/v\d+\.\d+\.\d+\/[^/]+$/.test(rest);
 }
 
 export function validPayload(url: unknown, version: string, platform: NodeJS.Platform, arch = process.arch) {
-  if (typeof url !== 'string' || !url.startsWith(version + '/')) return false;
-  const name = url.slice(version.length + 1);
+  if (typeof url !== 'string') return false;
+  const prefixed = url.startsWith(version + '/');
+  const name = prefixed ? url.slice(version.length + 1) : url;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,239}$/.test(name) || name.includes('..')) return false;
+  if (!prefixed && !name.includes('-' + version + '-')) return false;
   if (platform === 'win32') return name.endsWith('-win-' + arch + '-setup.exe');
   // The same manifest serves both architectures. MacUpdater selects the
   // native ZIP, including when running the x64 build under Rosetta.
@@ -45,6 +60,7 @@ export function requirePublisher(value: unknown) {
 }
 
 export function manualInstaller(channel: UpdateChannel, platform: NodeJS.Platform, arch: NodeJS.Architecture) {
+  if (channel === 'stable') return 'https://github.com/' + BRAND.repositorySlug + '/releases/latest';
   // Windows currently publishes only the x64 installer, including for ARM emulation.
   const suffix = platform === 'darwin' ? 'mac-' + arch + '.dmg' :
     platform === 'win32' ? 'win-x64-setup.exe' : 'linux-x86_64.AppImage';

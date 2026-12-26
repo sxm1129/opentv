@@ -2,7 +2,11 @@ import type * as THREE from 'three';
 
 // OrbitControls emits change during damping too. Clear the pending frame before
 // drawing so that change (or an unfinished camera move) can request the next one.
-export function viewportFrames(canvas: HTMLCanvasElement, draw: () => void) {
+export function viewportFrames(
+  canvas: HTMLCanvasElement,
+  draw: () => void,
+  hooks?: { onContextLost?: () => void; onContextRestored?: () => void },
+) {
   let pending: number | null = null;
   let disposed = false;
 
@@ -24,8 +28,20 @@ export function viewportFrames(canvas: HTMLCanvasElement, draw: () => void) {
     else invalidate();
   }
 
+  function contextLost(event: Event) {
+    event.preventDefault();
+    cancel();
+    hooks?.onContextLost?.();
+  }
+
+  function contextRestored() {
+    hooks?.onContextRestored?.();
+    invalidate();
+  }
+
   document.addEventListener('visibilitychange', visibilityChanged);
-  canvas.addEventListener('webglcontextrestored', invalidate);
+  canvas.addEventListener('webglcontextlost', contextLost);
+  canvas.addEventListener('webglcontextrestored', contextRestored);
   invalidate();
   return {
     invalidate,
@@ -33,7 +49,8 @@ export function viewportFrames(canvas: HTMLCanvasElement, draw: () => void) {
       disposed = true;
       cancel();
       document.removeEventListener('visibilitychange', visibilityChanged);
-      canvas.removeEventListener('webglcontextrestored', invalidate);
+      canvas.removeEventListener('webglcontextlost', contextLost);
+      canvas.removeEventListener('webglcontextrestored', contextRestored);
     },
   };
 }

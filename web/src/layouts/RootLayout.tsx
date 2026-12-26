@@ -318,7 +318,7 @@ export function RootLayout() {
         return;
       }
 
-      if (e.key === 'Escape' && !isEditable) {
+      if (e.key === 'Escape' && !isEditable && !e.defaultPrevented && !document.querySelector('[role="menu"], [role="listbox"], [data-slot="select-popup"]')) {
         if (modal) {
           e.preventDefault();
           closeModal();
@@ -331,7 +331,7 @@ export function RootLayout() {
         }
       }
 
-      if (route !== 'workspace' || isEditable || !isMod || isCanvasDraftChecking(useAppStore.getState())) return;
+      if (route !== 'workspace' || modal || isEditable || !isMod || isCanvasDraftChecking(useAppStore.getState()) || Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))) return;
       if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         undo();

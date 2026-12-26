@@ -4,7 +4,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
-import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isAllowedModelInMaasOnly, isAllowedProviderInMaasOnly, isExternalCloudModelPrefix, maasOnlyBlockedProviderMessage } from '../../../../shared/maas-mode.ts';
+import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isAllowedModelInMaasOnly, isAllowedProviderInMaasOnly, isExternalCloudModelPrefix, isMaasUnsupportedMode } from '../../../../shared/maas-mode.ts'; import { maasCopyForZh } from '../../i18n/maas.ts';
 import {
   compatibleMediaFallback,
   isArkMediaModel,
@@ -542,7 +542,7 @@ export function evaluateNodeModelAvailability(
     const rawPid = node.data.providerId?.trim() || ''; const pidMatch = rawPid ? providers.find((p) => p.id === rawPid) : undefined;
     const isLocalAgent = isLocalCodingAgentModel(modelId, rawPid) && !BLOCKED_EXTERNAL_PROVIDER_IDS.has(rawPid.toLowerCase()) && !isArkProvider(rawPid, '') && (!pidMatch || isAllowedProviderInMaasOnly(pidMatch));
     const blocked = !isLocalAgent && (isExternalCloudModelPrefix(modelId) || (rawPid && (pidMatch ? !isAllowedProviderInMaasOnly(pidMatch) : (BLOCKED_EXTERNAL_PROVIDER_IDS.has(rawPid.toLowerCase()) || isArkProvider(rawPid, '')))) || (currentModel && !isAllowedModelInMaasOnly(currentModel, providers)));
-    if (blocked) return { ready: false, catalogState, kind: 'byok_model_unavailable', canSwitchWorkspace: false, reason: maasOnlyBlockedProviderMessage(rawPid || modelId || currentModel?.providerId || 'external') };
+    if (blocked) return { ready: false, catalogState, kind: 'byok_model_unavailable', canSwitchWorkspace: false, reason: maasCopyForZh(isZh).externalCloudBlocked, suggestedModel: isMaasUnsupportedMode(node.data.mode, node.data.audioTrackKind, nodeModality) ? undefined : pickAvailableByokModel(models.filter((m) => isAllowedModelInMaasOnly(m, providers) && isByokProviderConfigured(providers.find((p) => p.id === m.providerId))), node, nodeModality, { excludeModelId: modelId, requireModeMatch: Boolean(node.data.mode || node.data.audioTrackKind) }) };
   }
 
   const channel = providers.find((item) => item.id === node.data.providerId);

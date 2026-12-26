@@ -638,18 +638,18 @@ test('rollout percentage accepts whole percentages and distinguishes an omitted 
   for (const invalid of ['0', '-1', '101', '1.2', ' 4', '10%', '1e1']) assert.throws(() => stagingPercentage(invalid));
 });
 
-test('CLI installer URLs resolve to the corresponding published stable channel objects', async t => {
-  const { getDesktopDownloadUrl } = await import('../cli/update-check.ts');
-  const { objects, store } = existingChannel();
-  await updatePointers(temp(t), { tag: 'v0.1.0', channel: 'stable', feedsOnly: true }, store);
+test('CLI installer URLs target GitHub Releases for sxm1129/opentv', async () => {
+  const { getDesktopDownloadUrl, OFFICIAL_RELEASES_URL } = await import('../cli/update-check.ts');
   for (const [platform, arch, suffix] of [
     ['darwin', 'arm64', 'mac-arm64.dmg'],
     ['darwin', 'x64', 'mac-x64.dmg'],
     ['win32', 'x64', 'win-x64-setup.exe'],
   ] as const) {
-    const url = new URL(getDesktopDownloadUrl(platform, arch));
-    assert.equal(url.origin, BRAND.internal.updateFeedOrigin);
-    assert.equal(objects.get(url.pathname.slice(1)), 'OpenDesign-TV-0.1.0-' + suffix, url.href);
+    assert.equal(getDesktopDownloadUrl(platform, arch), OFFICIAL_RELEASES_URL);
+    assert.equal(
+      getDesktopDownloadUrl(platform, arch, '0.2.0'),
+      `https://github.com/${BRAND.repositorySlug}/releases/download/v0.2.0/${BRAND.artifactPrefix}-0.2.0-${suffix}`,
+    );
   }
 });
 

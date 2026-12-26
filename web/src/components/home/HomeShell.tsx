@@ -2,6 +2,7 @@ import { PortalContainer } from '../../productRoot';
 import { use, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import RiAwardLine from 'open-design-ui/icons/award-line';
+import RiBankCardLine from 'open-design-ui/icons/bank-card-line';
 import RiBookOpenLine from 'open-design-ui/icons/book-open-line';
 import RiChat3Line from 'open-design-ui/icons/chat-3-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
@@ -304,7 +305,18 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                       </span>
                       {accountPlan && <span className="otv-sidebar-plan" title={accountPlan}>{accountPlan}</span>}
                     </span>
-                    <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
+                    {maasOnly && !accountStatus?.signedIn ? (
+                      <span
+                        className="otv-sidebar-usage"
+                        data-testid="sidebar-maas-status"
+                        data-ready={aiapbotReady ? 'true' : 'false'}
+                        style={{ color: aiapbotReady ? 'var(--otv-success)' : 'var(--otv-warning)' }}
+                      >
+                        {aiapbotReady ? mc.accountReadyBadge : mc.accountMissingBadge}
+                      </span>
+                    ) : (
+                      <SidebarUsage balance={accountStatus?.signedIn ? accountStatus.billing?.balanceUsd : undefined} />
+                    )}
                   </Button>
                 }
               />
@@ -412,6 +424,21 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                   <span>{pricingLabel}</span>
                 </Button>
               )}
+              {maasOnly && (
+                <Button
+                  type="button"
+                  variant="plain"
+                  className="otv-nav-item"
+                  data-testid="sidebar-usage-btn"
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    void navigate(homeTabToPath('usage'));
+                  }}
+                >
+                  <RiBankCardLine size={14} aria-hidden="true" />
+                  <span>{mc.usageTitle}</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="plain"
@@ -454,35 +481,39 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
                 <RiChat3Line size={14} aria-hidden="true" />
                 <span>{t.app.feedback}</span>
               </Button>
-              <Divider hairline="subtle" />
-              {accountAction && (accountStatus?.signedIn ? (
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    setShowUserMenu(false);
-                    void logoutOpenDesign();
-                  }}
-                >
-                  <RiLogoutBoxRLine size={14} aria-hidden="true" />
-                  <span>{t.app.signOut}</span>
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="plain"
-                  data-testid="sidebar-menu-signin-btn"
-                  className="otv-nav-item"
-                  onClick={() => {
-                    setShowUserMenu(false);
-                    void loginOpenDesign({ hookId: 'sidebar_signin' });
-                  }}
-                >
-                  <RiLoginBoxLine size={14} aria-hidden="true" />
-                  <span>{t.app.signIn}</span>
-                </Button>
-              ))}
+              {accountAction && (
+                <>
+                  <Divider hairline="subtle" />
+                  {accountStatus?.signedIn ? (
+                    <Button
+                      type="button"
+                      variant="plain"
+                      className="otv-nav-item"
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        void logoutOpenDesign();
+                      }}
+                    >
+                      <RiLogoutBoxRLine size={14} aria-hidden="true" />
+                      <span>{t.app.signOut}</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="plain"
+                      data-testid="sidebar-menu-signin-btn"
+                      className="otv-nav-item"
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        void loginOpenDesign({ hookId: 'sidebar_signin' });
+                      }}
+                    >
+                      <RiLoginBoxLine size={14} aria-hidden="true" />
+                      <span>{t.app.signIn}</span>
+                    </Button>
+                  )}
+                </>
+              )}
             </PopoverContent>
           </Popover>
         </div>

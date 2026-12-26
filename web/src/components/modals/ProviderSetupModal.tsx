@@ -20,6 +20,7 @@ import type { AgentTurnInput } from '../../api/client';
 import { maasCopy } from '../../i18n/maas';
 import { isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
+import { formatUserError } from '../../utils/errorDisplay';
 import { isOpenDesignAccountEnabled, needsProviderSetupForAgent } from '../../utils/providerReadiness';
 import { createTrackingEntryId, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
@@ -86,6 +87,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const providers = useAppStore((s) => s.providers);
   const models = useAppStore((s) => s.models);
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
+  const saveProvider = useAppStore((s) => s.saveProvider);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeModal = useAppStore((s) => s.closeModal);
   const runNode = useAppStore((s) => s.runNode);
@@ -119,7 +121,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   });
 
   const dismissWithTracking = () => {
-    if (resuming) return;
+    if (resuming || savingKey) return;
     trackUiClick('provider_setup', 'dismiss', {
       trigger: setupTrigger,
       hook_id: 'provider_setup_gate',
@@ -131,6 +133,10 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
 
   const [signingIn, setSigningIn] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [aiapbotKeyInput, setAiapbotKeyInput] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [aiapbotKeySaved, setAiapbotKeySaved] = useState(false);
   // Keep a created project/session for an explicit retry after a rejected turn.
   const [homeRetry, setHomeRetry] = useState<SetupLocation & { submission?: AgentTurnInput }>();
   const replay = pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch' ? pendingAction : undefined;
@@ -151,7 +157,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   useEffect(() => {
     const guard = (e: KeyboardEvent) => {
       const isMod = e.metaKey || e.ctrlKey;
-      if (resuming) {
+      if (resuming || savingKey) {
         if (e.key === 'Escape' || (isMod && e.key === ',')) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -172,7 +178,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
     };
     window.addEventListener('keydown', guard, true);
     return () => window.removeEventListener('keydown', guard, true);
-  }, [closeModal, entryId, resuming, setupTrigger, setupWorkId]);
+  }, [closeModal, entryId, resuming, savingKey, setupTrigger, setupWorkId]);
 
   const forceSetup =
     pendingAction && 'forceSetup' in pendingAction && Boolean(pendingAction.forceSetup);
@@ -185,15 +191,46 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   const ark = providerName === 'Volcengine Ark';
   const keyOnlyProvider = maasOnly || ark || providerName === 'Aiapbot';
   const isSignedIn = !keyOnlyProvider && (!forceSetup || reauthenticated) && openDesignReady;
-  const aiapbotCatalogPending = !!replay && providers.some(aiapbotProviderReady) && (loadingModels || failedModels);
+  const aiapbotReady = providers.some(aiapbotProviderReady);
+  const maasLoadingModels = maasOnly && (modelsStatus === 'loading' || modelsStatus === 'idle');
+  const aiapbotCatalogPending = !!replay && aiapbotReady && (loadingModels || failedModels);
   const byokReady = (pendingAction?.kind === 'agent-message' || pendingAction?.kind === 'home-launch') &&
     providers.length > 0 && !!accountStatus &&
     (aiapbotCatalogPending || !needsProviderSetupForAgent(pendingAction.agentId, accountStatus, providers, true, models));
-  const ready = isSignedIn || byokReady;
+  const maasReady = maasOnly && aiapbotReady && (!forceSetup || aiapbotKeySaved) && (!replay || !blocked || loadingModels || failedModels);
+  const ready = isSignedIn || byokReady || maasReady;
   const showLocalH3Shortcut =
     !pendingAction ||
     pendingAction.kind === 'run-workflow' ||
     (pendingAction.kind === 'run-node' && pendingAction.nodeType === 'video');
+
+  const handleSaveInlineAiapbotKey = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (savingKey || resuming) return;
+    const trimmed = aiapbotKeyInput.trim();
+    if (!trimmed) {
+      setKeyError(mc.keyEmptyError);
+      return;
+    }
+    setKeyError(null);
+    setSavingKey(true);
+    try {
+      const check = await useAppStore.getState().testProvider('aiapbot', { apiKey: trimmed });
+      if (!check.ok) {
+        setKeyError(formatUserError(check.message || mc.keyEmptyError, locale));
+        return;
+      }
+      await saveProvider({ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, apiKey: trimmed });
+      await useAppStore.getState().refreshModels({ refresh: true, manual: true });
+      setAiapbotKeyInput('');
+      setAiapbotKeySaved(true);
+      pushToast(mc.keySavedReady, 'success');
+    } catch (err) {
+      setKeyError(formatUserError(err, locale));
+    } finally {
+      setSavingKey(false);
+    }
+  };
 
   const handleOpenDesignSignIn = async () => {
     setSignInInitiated(true);
@@ -211,7 +248,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
   };
 
   const handleContinueGenerate = async () => {
-    if (resuming || blocked) return;
+    if (resuming || blocked || maasLoadingModels) return;
     trackUiClick('provider_setup', 'continue_after_ready', {
       trigger: setupTrigger,
       hook_id: 'provider_setup_gate',
@@ -249,7 +286,10 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
         const prompt = pendingAction.draft.content;
         const project = await createProject({
           name: prompt.replace(/\s+/g, ' ').slice(0, 18) || t.app.newProject,
-          kind: 'short-drama', aspectRatio: '9:16', description: prompt, initialPrompt: prompt,
+          kind: 'short-drama',
+          aspectRatio: (pendingAction.kind === 'home-launch' ? pendingAction.aspectRatio : undefined) ?? useAppStore.getState().defaultAspectRatio,
+          description: prompt,
+          initialPrompt: prompt,
           draftId: home ? pendingAction.draftId : undefined,
         });
         destination = { projectId: project.id, canvasId: project.activeCanvasId };
@@ -380,20 +420,20 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
       }}
       className="otv-modal otv-setup-modal"
       testId="provider-setup-modal"
-      busy={resuming}
+      busy={resuming || savingKey}
     >
         <div className="otv-modal-header otv-setup-header">
           <div className="otv-setup-header-text">
             <ModalTitle id="provider-setup-title" className="otv-modal-title otv-setup-title">
               {maasOnly && !ready
                 ? mc.setupTitle
-                : providerName && !isSignedIn
+                : providerName && !ready
                 ? isZh ? `请配置${ark ? '火山方舟（Volcengine Ark）' : providerName} API Key` : `Set up your ${providerName} API key`
                 : modalTitle}
             </ModalTitle>
             <p className="otv-setup-subtitle">{maasOnly && !ready
               ? mc.setupSubtitle
-              : providerName && !isSignedIn
+              : providerName && !ready
               ? isZh ? `${targetSummary}的参数已保留。请在模型供应商设置中启用该渠道并填写密钥，再运行原节点。`
                 : `Your settings for ${targetSummary} are saved. Enable the provider and add its key, then retry.`
               : ready && blocked
@@ -407,7 +447,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             type="button"
             variant="ghost"
             size="sm"
-            disabled={resuming}
+            disabled={resuming || savingKey}
             aria-label={t.app.close}
             icon={<RiCloseLine size={16} aria-hidden="true" />}
             onClick={dismissWithTracking}
@@ -419,7 +459,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             <div className="otv-setup-ready" data-testid="provider-setup-ready">
               <div className="otv-setup-ready-account">
                 <span className="otv-badge otv-badge-success">
-                  {isSignedIn ? t.app.signedIn : t.app.localKeys}
+                  {isSignedIn ? t.app.signedIn : maasOnly ? mc.accountReadyBadge : t.app.localKeys}
                 </span>
                 <strong className="otv-setup-ready-name">
                   {isSignedIn && (accountStatus?.displayName || accountStatus?.email || 'OpenDesign Cloud')}
@@ -438,13 +478,29 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                     {t.agentFeedback.reloadModels}
                   </Button>
                 )}
+                {maasOnly && blocked && !loadingModels && !changed && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    disabled={resuming}
+                    onClick={() => {
+                      if (pendingAction?.kind === 'home-launch') watchHomeSetup(useAppStore.getState().modal);
+                      else if (pendingAction?.kind !== 'agent-message') closeModal();
+                      openSettings('providers');
+                    }}
+                    data-testid="provider-setup-reconfigure-key-btn"
+                  >
+                    <span>{mc.configureKey}</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="primary"
                   size="md"
-                  loading={resuming || loadingModels}
-                  aria-busy={resuming || loadingModels}
-                  disabled={blocked || resuming}
+                  loading={resuming || loadingModels || maasLoadingModels}
+                  aria-busy={resuming || loadingModels || maasLoadingModels}
+                  disabled={blocked || resuming || maasLoadingModels}
                   onClick={() => void handleContinueGenerate()}
                   data-testid="provider-setup-continue-btn"
                 >
@@ -471,6 +527,48 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
             </div>
           ) : (
             <>
+              {maasOnly && (
+                <form
+                  className="otv-setup-primary"
+                  data-testid="provider-setup-inline-key-form"
+                  onSubmit={(e) => void handleSaveInlineAiapbotKey(e)}
+                >
+                  <div className="otv-setup-primary-actions">
+                    <input
+                      type="password"
+                      className="otv-input"
+                      autoComplete="off"
+                      aria-label={mc.inlineKeyLabel}
+                      placeholder={mc.inlineKeyPlaceholder}
+                      value={aiapbotKeyInput}
+                      disabled={savingKey}
+                      onChange={(e) => {
+                        setAiapbotKeyInput(e.target.value);
+                        if (keyError) setKeyError(null);
+                      }}
+                      data-testid="provider-setup-aiapbot-key-input"
+                    />
+                    {keyError && (
+                      <p className="otv-setup-alt-sub" role="alert" style={{ color: 'var(--otv-danger)' }}>
+                        {keyError}
+                      </p>
+                    )}
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="md"
+                      className="w-full"
+                      loading={savingKey}
+                      disabled={savingKey}
+                      data-testid="provider-setup-save-key-btn"
+                    >
+                      <span>{savingKey ? mc.savingKey : mc.saveAndContinue}</span>
+                    </Button>
+                    <p className="otv-setup-primary-hint">{mc.setupHint}</p>
+                  </div>
+                </form>
+              )}
+
               {/* Primary Path: OpenDesign Account (flat on modal surface, no nested box) */}
               {!keyOnlyProvider && <div
                 className="otv-setup-primary"
@@ -516,18 +614,21 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                 <div className="otv-setup-alt-row" data-testid="provider-setup-byok-card">
                   <div className="otv-setup-alt-info">
                     <span className="otv-setup-alt-title">
-                      {isZh ? '自带 API Key（BYOK）' : 'Bring Your Own Key (BYOK)'}
+                      {maasOnly ? mc.openAdvancedProviders : isZh ? '自带 API Key（BYOK）' : 'Bring Your Own Key (BYOK)'}
                     </span>
                     <p className="otv-setup-alt-sub">
-                      {isZh
-                        ? '密钥仅存本机，按所选模型商原价直连计费'
-                        : 'Keys stay on your machine; billed directly by your model provider'}
+                      {maasOnly
+                        ? mc.openAdvancedProvidersSub
+                        : isZh
+                          ? '密钥仅存本机，按所选模型商原价直连计费'
+                          : 'Keys stay on your machine; billed directly by your model provider'}
                     </p>
                   </div>
                   <Button
                     type="button"
                     variant="secondary"
                     size="sm"
+                    disabled={savingKey}
                     onClick={() => {
                       trackUiClick('provider_setup', 'open_byok', {
                         trigger: setupTrigger,
@@ -545,7 +646,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                   </Button>
                 </div>
 
-                {!keyOnlyProvider && showLocalH3Shortcut && (
+                {(!keyOnlyProvider || maasOnly) && showLocalH3Shortcut && (
                   <div className="otv-setup-alt-row">
                     <div className="otv-setup-alt-info">
                       <span className="otv-setup-alt-title">
@@ -561,6 +662,7 @@ export function ProviderSetupModal({ pendingAction }: ProviderSetupModalProps) {
                       type="button"
                       variant="ghost"
                       size="sm"
+                      disabled={savingKey}
                       onClick={() => {
                         trackUiClick('provider_setup', 'open_local_h3', {
                           trigger: setupTrigger,

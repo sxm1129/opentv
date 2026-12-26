@@ -989,8 +989,8 @@ export function AdaptStudio() {
     if (state.analysis.aspectRatio === '16:9' || state.analysis.aspectRatio === '9:16') {
       setAspectRatio(state.analysis.aspectRatio);
     }
-    setPreferences(wf?.videoModel && wf.imageModel && wf.audioModel ? {
-      videoModelMode: wf.videoModelMode, imageModel: wf.imageModel, videoModel: wf.videoModel, audioModel: wf.audioModel,
+    setPreferences(wf?.videoModel ? {
+      videoModelMode: wf.videoModelMode, imageModel: wf.imageModel ?? '', videoModel: wf.videoModel, audioModel: wf.audioModel ?? '',
       audioSyncMode: wf.audioSyncMode ?? 'tts', burnSubtitles: wf.burnSubtitles ?? false,
       directVideo: wf.directVideo, autoFilmReview: wf.autoFilmReview, autoRetake: wf.autoRetake,
     } : null);
@@ -1096,7 +1096,7 @@ export function AdaptStudio() {
     if (!analysis?.id) return;
     syncSessionUrl(analysis.id, activeRunId);
     refreshHistory();
-  }, [analysis?.id, activeRunId, draft?.adaptedTitle, workflow?.projectId]);
+  }, [analysis?.id, activeRunId, workflow?.projectId]);
 
   useEffect(() => {
     if (!draft?.analysisId || draft === cleanDraftRef.current) {
@@ -1108,7 +1108,7 @@ export function AdaptStudio() {
       if (!pendingSaveRef.current) return;
       pendingSaveRef.current = false;
       cleanDraftRef.current = draft;
-      void remakeApi.saveAdaptDraft(draft.analysisId, draft).catch(() => {});
+      void remakeApi.saveAdaptDraft(draft.analysisId, draft).then(() => refreshHistory()).catch(() => {});
     }, 800);
     return () => window.clearTimeout(timer);
   }, [draft]);
@@ -1209,7 +1209,7 @@ export function AdaptStudio() {
     ? draft.shots.map(s => s.durationSec) : undefined;
   const defaults = productionDefaults(catalog, draft?.recommendedVideoModel);
   // Defaults are applied when creating a new draft. Older sessions didn't opt into video review.
-  const chosen = preferences ?? {
+  const chosen = preferences ? { ...preferences, imageModel: preferences.imageModel || defaults.imageModel, audioModel: preferences.audioModel || defaults.audioModel } : {
     ...defaults, videoModelMode: draft?.videoModelMode, videoModel: draft?.recommendedVideoModel || defaults.videoModel,
     autoFilmReview: workflow ? workflow.autoFilmReview === true : Boolean(draft?.videoModelMode),
     autoRetake: workflow?.autoFilmReview === true && workflow.autoRetake === true,
@@ -1266,6 +1266,7 @@ export function AdaptStudio() {
       await videoLink.prepare();
       return;
     }
+    const reqToken = ++sessionRequestRef.current;
     setAnalyzing(true);
     setAnalyzeError(null);
     setLiveAction(true);
@@ -1294,15 +1295,14 @@ export function AdaptStudio() {
       } else {
         return;
       }
+      if (reqToken !== sessionRequestRef.current) return;
       const res = result.analysis;
       if (result.reused) {
         pushToast(t.reusedToast, 'info');
-        // A reused source may already have adaptations; the full record brings them along.
         const outcome = await openSession(res.id, { landing: 'source', silent: true });
         if (outcome === 'opened') clearSourceDraft(draftStore, sourceDraft);
         if (outcome !== 'failed') return;
       }
-      sessionRequestRef.current += 1;
       setAnalysis(res);
       adoptDraft(null);
       setWorkflow(null);

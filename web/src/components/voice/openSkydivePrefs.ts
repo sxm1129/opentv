@@ -1,3 +1,6 @@
+import { isArkProvider } from '../../../../shared/compatible-provider.ts';
+import { BLOCKED_EXTERNAL_PROVIDER_IDS, isExternalCloudModelPrefix } from '../../../../shared/maas-mode.ts';
+
 // Shared preference store and event bus keeping the OpenSkydive floating capsule
 // and SettingsCenter -> OpenSkydive page continuously synchronized.
 
@@ -143,6 +146,30 @@ export function formatShortVisionLabel(spec: string, models: VisionModelOption[]
     return parts[parts.length - 1] || spec;
   }
   return spec.split(':').pop() || spec;
+}
+
+export function sanitizeInitialVisionSpec(savedRaw: string | undefined, maasOnly: boolean): string {
+  const saved = savedRaw?.trim() ?? '';
+  if (!maasOnly) {
+    return saved || 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp';
+  }
+  if (!saved || saved.startsWith('amr:')) return '';
+  if (saved.startsWith('provider:')) {
+    const rest = saved.slice('provider:'.length);
+    const sep = rest.indexOf(':');
+    const providerId = (sep >= 0 ? rest.slice(0, sep) : rest).trim().toLowerCase();
+    const modelId = sep >= 0 ? rest.slice(sep + 1) : '';
+    if (
+      !providerId ||
+      BLOCKED_EXTERNAL_PROVIDER_IDS.has(providerId) ||
+      isArkProvider(providerId, '') ||
+      isExternalCloudModelPrefix(modelId)
+    ) {
+      return '';
+    }
+    return saved;
+  }
+  return /^(?:builtin-local|ollama|local):/i.test(saved) ? saved : '';
 }
 
 // Keep the original unprefixed keys, including the pre-rename position.

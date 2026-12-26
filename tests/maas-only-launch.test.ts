@@ -325,8 +325,9 @@ test('ProviderService in MaaS-only mode exposes only aiapbot + local, preserves 
   const fast = await providers.listModelsFast(100);
   assert.ok(fast.length > 0 && fast.every((m) => m.providerKind === 'aiapbot' && m.available === false));
 
-  // 10) Localized error display maps MaaS-only errors cleanly in ZH and EN
-  assert.match(formatUserError('External cloud provider "atlascloud" is disabled in MaaS-only mode. Use Aiapbot or a local provider.', 'zh-CN'), /MaaS-only/);
+  // 10) Localized error display maps MaaS-only errors cleanly in ZH and EN without engineering jargon
+  assert.match(formatUserError('External cloud provider "atlascloud" is disabled in MaaS-only mode. Use Aiapbot or a local provider.', 'zh-CN'), /外部云平台.*Aiapbot/);
+  assert.doesNotMatch(formatUserError('External cloud provider "atlascloud" is disabled in MaaS-only mode. Use Aiapbot or a local provider.', 'zh-CN'), /MaaS-only|当前上线版/);
   assert.match(formatUserError('Capability "text-to-music" is not yet available on the MaaS platform.', 'zh-CN'), /text-to-music/);
   assert.match(formatUserError('External account sign-in is disabled in MaaS-only mode. Configure your Aiapbot API key in Settings.', 'en-US'), /External account sign-in/);
 });
@@ -503,7 +504,7 @@ test('maasOnly closes residual runtime, freefall, checkRun, canvas availability,
     models: [], providers: aiapbotOnly, accountStatus: signedIn, modelsLoaded: true, modelsStatus: 'ready', modelWarnings: [], isZh: false,
   });
   assert.equal(blockedAvail.ready, false);
-  assert.match(blockedAvail.reason, /disabled in MaaS-only mode/);
+  assert.match(blockedAvail.reason, /external cloud provider is unavailable|Aiapbot/i);
   const catalogPending = evaluateCanvasNodeAvailability({
     forExecution: true,
     node: { id: 'v', type: 'video', position: { x: 0, y: 0 }, data: { label: 'V', nodeType: 'video', status: 'idle', model: 'lf/minimax-h3', providerId: 'aiapbot' } },

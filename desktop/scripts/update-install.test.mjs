@@ -757,7 +757,7 @@ export function installTests({ nsisFixture, readyFixture, readyOffer, tick, desk
     f.result.resolve({ isUpdateAvailable: true, updateInfo: { version: '0.1.4', minVersion: '0.1.3' } });
     await f.updates.check('scheduled');
     assert.match(f.dialogs[0].detail, /Applications/);
-    assert.ok(f.actions.some(action => action.endsWith('.dmg')));
+    assert.ok(f.actions.some(action => action === 'https://github.com/' + BRAND.repositorySlug + '/releases/latest'));
   });
 
   test('a test-channel build with Prod API uses the isolated consent profile', async t => {
@@ -831,7 +831,7 @@ test('an ineligible Mac still checks the mandatory floor without arming or downl
   });
   await updates.check('scheduled');
   assert.equal(updates.mandatory, true);
-  assert.deepEqual(prompts, [['0.1.4', false, 'https://releases.open-design.ai/opentv/desktop/stable/latest/' + BRAND.artifactPrefix + '-mac-' + process.arch + '.dmg']]);
+  assert.deepEqual(prompts, [['0.1.4', false, 'https://github.com/' + BRAND.repositorySlug + '/releases/latest']]);
   assert.equal(updates.staged, undefined);
 });
 

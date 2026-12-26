@@ -47,7 +47,8 @@ const toastUri = 'opentv-update://restart/' + toastId;
 // second-instance on NexuWin after a Notification Center click.
 const nexuWinArgv = ['C:\\Open TV\\OpenTV.exe', '--allow-file-access-from-files', '--source-app-id', '--', toastUri];
 
-const stable = 'https://releases.open-design.ai/opentv/desktop/stable/';
+const stable = 'https://github.com/' + BRAND.repositorySlug + '/releases/latest/download/';
+const stableManual = 'https://github.com/' + BRAND.repositorySlug + '/releases/latest', r2Test = 'https://releases.open-design.ai/opentv/desktop/test/';
 
 test('the packaged provider checks stable R2 feeds and resolves both Mac blockmaps', async () => {
   const { publish } = parse(await readFile(new URL('../electron-builder.yml', import.meta.url), 'utf8'));
@@ -538,12 +539,11 @@ for (const platform of ['linux', 'win32']) {
     const options = { platform, userData, env: { APPIMAGE: 'app', PORTABLE_EXECUTABLE_FILE: 'app.exe' } };
     const checked = ['load', 'check'];
     const prompt = [...checked, 'prompt 1.2.3'];
-    const installer = platform === 'win32' ? `${BRAND.artifactPrefix}-win-x64-setup.exe` : `${BRAND.artifactPrefix}-linux-x86_64.AppImage`;
-    assert.deepEqual(await simulate(options), [...prompt, stable + 'latest/' + installer]);
+    assert.deepEqual(await simulate(options), [...prompt, stableManual]);
     assert.deepEqual(await simulate({ ...options, choice: 'later' }), prompt);
     assert.deepEqual(await simulate({ ...options, choice: 'skip' }), prompt);
     assert.deepEqual(await simulate(options), checked);
-    assert.deepEqual(await simulate({ ...options, manual: true }), [...prompt, stable + 'latest/' + installer]);
+    assert.deepEqual(await simulate({ ...options, manual: true }), [...prompt, stableManual]);
     assert.deepEqual(await simulate(options), checked);
     assert.deepEqual(await simulate({ ...options, choice: 'later', version: '1.2.4' }),
       [...checked, 'prompt 1.2.4']);
@@ -1488,7 +1488,7 @@ describe('desktop update entry points', () => {
     assert.equal(fixture.checks, 1);
     t.mock.timers.tick(1000);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(fixture.actions, [stable + `latest/${BRAND.artifactPrefix}-win-x64-setup.exe`]);
+    assert.deepEqual(fixture.actions, [stableManual]);
     assert.equal(fixture.checks, 2);
   });
 
@@ -2466,7 +2466,7 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
 });
 
 test('redirects stay on the selected HTTPS channel, with flexible product names and strict payloads', () => {
-  assert.equal(feedUrl('test'), stable.replace('stable/', 'test/'));
+  assert.equal(feedUrl('test'), r2Test);
   assert.equal(trustedUpdateUrl(stable + 'latest.yml', 'test'), false);
   assert.equal(trustedUpdateUrl('https://releases-cn.open-design.ai/new/test/latest.yml', 'test'), true);
   for (const url of ['blob:https://releases.open-design.ai/test/', 'http://releases.open-design.ai/test/', 'https://releases.open-design.ai.invalid/test/',
@@ -2565,7 +2565,7 @@ test('NSIS requires concrete publisher names before enabling downloads', () => {
 test('manual installers use the packaged channel, Mac architecture and the available Windows installer', () => {
   for (const arch of ['x64', 'arm64']) {
     assert.equal(manualInstaller('test', 'darwin', arch), feedUrl('test') + `latest/${BRAND.artifactPrefix}-mac-` + arch + '.dmg');
-    assert.equal(manualInstaller('stable', 'win32', arch), stable + `latest/${BRAND.artifactPrefix}-win-x64-setup.exe`);
+    assert.equal(manualInstaller('stable', 'win32', arch), stableManual);
   }
 });
 

@@ -10,13 +10,13 @@ export const mainBrand = {
     const source = fileURLToPath(new URL('../../shared/brand.ts', import.meta.url));
     builder.onLoad({ filter: /[\\/]brand\.ts$/ }, ({ path }) => {
       if (path !== source) return;
-      const { displayName, artifactPrefix, internal, legacy } = brand.BRAND;
+      const { displayName, artifactPrefix, repositorySlug, internal, legacy } = brand.BRAND;
       const { macBundleBaseName, macExecutableName, winExecutableName, linuxExecutableName, sentryReleasePrefix, profileName, candidateProfileName } = internal;
       const { displayNames, macBundleNames } = legacy;
       const constants = {
         ...brand,
         BRAND: {
-          displayName, artifactPrefix,
+          displayName, artifactPrefix, repositorySlug,
           internal: { macBundleBaseName, macExecutableName, winExecutableName, linuxExecutableName, sentryReleasePrefix, profileName, candidateProfileName },
           legacy: { displayNames, macBundleNames },
         },

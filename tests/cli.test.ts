@@ -950,9 +950,10 @@ describe('OpenDesign TV CLI (opentv)', () => {
     assert.ok(compareSemver('0.2.0', '0.1.1') > 0);
     assert.ok(compareSemver('0.1.1', '0.1.1-beta.1') > 0);
     assert.equal(compareSemver('v0.1.1', '0.1.1'), 0);
-    assert.ok(getDesktopDownloadUrl('darwin', 'arm64').endsWith(BRAND.artifactPrefix + '-mac-arm64.dmg'));
-    assert.ok(getDesktopDownloadUrl('darwin', 'x64').endsWith(BRAND.artifactPrefix + '-mac-x64.dmg'));
-    assert.ok(getDesktopDownloadUrl('win32', 'x64').endsWith(BRAND.artifactPrefix + '-win-x64-setup.exe'));
+    assert.equal(getDesktopDownloadUrl('darwin', 'arm64'), `https://github.com/${BRAND.repositorySlug}/releases/latest`);
+    assert.ok(getDesktopDownloadUrl('darwin', 'arm64', '0.2.0').endsWith(BRAND.artifactPrefix + '-0.2.0-mac-arm64.dmg'));
+    assert.ok(getDesktopDownloadUrl('darwin', 'x64', '0.2.0').endsWith(BRAND.artifactPrefix + '-0.2.0-mac-x64.dmg'));
+    assert.ok(getDesktopDownloadUrl('win32', 'x64', '0.2.0').endsWith(BRAND.artifactPrefix + '-0.2.0-win-x64-setup.exe'));
     assert.deepEqual(parseUpdateManifestYaml("version: 0.2.0\nreleaseDate: '2026-12-20T00:00:00Z'\n"), {
       version: '0.2.0',
       releaseDate: '2026-12-20T00:00:00Z',

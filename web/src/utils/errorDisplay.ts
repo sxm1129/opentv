@@ -217,6 +217,9 @@ export function formatUserError(
   if (aiapbotUnavailable) {
     return byokErrorCopy(locale).aiapbotModelUnavailable(aiapbotUnavailable[1] || 'Aiapbot');
   }
+  if (/upscale\s+requires\s+a\s+public\s+http:\/\/\s+or\s+https:\/\/\s+video_url/i.test(raw)) {
+    return byokErrorCopy(locale).aiapbotVideoUpscalePublicUrl;
+  }
   if (/disabled in MaaS-only mode/i.test(raw)) {
     return /account sign-in/i.test(raw)
       ? byokErrorCopy(locale).maasAccountDisabled
@@ -251,7 +254,7 @@ export function formatUserError(
   }
   if (/no\s+provider\s+is\s+enabled|provider\s+"[^"]+"\s+(not\s+found|is\s+missing|is\s+disabled)|unsupported\s+provider\s+kind/i.test(raw)) {
     return isZh
-      ? '请先在「设置 → 模型服务」启用并配置可用的模型供应商'
+      ? '请先在「设置 → 模型供应商」启用并配置可用的模型供应商'
       : 'Enable and configure a model provider in Settings → Model Providers first.';
   }
 
@@ -443,7 +446,7 @@ export function formatUserError(
   if (byokProvider) {
     if (/\bHTTP\s*(401|403)\b|\berror\s*\(\s*(401|403)\s*\)|invalid\s*(api\s*)?key|unauthorized|authentication/i.test(raw)) {
       return isZh
-        ? `${byokProvider} API Key 无效或无权限，请在「设置 → 模型服务」核对`
+        ? `${byokProvider} API Key 无效或无权限，请在「设置 → 模型供应商」核对`
         : `Invalid or unauthorized ${byokProvider} API key. Check Settings → Model Providers.`;
     }
     return isZh

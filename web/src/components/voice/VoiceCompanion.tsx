@@ -7,7 +7,6 @@ import { getHost } from '../../host';
 import { getTranslations } from '../../i18n';
 import { canTryStreaming, connectStreamingAsr, encodeWav16k, SAMPLE_RATE_TARGET, openVoiceCapture, useVoiceInput } from './useVoiceInput';
 import { buildWorkspacePath, homeTabToPath } from '../../router/paths';
-import { isExternalCloudModelPrefix } from '@shared/maas-mode';
 import { canOpenExport, canvasKey, isCanvasDraftChecking, isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { maasCopy } from '../../i18n/maas';
 import {
@@ -30,6 +29,7 @@ import {
   formatShortVisionLabel,
   observeOpenSkydiveVisibility,
   readOpenSkydivePrefs,
+  sanitizeInitialVisionSpec,
   subscribeOpenSkydivePrefs,
   writeOpenSkydivePrefs,
 } from './openSkydivePrefs';
@@ -147,11 +147,9 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     isDesktopHost && initialPrefs.screenControl !== false ? 'dexter' : 'bridge',
   );
   const [freefallMode, setFreefallMode] = useState<FreefallMode>(initialPrefs.mode);
-  const [visionModelSpec, setVisionModelSpec] = useState<string>(() => {
-    const saved = initialPrefs.visionModelSpec?.trim() ?? '';
-    if (maasOnly) return (!saved || saved.startsWith('provider:opendesign-account:') || saved.startsWith('amr:') || isExternalCloudModelPrefix(saved.replace(/^provider:[^:]+:/, ''))) ? '' : saved;
-    return saved || 'provider:opendesign-account:opendesign:deepseek-v4-flash-vision-exp';
-  });
+  const [visionModelSpec, setVisionModelSpec] = useState<string>(() =>
+    sanitizeInitialVisionSpec(initialPrefs.visionModelSpec, maasOnly),
+  );
   const [customLocalUrl, setCustomLocalUrl] = useState<string>(initialPrefs.customLocalUrl);
   const [guideAnnotations, setGuideAnnotations] = useState<GuideAnnotation[]>([]);
   const [guideAnswer, setGuideAnswer] = useState<string | null>(null);

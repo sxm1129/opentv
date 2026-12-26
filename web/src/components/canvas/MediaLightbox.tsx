@@ -34,6 +34,11 @@ export const MediaLightbox: React.FC = () => {
         e.preventDefault();
         e.stopPropagation();
         setPayload(null);
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace' || e.code === 'Space' || ((e.metaKey || e.ctrlKey) && ['c', 'v', 'd', 'z', 'y'].includes(e.key.toLowerCase()))) {
+        if (e.key === 'Delete' || e.key === 'Backspace') e.preventDefault();
+        e.stopPropagation();
       }
     };
     window.addEventListener('keydown', onKey, true);

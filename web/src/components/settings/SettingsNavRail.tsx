@@ -17,8 +17,9 @@ import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import { Menu } from 'open-design-ui/menu';
+import { maasCopy } from '../../i18n/maas';
 import { settingsNavFor } from '../../i18n/settings-nav';
-import { useAppStore, type SettingsSection } from '../../store/useAppStore';
+import { isMaasOnly, useAppStore, type SettingsSection } from '../../store/useAppStore';
 
 type NavGroupKey = 'personal' | 'modelsConnections' | 'preferences' | 'resources';
 
@@ -78,11 +79,17 @@ interface SettingsNavRailProps {
 
 export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onClose }: SettingsNavRailProps) {
   const locale = useAppStore((s) => s.locale);
+  const maasOnly = useAppStore(isMaasOnly);
+  const mc = maasCopy(locale);
   const voiceEnabled = useAppStore(s => s.runtimeConfig.killSwitches?.openSkydive !== false);
   const t = useMemo(() => settingsNavFor(locale === 'zh-CN' ? 'zh-CN' : 'en-US', windowsUpdates),
     [locale, windowsUpdates]);
   const [navSearch, setNavSearch] = useState('');
   const navSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const navItems = useMemo(
+    () => (maasOnly ? { ...t.nav.items, account: mc.accountTitle, usage: mc.usageTitle } : t.nav.items),
+    [t, maasOnly, mc],
+  );
 
   const filteredGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
@@ -96,13 +103,13 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
       return {
         ...g,
         items: g.items.filter((item) => {
-          const label = t.nav.items[item.id].toLowerCase();
+          const label = navItems[item.id].toLowerCase();
           const keywords = t.nav.keywords[item.id].toLowerCase();
           return label.includes(q) || keywords.includes(q);
         }),
       };
     }).filter((g) => g.items.length > 0);
-  }, [navSearch, t, voiceEnabled]);
+  }, [navSearch, t, voiceEnabled, navItems]);
 
   const clearNavSearch = () => {
     setNavSearch('');
@@ -152,7 +159,7 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
                     icon={<Icon size={14} aria-hidden="true" />}
                     data-testid={item.testId ?? `settings-nav-${item.id}`}
                   >
-                    {t.nav.items[item.id]}
+                    {navItems[item.id]}
                   </Menu.Item>
                 );
               })}

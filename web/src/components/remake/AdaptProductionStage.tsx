@@ -33,7 +33,7 @@ import { useI18n } from '../../store/useI18n';
 import { useAppStore } from '../../store/useAppStore';
 import { isContentSafetyError } from '../../utils/errorDisplay';
 import { videoOrders } from '../../i18n/video-orders';
-import { ProductionSettings, useProductionModels } from './ProductionSettings';
+import { ProductionSettings, requiresDirect, useProductionModels } from './ProductionSettings';
 import { isNodeDone, nodePrimaryAssetUrl, ShotOrderChoice, shotRecoveries, switchedOrderError, switchedShotOrder, type ShotRecovery } from './ShotOrderChoice';
 
 interface AdaptProductionStageProps {
@@ -632,7 +632,7 @@ export function AdaptProductionStage({
   const chooseFrame = (number: number, choice: FrameChoice, correction?: string) => {
     if (!canvas || cancelling) return;
     if (!busy) return runFrame(number, choice, canvas, correction);
-    const scope = displayedAccount?.accountScope;
+    const scope = displayedAccount?.signedIn ? displayedAccount.accountScope : 'local';
     const snapshot = frameSnapshot(canvas, number);
     if (!scope || !batchId || !snapshot) return;
     setFrameQueue(prev => prev.some(item => item.number === number) ? prev :
@@ -1119,7 +1119,7 @@ export function AdaptProductionStage({
               vidNode?.data.errorMessage?.includes('still pending confirmation');
             const policyHold = needsRevision(errNode);
             const queued = frameQueue.find(item => item.number === num);
-            const canQueue = Boolean(batchId && displayedAccount?.accountScope && !cancelling && !isRunning &&
+            const canQueue = Boolean(batchId && (!displayedAccount?.signedIn || displayedAccount.accountScope) && !cancelling && !isRunning &&
               held && canvas && frameSnapshot(canvas, num));
             const waiting = held || redrawn;
             const editKey = num + '/' + review?.frameId + '/' + review?.key;
@@ -1143,10 +1143,9 @@ export function AdaptProductionStage({
             const currentVideoModel = vidNode?.data.model ?? '';
             const clipSec = vidNode?.data.outputAssets?.[0]?.durationSec;
             const displaySec = clipSec ? Math.round(clipSec * 10) / 10 : vidNode?.data.durationSec ?? shot.durationSec;
-            const fallbackVideoModel = currentVideoModel.includes('magi-2')
-              ? 'opendesign:happywan'
-              : 'opendesign:magi-2';
-            const fallbackVideoLabel = fallbackVideoModel.includes('magi-2') ? 'MAGI-2' : 'HappyWan';
+            const altVideo = catalog.videoModel.find(m => m.available !== false && m.id !== currentVideoModel && (direct ? supportsDirectVideo(m) : !requiresDirect(m)) && (!vidNode?.data.providerId || m.providerId === vidNode.data.providerId));
+            const fallbackVideoModel = altVideo?.id ?? '';
+            const fallbackVideoLabel = altVideo ? (altVideo.displayName || altVideo.name) : '';
 
             return (
               <article
@@ -1336,7 +1335,7 @@ export function AdaptProductionStage({
                         >
                           重试这一镜
                         </Button>
-                        {!settings.videoModelMode && !shot.lines && errNode.id === vidNode?.id && catalog.videoModel.some(m => m.id === fallbackVideoModel) && (
+                        {!settings.videoModelMode && !shot.lines && errNode.id === vidNode?.id && Boolean(altVideo) && (
                           <Button
                             type="button"
                             variant="ghost"

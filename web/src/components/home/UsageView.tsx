@@ -11,12 +11,15 @@ import RiVipDiamondLine from 'open-design-ui/icons/vip-diamond-line';
 import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
 import { useNavigate } from 'react-router';
 import type { UsageAnalyticsSummary, UsageCostSources } from '@shared/types';
+import { aiapbotProviderReady } from '@shared/aiapbot-models';
+import { maasCopy } from '../../i18n/maas';
 import { buildWorkspacePath } from '../../router/paths';
-import { showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
+import { isMaasOnly, showPricing, planLabel as selectPlan, useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { selectUsageProjects } from '../../utils/usageProjectList';
 import { Button } from 'open-design-ui/button';
+import { AiapbotPortalLink } from '../common/AiapbotPortalLink';
 import { HostedBillingSummary } from '../common/HostedBillingSummary';
 import { LazyStyle } from '../common/LazyStyle';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -85,6 +88,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
+  const maasOnly = useAppStore(isMaasOnly);
+  const mc = maasCopy(locale);
+  const providers = useAppStore((s) => s.providers);
+  const aiapbotReady = providers.some(aiapbotProviderReady);
   const usageAnalytics = useAppStore((s) => s.usageAnalytics);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const projects = useAppStore((s) => s.projects);
@@ -94,6 +101,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   const selectOpenDesignWorkspace = useAppStore((s) => s.selectOpenDesignWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
   const openModal = useAppStore((s) => s.openModal);
+  const openSettings = useAppStore((s) => s.openSettings);
   const [cloudBusy, setCloudBusy] = useState(false);
 
   useEffect(() => {
@@ -119,24 +127,27 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
   };
 
   const modalityEntries = Object.entries(summary.byModality).sort(
-    (a, b) => b[1].costUsd - a[1].costUsd,
+    (a, b) => (maasOnly ? b[1].count - a[1].count : b[1].costUsd - a[1].costUsd),
   );
   const modalityTotalCost = modalityEntries.reduce((acc, [, s]) => acc + s.costUsd, 0);
+  const modalityTotalRuns = modalityEntries.reduce((acc, [, s]) => acc + s.count, 0);
+  const activeProjectsCount = summary.byProject.filter((p) => p.generations > 0).length;
 
   const [projectQuery, setProjectQuery] = useState('');
   const [hideZero, setHideZero] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const projectList = useMemo(
-    () => selectUsageProjects(summary.byProject, { query: projectQuery, hideZero, expanded }),
-    [summary.byProject, projectQuery, hideZero, expanded],
+    () => selectUsageProjects(summary.byProject, { query: projectQuery, hideZero, expanded, byRuns: maasOnly }),
+    [summary.byProject, projectQuery, hideZero, expanded, maasOnly],
   );
 
-  const aggregatedModels = useMemo(
-    () => aggregateUsageModels(summary.byModel, summary.byModelModality, modelLookup, isZh),
-    [summary.byModel, summary.byModelModality, modelLookup, isZh],
-  );
+  const aggregatedModels = useMemo(() => {
+    const list = aggregateUsageModels(summary.byModel, summary.byModelModality, modelLookup, isZh);
+    return maasOnly ? [...list].sort((a, b) => b.count - a.count) : list;
+  }, [summary.byModel, summary.byModelModality, modelLookup, isZh, maasOnly]);
   const topModels = aggregatedModels.slice(0, 10);
   const maxModelCost = topModels.reduce((m, r) => Math.max(m, r.costUsd), 0);
+  const maxModelRuns = topModels.reduce((m, r) => Math.max(m, r.count), 0);
 
   const pricing = useAppStore(showPricing);
   const scope = formatWorkspaceScope(accountStatus, isZh);
@@ -179,8 +190,8 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
       {!embedded && (
         <div className="otv-page-header" data-testid="usage-page-header">
           <div className="otv-page-header-copy">
-            <h1 className="otv-page-title">{t.usage.title}</h1>
-            <p className="otv-page-subtitle">{t.usage.subtitle}</p>
+            <h1 className="otv-page-title">{maasOnly ? mc.usageTitle : t.usage.title}</h1>
+            <p className="otv-page-subtitle">{maasOnly ? mc.usageSubtitle : t.usage.subtitle}</p>
           </div>
           <div className="otv-page-header-actions" data-testid="usage-header-actions">
             {pricing && (
@@ -358,7 +369,55 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
         </section>
       )}
 
-      {/* Top Executive KPI Strip + Black-Card Savings Pass */}
+      {/* Top Executive KPI Strip + Portal / Savings Card */}
+      {maasOnly ? (
+        <div className="otv-usage-top-grid">
+          <div className="otv-kpi-strip" data-testid="usage-maas-kpi-strip">
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">{mc.usageRunsLabel}</span>
+              <div className="otv-kpi-value" data-testid="usage-maas-total-runs">
+                {summary.totalGenerations}
+              </div>
+              <span className="otv-kpi-sub">{mc.usageRunsSub}</span>
+            </div>
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">{mc.usageActiveProjectsLabel}</span>
+              <div className="otv-kpi-value">{activeProjectsCount}</div>
+              <span className="otv-kpi-sub">{mc.usageActiveProjectsSub}</span>
+            </div>
+            <div className="otv-kpi-cell">
+              <span className="otv-kpi-label">{mc.usageModalitiesLabel}</span>
+              <div className="otv-kpi-value">{modalityEntries.length}</div>
+              <span className="otv-kpi-sub">{mc.usageModalitiesSub}</span>
+            </div>
+          </div>
+
+          <section className="otv-modality-panel" data-testid="usage-maas-portal-card">
+            <div className="otv-section-head">
+              <h2 className="otv-section-title">
+                <RiWallet3Line size={14} aria-hidden="true" />
+                <span>{mc.usageBillingTitle}</span>
+              </h2>
+              <span className={aiapbotReady ? 'otv-badge otv-badge-success' : 'otv-badge'}>
+                {aiapbotReady ? mc.accountReadyBadge : mc.accountMissingBadge}
+              </span>
+            </div>
+            <p className="otv-kpi-sub" style={{ margin: 0 }}>{mc.usageBillingDesc}</p>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 'var(--od-space-10)' }}>
+              <AiapbotPortalLink />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="usage-maas-configure-key-btn"
+                onClick={() => openSettings('providers')}
+              >
+                <span>{mc.configureKey}</span>
+              </Button>
+            </div>
+          </section>
+        </div>
+      ) : (
       <div className="otv-usage-top-grid">
         <div className="otv-kpi-strip">
           <div className="otv-kpi-cell">
@@ -423,11 +482,12 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           </div>
         </div>
       </div>
+      )}
 
       {/* Modality Distribution — Segmented Proportion Bar + Clean Legend */}
       <section className="otv-modality-panel">
         <div className="otv-section-head">
-          <h2 className="otv-section-title">{t.usage.byModality}</h2>
+          <h2 className="otv-section-title">{maasOnly ? mc.usageByModality : t.usage.byModality}</h2>
           {modalityEntries.length > 0 && (
             <span className="otv-section-meta">
               {isZh
@@ -443,9 +503,11 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           <>
             <div className="otv-modality-track" aria-hidden="true">
               {modalityEntries.map(([mod, stats], idx) => {
+                const denom = maasOnly ? modalityTotalRuns : modalityTotalCost;
+                const value = maasOnly ? stats.count : stats.costUsd;
                 const share =
-                  modalityTotalCost > 0
-                    ? Math.max((stats.costUsd / modalityTotalCost) * 100, 1.5)
+                  denom > 0
+                    ? Math.max((value / denom) * 100, 1.5)
                     : 100 / modalityEntries.length;
                 return (
                   <div
@@ -462,11 +524,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
             <div className="otv-modality-legend">
               {modalityEntries.map(([mod, stats], idx) => {
-                const details = costDetails(stats, stats.costUsd, isZh);
-                const pct =
-                  modalityTotalCost > 0
-                    ? ((stats.costUsd / modalityTotalCost) * 100).toFixed(1)
-                    : '0.0';
+                const details = maasOnly ? '' : costDetails(stats, stats.costUsd, isZh);
+                const denom = maasOnly ? modalityTotalRuns : modalityTotalCost;
+                const value = maasOnly ? stats.count : stats.costUsd;
+                const pct = denom > 0 ? ((value / denom) * 100).toFixed(1) : '0.0';
                 return (
                   <div key={mod} className="otv-modality-item">
                     <div className="otv-modality-item-head">
@@ -479,10 +540,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                       <span>{formatModalityLabel(mod, isZh)}</span>
                     </div>
                     <div className="otv-modality-item-val">
-                      {localCost(stats.costUsd, stats)}
+                      {maasOnly ? mc.usageRunsUnit(stats.count) : localCost(stats.costUsd, stats)}
                     </div>
                     <div className="otv-modality-item-meta">
-                      {isZh ? `${stats.count} 次 · ${pct}%` : `${stats.count} runs · ${pct}%`}
+                      {maasOnly ? `${pct}%` : isZh ? `${stats.count} 次 · ${pct}%` : `${stats.count} runs · ${pct}%`}
                     </div>
                     {details && <div className="otv-modality-item-meta">{details}</div>}
                   </div>
@@ -495,9 +556,9 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
       {/* Hairline-Divided Spend Ledgers */}
       <div className="otv-grid-2">
-        <section className="otv-ledger-panel" aria-label={t.usage.byProject}>
+        <section className="otv-ledger-panel" aria-label={maasOnly ? mc.usageByProject : t.usage.byProject}>
           <div className="otv-section-head">
-            <h2 className="otv-section-title">{t.usage.byProject}</h2>
+            <h2 className="otv-section-title">{maasOnly ? mc.usageByProject : t.usage.byProject}</h2>
             {projectList.canExpand ? (
               <Button
                 variant="ghost"
@@ -544,7 +605,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     setExpanded(false);
                   }}
                 />
-                {t.usage.hideZeroCost}
+                {maasOnly ? mc.usageHideZeroRuns : t.usage.hideZeroCost}
               </label>
             </div>
           )}
@@ -553,13 +614,17 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
             <div className="otv-muted" role="status" style={{ fontSize: 'var(--od-text-sm)' }}>
               {!summary.byProject.length
                 ? t.usage.noData
-                : projectList.onlyZeroCost ? t.usage.zeroCostHidden : t.home.noMatches}
+                : projectList.onlyZeroCost
+                  ? (maasOnly ? mc.usageZeroRunsHidden : t.usage.zeroCostHidden)
+                  : t.home.noMatches}
             </div>
           ) : (
             <div className="otv-ledger-list">
               {projectList.rows.map((row) => {
-                const details = costDetails(row, row.costUsd, isZh);
-                const ratio = projectList.maxCost > 0 ? (row.costUsd / projectList.maxCost) * 100 : 0;
+                const details = maasOnly ? '' : costDetails(row, row.costUsd, isZh);
+                const ratio = maasOnly
+                  ? (projectList.maxGenerations > 0 ? (row.generations / projectList.maxGenerations) * 100 : 0)
+                  : (projectList.maxCost > 0 ? (row.costUsd / projectList.maxCost) * 100 : 0);
                 return (
                   <Button variant="plain"
                     key={row.projectId}
@@ -596,7 +661,7 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                       {details && <span className="otv-kpi-sub">{details}</span>}
                     </div>
                     <div className="otv-ledger-right">
-                      <span className="otv-ledger-cost">{localCost(row.costUsd, row)}</span>
+                      {!maasOnly && <span className="otv-ledger-cost">{localCost(row.costUsd, row)}</span>}
                       <RiArrowRightSLine size={14} className="otv-ledger-chevron" />
                     </div>
                   </Button>
@@ -608,9 +673,9 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
 
         <section className="otv-ledger-panel">
           <div className="otv-section-head">
-            <h2 className="otv-section-title">{t.usage.byModel}</h2>
+            <h2 className="otv-section-title">{maasOnly ? mc.usageByModel : t.usage.byModel}</h2>
             <span className="otv-section-meta">
-              {isZh ? '按预估成本排序' : 'Ranked by estimated cost'}
+              {maasOnly ? mc.usageRankedByRuns : isZh ? '按预估成本排序' : 'Ranked by estimated cost'}
             </span>
           </div>
 
@@ -619,8 +684,10 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
           ) : (
             <div className="otv-ledger-list">
               {topModels.map((m) => {
-                const details = costDetails(m, m.costUsd, isZh);
-                const ratio = maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0;
+                const details = maasOnly ? '' : costDetails(m, m.costUsd, isZh);
+                const ratio = maasOnly
+                  ? (maxModelRuns > 0 ? (m.count / maxModelRuns) * 100 : 0)
+                  : (maxModelCost > 0 ? (m.costUsd / maxModelCost) * 100 : 0);
                 return (
                   <div key={m.key} className="otv-ledger-row" title={m.modelIds.join(', ')}>
                     <div className="otv-ledger-main">
@@ -640,9 +707,9 @@ export function UsageView({ embedded = false }: { embedded?: boolean }) {
                     </div>
                     <div className="otv-ledger-right">
                       <span className="otv-ledger-count">
-                        {isZh ? `${m.count} 次` : `${m.count}x`}
+                        {maasOnly ? mc.usageRunsUnit(m.count) : isZh ? `${m.count} 次` : `${m.count}x`}
                       </span>
-                      <span className="otv-ledger-cost">{localCost(m.costUsd, m)}</span>
+                      {!maasOnly && <span className="otv-ledger-cost">{localCost(m.costUsd, m)}</span>}
                     </div>
                   </div>
                 );

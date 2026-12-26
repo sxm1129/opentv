@@ -146,7 +146,7 @@ test('dispatch follows returned run IDs and only rehearses stable upgrades', () 
     });
   const ghOnly = run('stable');
   assert.equal(ghOnly.status, 0, ghOnly.stderr);
-  assert.match(ghOnly.stderr, /ref=v0\.1\.4 .*inputs\[update_channel\]=none.*inputs\[include_mac_x64\]=true.*inputs\[include_windows\]=false/);
+  assert.match(ghOnly.stderr, /ref=v0\.1\.4 .*inputs\[update_channel\]=stable.*inputs\[include_mac_x64\]=true.*inputs\[include_windows\]=false/);
   assert.doesNotMatch(ghOnly.stderr, /install-check/);
   const r2Upper = run('stable', '0', 'false', '', 'R2');
   assert.equal(r2Upper.status, 0, r2Upper.stderr);

@@ -1,5 +1,6 @@
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { use } from 'react';
+import { buildExportTimeline } from '@/components/workbenches/videoeditor/timelineUtils';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
 import { useNodeRunAvailability } from './useMissingAccountModel';
@@ -1341,13 +1342,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       ...(safeModel ? { option_value: safeModel } : {}),
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
     });
-    updateNode(node.id, node.type === 'video' ? { ...patch, ...reconcileVideoAudioPatch(m) } : patch);
+    updateNode(node.id, node.type === 'video' ? { ...patch, ...reconcileVideoAudioPatch(m) } : patch, true, true);
     setOpenPop(null);
   };
 
   const handleSelectMode = (modeId: string) => { if (maasOnly && (node.type === 'video' || node.type === 'image' || node.type === 'audio') && isMaasUnsupportedMode(modeId)) return;
     if (upscaler && modeId === 'upscale') {
-      updateNode(node.id, { mode: modeId });
+      updateNode(node.id, { mode: modeId }, true, true);
       setOpenPop(null);
       return;
     }
@@ -1371,7 +1372,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
       accountStatus,
       defaultModels: useAppStore.getState().userSettings.defaultModels, maasOnly,
     });
-    updateNode(node.id, patch);
+    updateNode(node.id, patch, true, true);
     const autoSwitchToast = buildModeSwitchAutoModelToast({
       nodeType: node.type,
       modeId: patch.mode ?? modeId,
@@ -1483,7 +1484,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
         uploaded.push(asset);
       }
       const prevInputs = node.data.inputAssets ?? [];
-      updateNode(node.id, { inputAssets: [...prevInputs, ...uploaded] });
+      updateNode(node.id, { inputAssets: [...prevInputs, ...uploaded] }, true, true);
       pushToast(isZh ? `已添加 ${uploaded.length} 个参考素材` : `Attached ${uploaded.length} asset(s)`, 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
@@ -1527,7 +1528,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           sizeBytes: a.sizeBytes,
           createdAt: a.createdAt,
         };
-        updateNode(node.id, { inputAssets: [...(node.data.inputAssets ?? []), assetRef] });
+        updateNode(node.id, { inputAssets: [...(node.data.inputAssets ?? []), assetRef] }, true, true);
       }
     }
 
@@ -1572,7 +1573,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
 
   const handleRun = () => {
     setOpenPop(null);
-    if (isRunning || runInFlightRef.current) return;
+    if (isRunning || stitching || runInFlightRef.current) return;
     if (mediaIssue) return pushToast(mediaIssue.message, 'warning');
     if (!nodeModelCheck.ready) return pushToast(nodeModelCheck.reason, 'warning');
     if (isRunBlocked) return;
@@ -1608,7 +1609,23 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     }
     runInFlightRef.current = true;
     if (node.type === 'editor') setStitching(true);
-    const task = node.type === 'editor' ? stitchCanvas({ nodeId: node.id }) : runNode(node.id);
+    const savedTl = node.type === 'editor' ? node.data.editorTimeline : undefined;
+    const task = node.type === 'editor'
+      ? savedTl?.clips?.some((c) => c.track === 'video')
+        ? (() => {
+            const compacted = buildExportTimeline(savedTl);
+            return stitchCanvas({
+              nodeId: node.id,
+              timeline: compacted,
+              aspectRatio: compacted.aspectRatio,
+              resolution: compacted.resolution,
+              fps: compacted.fps,
+              keepClipAudio: compacted.keepClipAudio,
+              burnSubtitles: compacted.burnSubtitles,
+            });
+          })()
+        : stitchCanvas({ nodeId: node.id })
+      : runNode(node.id);
     void Promise.resolve(task).finally(() => {
       runInFlightRef.current = false;
       if (node.type === 'editor') setStitching(false);
@@ -2318,21 +2335,30 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     const ar = tl?.aspectRatio ?? node.data.aspectRatio ?? '9:16';
     const res = (tl?.resolution ?? node.data.resolution ?? '720p').toUpperCase();
     const subCount = tl?.subtitles?.length ?? 0;
+    const hasSavedClips = Boolean(tl?.clips?.some((c) => c.track === 'video'));
     let clipCount = tl?.clips?.length ?? 0;
-    if (!tl && canvas) {
+    let visualCount = hasSavedClips ? 1 : 0;
+    let hasIncompleteVideo = false;
+    if (!hasSavedClips && canvas) {
       const upstreamIds = new Set(canvas.edges.filter((e) => e.target === node.id).map((e) => e.source));
       for (const up of canvas.nodes) {
         if (!upstreamIds.has(up.id)) continue;
+        const refs = up.data.outputAssets?.length ? up.data.outputAssets : up.data.inputAssets ?? [];
         if (up.type === 'video' || up.type === 'editor') {
-          const vids = (up.data.outputAssets ?? []).filter((a) => a.kind === 'video');
-          clipCount += vids.length || (up.data.outputAssets ?? []).filter((a) => a.kind === 'image').length;
+          const vids = refs.filter((a) => a.kind === 'video');
+          if (up.data.status === 'error' || vids.length === 0) hasIncompleteVideo = true;
+          visualCount += vids.length;
+          clipCount += vids.length || refs.filter((a) => a.kind === 'image').length;
         } else if (up.type === 'image' || up.type === 'stage3d') {
-          clipCount += (up.data.outputAssets ?? []).filter((a) => a.kind === 'image').length;
+          const imgs = refs.filter((a) => a.kind === 'image').length;
+          visualCount += imgs;
+          clipCount += imgs;
         } else if (up.type === 'audio') {
-          clipCount += (up.data.outputAssets ?? []).filter((a) => a.kind === 'audio').length;
+          clipCount += refs.filter((a) => a.kind === 'audio').length;
         }
       }
     }
+    const editorStitchDisabled = isRunning || stitching || Boolean(mediaIssue) || (!hasSavedClips && (visualCount === 0 || hasIncompleteVideo));
 
     return (
       <div
@@ -2366,10 +2392,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                 variant="secondary"
                 size="xs"
                 data-testid="dock-run-btn"
+                disabled={editorStitchDisabled}
                 title={mediaIssue?.message ?? (!nodeModelCheck.ready ? nodeModelCheck.reason : undefined)}
                 loading={isRunning || stitching}
                 icon={isRunning || stitching ? undefined : <RiMovie2Line size={12} aria-hidden="true" />}
-                onClick={handleRun}
+                onClick={() => { if (!editorStitchDisabled) handleRun(); }}
               >
                 <span>{isZh ? '直接合成' : 'Quick Stitch'}</span>
               </Button>
@@ -3333,7 +3360,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                       model: target.id,
                       providerId: target.providerId,
                       ...reconciled,
-                    });
+                    }, true, true);
                   }}
                 >
                   {isZh
@@ -3711,13 +3738,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           upscaler={upscaler}
                           takeSpecsContent={takeSpecsNode}
                           allowedDurations={allowedDurations}
-                          onUpdateNode={(patch) => updateNode(node.id, patch)}
+                          onUpdateNode={(patch) => updateNode(node.id, patch, true, true)}
                           onSelectAspectRatio={(nextAspect) => {
                             const reconciled = reconcileDockParams(
                               { ...node.data, aspectRatio: nextAspect },
                               effectiveModel,
                             );
-                            updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
+                            updateNode(node.id, { aspectRatio: nextAspect, ...reconciled }, true, true);
                           }}
                         />
                       );
@@ -3741,13 +3768,13 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                           upscaleWarning={upscaleWarning}
                           upscaler={upscaler}
                           takeSpecsContent={takeSpecsNode}
-                          onUpdateNode={(patch) => updateNode(node.id, patch)}
+                          onUpdateNode={(patch) => updateNode(node.id, patch, true, true)}
                           onSelectAspectRatio={(nextAspect) => {
                             const reconciled = reconcileDockParams(
                               { ...node.data, aspectRatio: nextAspect },
                               effectiveModel,
                             );
-                            updateNode(node.id, { aspectRatio: nextAspect, ...reconciled });
+                            updateNode(node.id, { aspectRatio: nextAspect, ...reconciled }, true, true);
                           }}
                         />
                       );
@@ -3807,7 +3834,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                                       type="button"
                                       variant="plain"
                                       className={cn('otv-chip', (node.data.durationSec ?? 5) === sec && 'active')}
-                                      onClick={() => updateNode(node.id, { durationSec: sec })}
+                                      onClick={() => updateNode(node.id, { durationSec: sec }, true, true)}
                                     >
                                       {sec}s
                                     </Button>
@@ -3838,7 +3865,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                                     type="button"
                                     variant="plain"
                                     className={cn('otv-chip', (node.data.audioTrackKind ?? 'voiceover') === tk.id && 'active')}
-                                    onClick={() => updateNode(node.id, { audioTrackKind: tk.id })}
+                                    onClick={() => updateNode(node.id, { audioTrackKind: tk.id }, true, true)}
                                   >
                                     {tk.label}
                                   </Button>
