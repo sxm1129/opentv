@@ -24,7 +24,7 @@ import {
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
 import { canonicalizeAudioRequest, canonicalizeImageMode, isModelAvailable, modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
 import type { DnsResolver } from '../net/public-ip.ts'; import {
-  AiapbotPortalError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody, downloadResult,
+  AiapbotPortalError, AiapbotResultHostError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody, downloadResult,
   errorText, httpError, imageBuffers, inferMediaMime, raceAbort, readBoundedBytes, readBoundedJson, readBoundedText,
   readId, readJson, readStatus, readVideoUrl, redactAiapbotError, submitSignal, type AiapbotFetch,
 } from './aiapbot-http.ts';
@@ -325,43 +325,39 @@ export async function videoFromSuccess(
   signal: AbortSignal,
   prompt?: string, env?: Readonly<Record<string, string | undefined>>,
 ): Promise<Buffer> {
+  const checked = async (buffer: Buffer) => { await validateVideo(buffer, signal); return buffer; };
   const direct = readVideoUrl(body);
+  let directError: AiapbotResultHostError | undefined;
   if (direct) {
-    const downloaded = await downloadResult(request, direct, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
-    await validateVideo(downloaded.buffer, signal);
-    return downloaded.buffer;
+    try {
+      const downloaded = await downloadResult(request, direct, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
+      return await checked(downloaded.buffer);
+    } catch (error) {
+      if (!(error instanceof AiapbotResultHostError) || !error.dnsBlocked) throw error;
+      directError = error;
+    }
   }
   const resultUrl = `${baseUrl}/video/jobs/${encodeURIComponent(id)}/result`;
-  const response = await (request ?? fetch)(resultUrl, {
-    method: 'GET',
-    headers: aiapbotHeaders(apiKey),
-    redirect: 'manual',
-    signal,
-  });
+  const response = await (request ?? fetch)(resultUrl, { method: 'GET', headers: aiapbotHeaders(apiKey), redirect: 'manual', signal });
   if (response.status >= 300 && response.status < 400) {
     const location = response.headers.get('location');
     await cancelResponseBody(response);
     if (!location) throw new Error('Aiapbot result URL must be a public https address.');
     let nextUrl: string;
     try { nextUrl = new URL(location, resultUrl).href; } catch { throw new Error('Aiapbot result URL must be a public https address.'); }
-    const downloaded = await downloadResult(request, nextUrl, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
-    await validateVideo(downloaded.buffer, signal);
-    return downloaded.buffer;
+    return checked((await downloadResult(request, nextUrl, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env)).buffer);
   }
   if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(id); }
-  if (!response.ok) throw httpError(response.status, await readBoundedText(response, signal), apiKey, prompt, id);
-  const type = response.headers.get('content-type') ?? '';
-  if (type.includes('json')) {
-    const json = await readBoundedJson(response, apiKey, signal, prompt);
-    const url = readVideoUrl(json);
-    if (!url) throw new Error('Aiapbot result did not include a video URL.');
-    const downloaded = await downloadResult(request, url, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
-    await validateVideo(downloaded.buffer, signal);
-    return downloaded.buffer;
+  if (!response.ok) {
+    if (directError) { await cancelResponseBody(response); throw directError; }
+    throw httpError(response.status, await readBoundedText(response, signal), apiKey, prompt, id);
   }
-  const buffer = await readBoundedBytes(response, SAFE_DOWNLOAD_LIMITS.video, signal);
-  await validateVideo(buffer, signal);
-  return buffer;
+  if ((response.headers.get('content-type') ?? '').includes('json')) {
+    const url = readVideoUrl(await readBoundedJson(response, apiKey, signal, prompt));
+    if (!url) throw directError ?? new Error('Aiapbot result did not include a video URL.');
+    return checked((await downloadResult(request, url, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env)).buffer);
+  }
+  return checked(await readBoundedBytes(response, SAFE_DOWNLOAD_LIMITS.video, signal));
 }
 
 export async function generateAiapbotVideo(

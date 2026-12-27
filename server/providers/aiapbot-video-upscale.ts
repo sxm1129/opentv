@@ -23,7 +23,7 @@ import {
   aiapbotHeaders,
   assertNotFakeIpGateway,
   cancelResponseBody,
-  hasActiveEnvProxy,
+  effectiveProxyEnv,
   httpError,
   readBoundedText,
   readId,
@@ -31,7 +31,6 @@ import {
   submitSignal,
   type AiapbotFetch,
 } from './aiapbot-http.ts';
-import { proxyOptions } from './compatible-proxy.ts';
 import { createPinnedDispatcher, createProxyDispatcher, decodeBoundedBase64, type SafeFetchInit } from './safe-download.ts';
 import type { VideoGenerationRequest } from './store.ts';
 
@@ -155,19 +154,6 @@ interface SafeTargetUrl {
   proxyUri?: string;
   address?: string;
   family?: 4 | 6;
-}
-
-function effectiveProxyEnv(env?: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string | undefined>> | undefined {
-  if (hasActiveEnvProxy(env) || env?.NODE_USE_ENV_PROXY === '0') return env;
-  if (proxyOptions) {
-    return {
-      NODE_USE_ENV_PROXY: '1',
-      HTTP_PROXY: proxyOptions.httpProxy,
-      HTTPS_PROXY: proxyOptions.httpsProxy,
-      NO_PROXY: proxyOptions.noProxy,
-    };
-  }
-  return env;
 }
 
 async function assertSafeHttpsUrl(

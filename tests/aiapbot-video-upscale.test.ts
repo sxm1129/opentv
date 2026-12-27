@@ -760,3 +760,108 @@ test('R2 guards: WorkflowExecutor Scheme C missing local clip bypass and proxyOp
   await executor.runNode(project.id, canvas.id, 'down-v');
   assert.equal(seenSourceJobId, 'vid-maas-saved');
 });
+
+test('videoFromSuccess falls back to authenticated /result only on confirmed TUN Fake-IP (IPv4/IPv6)', async (t) => {
+  const { videoFromSuccess } = await import('../server/providers/aiapbot.ts');
+  const { AiapbotPortalError, AiapbotResultHostError } = await import('../server/providers/aiapbot-http.ts');
+  const { configureCompatibleProxy } = await import('../server/providers/compatible-proxy.ts');
+  const mp4Bytes = await tinyMp4();
+  const fakeIpDomainUrl = 'https://2134193360-amk.vod.cn-north-1.volcvideo.com/temp-volc.mp4';
+  const literalFakeIpUrl = 'https://198.18.0.177/temp-volc.mp4';
+  const signal = new AbortController().signal;
+  let lookupResult: Array<{ address: string; family: number }> = [{ address: '198.18.0.177', family: 4 }];
+  const lookupMock = mock.method(dns, 'lookup', async () => lookupResult);
+  t.after(() => lookupMock.mock.restore());
+
+  // 1. Public HTTPS domain hitting IPv4 or IPv6 Fake-IP (or dual-stack public IPv4 + Fake-IPv6) falls back cleanly to /result.
+  for (const addrs of [
+    [{ address: '198.18.0.177', family: 4 }],
+    [{ address: '123.125.18.69', family: 4 }, { address: 'fdfe:dcba:9876::7', family: 6 }],
+  ]) {
+    lookupResult = addrs;
+    let hitFakeIp = false;
+    let hitResult = false;
+    const okBuf = await videoFromSuccess(
+      async (url, init) => {
+        const href = String(url);
+        if (href === fakeIpDomainUrl) { hitFakeIp = true; throw new Error('must not contact Fake-IP'); }
+        if (href === `${AIAPBOT_BASE_URL}/video/jobs/vid-fb-1/result`) {
+          hitResult = true;
+          assert.equal(init?.redirect, 'manual');
+          assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${KEY}`);
+          return new Response(new Uint8Array(mp4Bytes), { status: 200, headers: { 'content-type': 'video/mp4' } });
+        }
+        throw new Error(`unexpected ${href}`);
+      },
+      AIAPBOT_BASE_URL,
+      'vid-fb-1',
+      { result_url: fakeIpDomainUrl },
+      KEY,
+      signal,
+    );
+    assert.equal(hitFakeIp, false);
+    assert.equal(hitResult, true);
+    assert.deepEqual(okBuf, mp4Bytes);
+  }
+  lookupResult = [{ address: '198.18.0.177', family: 4 }];
+
+  // 2. Literal IP, mixed Fake-IP + private IP, and proxyOptions mode MUST fail closed without hitting /result.
+  await assert.rejects(
+    () => videoFromSuccess(async (url) => { throw new Error(`must not fetch ${String(url)}`); }, AIAPBOT_BASE_URL, 'vid-fb-lit', { result_url: literalFakeIpUrl }, KEY, signal),
+    (err: unknown) => err instanceof AiapbotResultHostError && !err.dnsBlocked,
+  );
+  lookupResult = [{ address: '127.0.0.1', family: 4 }, { address: '198.18.0.177', family: 4 }];
+  await assert.rejects(
+    () => videoFromSuccess(async (url) => { throw new Error(`must not fetch ${String(url)}`); }, AIAPBOT_BASE_URL, 'vid-fb-mix', { result_url: fakeIpDomainUrl }, KEY, signal),
+    (err: unknown) => err instanceof AiapbotResultHostError && !err.dnsBlocked,
+  );
+  lookupResult = [{ address: '198.18.0.177', family: 4 }];
+  configureCompatibleProxy({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy.corp:8080', NO_PROXY: '' });
+  try {
+    await assert.rejects(
+      () => videoFromSuccess(
+        async (url) => {
+          if (String(url).endsWith('/result')) throw new Error('must not fallback under proxyOptions');
+          return new Response('', { status: 302, headers: { location: 'http://127.0.0.1/secret.mp4' } });
+        },
+        AIAPBOT_BASE_URL, 'vid-fb-proxy', { result_url: fakeIpDomainUrl }, KEY, signal,
+      ),
+      (err: unknown) => err instanceof AiapbotResultHostError && !err.dnsBlocked,
+    );
+  } finally {
+    configureCompatibleProxy({});
+  }
+
+  // 3. When /result returns 404/500, preserve original AiapbotResultHostError without reading discarded body.
+  await assert.rejects(
+    () => videoFromSuccess(async () => new Response('not ready', { status: 404 }), AIAPBOT_BASE_URL, 'vid-fb-404', { result_url: fakeIpDomainUrl }, KEY, signal),
+    (err: unknown) => err instanceof AiapbotResultHostError && err.dnsBlocked,
+  );
+
+  // 4. When /result returns 402, surface AiapbotPortalError.
+  await assert.rejects(
+    () => videoFromSuccess(async () => new Response('top up', { status: 402 }), AIAPBOT_BASE_URL, 'vid-fb-402', { result_url: fakeIpDomainUrl }, KEY, signal),
+    (err: unknown) => err instanceof AiapbotPortalError,
+  );
+
+  // 5. When /result redirects back to an unsafe host, fail closed without looping.
+  let resultCalls = 0;
+  await assert.rejects(
+    () => videoFromSuccess(async () => { resultCalls += 1; return new Response('', { status: 302, headers: { location: fakeIpDomainUrl } }); }, AIAPBOT_BASE_URL, 'vid-fb-loop', { result_url: fakeIpDomainUrl }, KEY, signal),
+    (err: unknown) => err instanceof AiapbotResultHostError,
+  );
+  assert.equal(resultCalls, 1);
+
+  // 6. Non-host errors (e.g. direct HTTP 403) do NOT trigger /result fallback.
+  lookupResult = [{ address: '93.184.216.34', family: 4 }];
+  await assert.rejects(
+    () => videoFromSuccess(
+      async (url) => {
+        if (String(url).endsWith('/result')) throw new Error('must not fallback on HTTP 403');
+        return new Response('forbidden', { status: 403 });
+      },
+      AIAPBOT_BASE_URL, 'vid-fb-403', { result_url: 'https://cdn.example/forbidden.mp4' }, KEY, signal,
+    ),
+    /HTTP 403/,
+  );
+});

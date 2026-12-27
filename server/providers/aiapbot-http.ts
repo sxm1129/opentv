@@ -1,9 +1,10 @@
 import dns from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import path from 'node:path';
 import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { envProxyForUrl, isFakeIpV4, normalizeHostname, type DnsResolver } from '../net/public-ip.ts';
+import { assertPublicUrlSyntax, envProxyForUrl, isFakeIpV4, isIpBlocked, normalizeHostname, type DnsResolver } from '../net/public-ip.ts';
+import { proxyOptions } from './compatible-proxy.ts';
 import { ProviderRequestError, type ByokErrorCode } from './errors.ts';
 import {
   SAFE_DOWNLOAD_LIMITS,
@@ -101,6 +102,51 @@ export class AiapbotPortalError extends AiapbotRequestError {
       { code: taskId ? 'provider_billing_open' : 'byok_insufficient_balance', taskId },
     );
     this.name = 'AiapbotPortalError';
+  }
+}
+
+export class AiapbotResultHostError extends Error {
+  readonly dnsBlocked: boolean;
+  constructor(publicHttps: boolean, dnsBlocked = false) {
+    super(publicHttps
+      ? 'Aiapbot result host did not resolve to a public address.'
+      : 'Aiapbot result URL must be a public https address.');
+    this.name = 'AiapbotResultHostError';
+    this.dnsBlocked = dnsBlocked;
+  }
+}
+
+export function effectiveProxyEnv(env?: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string | undefined>> | undefined {
+  if (hasActiveEnvProxy(env) || env?.NODE_USE_ENV_PROXY === '0') return env;
+  if (proxyOptions) {
+    return {
+      NODE_USE_ENV_PROXY: '1',
+      HTTP_PROXY: proxyOptions.httpProxy,
+      HTTPS_PROXY: proxyOptions.httpsProxy,
+      NO_PROXY: proxyOptions.noProxy,
+    };
+  }
+  return env;
+}
+
+const fakeIpV6 = new BlockList();
+fakeIpV6.addSubnet('fdfe:dcba:9876::', 48, 'ipv6');
+
+function isFakeIpAddress(address: string): boolean {
+  const normalized = normalizeHostname(address);
+  return isFakeIpV4(normalized) || (isIP(normalized) === 6 && fakeIpV6.check(normalized, 'ipv6'));
+}
+
+async function isFakeIpDomain(rawUrl: string, env?: Readonly<Record<string, string | undefined>>): Promise<boolean> {
+  try {
+    const syntax = assertPublicUrlSyntax(rawUrl, { policy: 'public-https' });
+    if (isIP(syntax.host) !== 0 || envProxyForUrl(syntax.url, effectiveProxyEnv(env))) return false;
+    const addresses = await dns.lookup(syntax.host, { all: true, order: 'ipv4first' });
+    return addresses.some((entry) => isFakeIpAddress(entry.address))
+      && addresses.every((entry) => isFakeIpAddress(entry.address) || !isIpBlocked(entry.address));
+  } catch {
+    // fail-open: only confirmed TUN Fake-IP resolution on a public HTTPS domain may fall back to /result.
+    return false;
   }
 }
 
@@ -265,7 +311,7 @@ export async function assertNotFakeIpGateway(
   }
   if (addresses.some((entry) => isFakeIpV4(entry.address))) {
     throw new Error(
-      'Aiapbot gateway resolved to a TUN Fake-IP address (198.18.0.0/15), which blocks media result downloads. Enable NODE_USE_ENV_PROXY=1 with HTTPS_PROXY, or add api.aiapbot.com, *.aliyuncs.com, and *.minimax.cn to Fake-IP bypass (or disable Fake-IP mode) before submitting billable image or video jobs.',
+      'Aiapbot gateway resolved to a TUN Fake-IP address (198.18.0.0/15), which blocks media result downloads. Enable NODE_USE_ENV_PROXY=1 with HTTPS_PROXY, or add api.aiapbot.com, *.aliyuncs.com, *.minimax.cn, and *.volcvideo.com to Fake-IP bypass (or disable Fake-IP mode) before submitting billable image or video jobs.',
     );
   }
 }
@@ -309,9 +355,8 @@ export async function downloadResult(
       if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
         let publicHttps = false;
         try { publicHttps = new URL(url).protocol === 'https:'; } catch { publicHttps = false; }
-        throw new Error(publicHttps
-          ? 'Aiapbot result host did not resolve to a public address.'
-          : 'Aiapbot result URL must be a public https address.');
+        const dnsBlocked = error.code === 'UNSAFE_URL' && await isFakeIpDomain(url, env);
+        throw new AiapbotResultHostError(publicHttps, dnsBlocked);
       }
     }
     throw error;
