@@ -228,7 +228,7 @@ export interface VideoGenerationRequest {
   image?: string | Buffer;
   lastImage?: string | Buffer;
   referenceImages?: Array<string | Buffer>;
-  video?: string | Buffer;
+  video?: string | Buffer; sourceJobId?: string; sourceAccountHash?: string;
   audio?: string | Buffer;
   duration?: number;
   resolution?: string;
@@ -2882,7 +2882,7 @@ export class ProviderService {
         await validateProviderMediaInput(ref, 'image', { signal: req.signal });
       }
     }
-    if (req.video) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
+    if (req.video && !(provider.kind === 'aiapbot' && req.sourceJobId?.trim())) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
     if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested, this.env);
@@ -3477,11 +3477,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       firstFramePath?: string;
       lastFramePath?: string;
       referenceImagePaths?: string[];
-      videoPath?: string;
+      videoPath?: string; sourceJobId?: string; sourceAccountHash?: string;
       audioPath?: string;
-      mode?: string;
-      nodeMode?: string;
-      seed?: number;
+      mode?: string; nodeMode?: string; seed?: number; extraParams?: Record<string, unknown>;
       idempotencyKey?: string;
       queueTicket?: number;
       queueMaxConcurrency?: number;
@@ -3522,16 +3520,13 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         image: input.firstFramePath,
         lastImage: input.lastFramePath,
         referenceImages: input.referenceImagePaths,
-        video: input.videoPath,
+        video: input.videoPath, sourceJobId: input.sourceJobId, sourceAccountHash: input.sourceAccountHash,
         audio: input.audioPath,
         duration: input.durationSec,
         resolution: input.resolution,
         aspectRatio: input.aspectRatio,
         generateAudio: input.generateAudio,
-        extraParams: {
-          ...(input.negativePrompt ? { negative_prompt: input.negativePrompt } : {}),
-          ...(input.seed !== undefined ? { seed: input.seed } : {}),
-        },
+        extraParams: { ...input.extraParams, ...(input.negativePrompt ? { negative_prompt: input.negativePrompt } : {}), ...(input.seed !== undefined ? { seed: input.seed } : {}) },
         idempotencyKey: input.idempotencyKey,
         queueTicket: input.queueTicket,
         queueMaxConcurrency: input.queueMaxConcurrency,

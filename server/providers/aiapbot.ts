@@ -14,7 +14,6 @@ import {
   genericAiapbotModel,
   intersectAiapbotCatalog,
   isAiapbotImageUpscaleModel,
-  isAiapbotVideoUpscaleModel,
   manifestFromListedModel,
   modelsFromCatalogRows,
   pickUnpinnedAiapbotModel,
@@ -23,7 +22,7 @@ import {
   type AiapbotVideoWire,
 } from '../../shared/aiapbot-models.ts';
 import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
-import { canonicalizeAudioRequest, canonicalizeImageMode, canonicalizeVideoMode, isModelAvailable, modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
+import { canonicalizeAudioRequest, canonicalizeImageMode, isModelAvailable, modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
 import type { DnsResolver } from '../net/public-ip.ts'; import {
   AiapbotPortalError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody, downloadResult,
   errorText, httpError, imageBuffers, inferMediaMime, raceAbort, readBoundedBytes, readBoundedJson, readBoundedText,
@@ -33,6 +32,7 @@ import { SAFE_DOWNLOAD_LIMITS } from './safe-download.ts';
 import { clearImageTaskKeys, recordImageTaskKey } from './aiapbot-images.ts';
 import { enrichAiapbotImageCapabilities, resolveAiapbotImageSize } from './aiapbot-image-size.ts';
 import { fitAiapbotVideoFrame } from './aiapbot-video-frames.ts';
+import { isAiapbotUpscaleRequest, prepareAiapbotVideoUpscale } from './aiapbot-video-upscale.ts';
 import { repairStreamingWavBuffer } from './aiapbot-speech-format.ts';
 import { toAtlasMediaInput } from './atlascloud.ts';
 import { generateCompatibleText, type CompatibleTextOptions } from './compatible.ts';
@@ -280,24 +280,6 @@ async function videoPayload(
   req: VideoGenerationRequest,
   apiKey: string,
 ): Promise<AiapbotVideoWire> {
-  const isUpscale = canonicalizeVideoMode(req.mode) === 'upscale'
-    || isAiapbotVideoUpscaleModel(model.id)
-    || (model.supportedModes.length === 1 && model.supportedModes[0] === 'upscale');
-  if (isUpscale) {
-    if (!model.supportedModes.includes('upscale')) {
-      throw new Error(`${model.id} does not support upscale. Supported modes: ${model.supportedModes.join(', ')}.`);
-    }
-    const rawVideo = typeof req.video === 'string' ? req.video.trim() : '';
-    if (!/^https?:\/\//i.test(rawVideo)) {
-      throw new Error(`${model.id} upscale requires a public http:// or https:// video_url (local files and base64 data URLs are not supported).`);
-    }
-    return buildAiapbotVideoWire(model, {
-      mode: 'upscale',
-      prompt: '',
-      videoUrl: rawVideo,
-      resolution: req.resolution,
-    }, req.model);
-  }
   const imageFrame = req.image ? await fitAiapbotVideoFrame(req.image) : undefined;
   const lastFrame = req.lastImage ? await fitAiapbotVideoFrame(req.lastImage) : undefined;
   const imageUrl = imageFrame ? await encodeMedia(imageFrame.media, apiKey, imageFrame.mimeType) : undefined;
@@ -401,41 +383,57 @@ export async function generateAiapbotVideo(
   const clock = options.clock ?? defaultClock;
   const signal = pollSignal(req.signal, options.clock, model.pollBudgetMs + 60_000);
   signal.throwIfAborted();
-  const payload = await videoPayload(model, req, req.apiKey);
-  const submit = async () => {
-    const response = await request(`${baseUrl}/video/generations`, {
-      method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: JSON.stringify(payload), signal: submitSignal(options.clock),
-    });
-    const body = await readJson(response, req.apiKey, req.prompt);
-    if (!response.ok) throw httpError(response.status, body, req.apiKey, req.prompt);
-    const id = readId(body);
-    if (!id) throw new Error('Aiapbot did not return a video task ID.');
-    return id;
-  };
-  const key = req.idempotencyKey
-    ? createHash('sha256').update(JSON.stringify([baseUrl, req.apiKey, req.idempotencyKey, payload])).digest('hex')
-    : '';
-  let id: string;
-  signal.throwIfAborted();
-  await req.onQueueState?.({ status: 'running', reason: 'direct' });
-  let existing = key ? accepted.get(key) : undefined;
-  if (!existing) {
-    signal.throwIfAborted();
-    if (!options.request || options.resolve) await assertNotFakeIpGateway(baseUrl, { env: options.env, resolve: options.resolve });
-    await req.beforeDispatch?.();
-    signal.throwIfAborted();
-    existing = key ? accepted.get(key) : undefined;
-  }
   const makeReceipt = (taskId: string) => ({
     taskId, taskUrl: `${baseUrl}/video/jobs/${encodeURIComponent(taskId)}`, workspaceId: AIAPBOT_ORDER_WORKSPACE,
     accountHash: aiapbotAccountHash(req.apiKey), modelId: model.id, providerId: AIAPBOT_PROVIDER_ID,
   });
-  if (existing) { id = await raceAbort(existing, signal); } else {
-    const pendingSubmit = submit();
-    if (key) rememberTask(accepted, key, pendingSubmit);
-    // fail-open: caller already aborted; persist accepted billable task best-effort without poisoning shared waiters.
-    void pendingSubmit.then((taskId) => { if (signal.aborted && taskId) void req.onReceipt?.({ ...makeReceipt(taskId), status: 'pending', waitTimedOut: true })?.catch(() => {}); }).catch(() => {});
-    id = await raceAbort(pendingSubmit, signal);
+  const upscale = isAiapbotUpscaleRequest(model, req)
+    ? await prepareAiapbotVideoUpscale(model, req, { baseUrl, request, hasCustomRequest: Boolean(options.request), clock: options.clock, env: options.env, resolve: options.resolve, signal })
+    : undefined;
+  let id: string;
+  let key = '';
+  let submit: () => Promise<string>;
+  let submitStarted = false;
+  try {
+    if (upscale) {
+      key = upscale.key;
+      submit = upscale.submit;
+    } else {
+      const payload = await videoPayload(model, req, req.apiKey);
+      key = req.idempotencyKey
+        ? createHash('sha256').update(JSON.stringify([baseUrl, req.apiKey, req.idempotencyKey, payload])).digest('hex')
+        : '';
+      submit = async () => {
+        const response = await request(`${baseUrl}/video/generations`, {
+          method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: JSON.stringify(payload), signal: submitSignal(options.clock),
+        });
+        const body = await readJson(response, req.apiKey, req.prompt);
+        if (!response.ok) throw httpError(response.status, body, req.apiKey, req.prompt);
+        const taskId = readId(body, { allowRequestId: true });
+        if (!taskId) throw new Error('Aiapbot did not return a video task ID.');
+        return taskId;
+      };
+    }
+    signal.throwIfAborted();
+    await req.onQueueState?.({ status: 'running', reason: 'direct' });
+    let existing = key ? accepted.get(key) : undefined;
+    if (!existing) {
+      signal.throwIfAborted();
+      if (!options.request || options.resolve) await assertNotFakeIpGateway(baseUrl, { env: options.env, resolve: options.resolve });
+      await req.beforeDispatch?.();
+      signal.throwIfAborted();
+      existing = key ? accepted.get(key) : undefined;
+    }
+    if (existing) { id = await raceAbort(existing, signal); } else {
+      submitStarted = true;
+      const pendingSubmit = submit();
+      if (key) rememberTask(accepted, key, pendingSubmit);
+      // fail-open: caller already aborted; persist accepted billable task best-effort without poisoning shared waiters.
+      void pendingSubmit.then((taskId) => { if (signal.aborted && taskId) void req.onReceipt?.({ ...makeReceipt(taskId), status: 'pending', waitTimedOut: true })?.catch(() => {}); }).catch(() => {});
+      id = await raceAbort(pendingSubmit, signal);
+    }
+  } finally {
+    if (!submitStarted) await upscale?.cleanup();
   }
   const receipt = makeReceipt(id);
   await req.onReceipt?.({ ...receipt, status: 'pending' });

@@ -8,6 +8,12 @@ export const AIAPBOT_DEFAULT_TEXT_MODEL = 'lf/deepseek-v4-flash';
 export const AIAPBOT_DEFAULT_IMAGE_MODEL = 'lf/minimax-h3-image-pro';
 export const AIAPBOT_DEFAULT_IMAGE_UPSCALE_MODEL = 'lf/lens-vida-nnsr';
 export const AIAPBOT_DEFAULT_VIDEO_UPSCALE_MODEL = 'lf/volcengine-enhance-video-standard';
+export const AIAPBOT_PRESIGNED_VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+export const AIAPBOT_INLINE_VIDEO_MAX_BYTES = 30 * 1024 * 1024;
+export const AIAPBOT_VIDEO_ENHANCE_POLL_BUDGET_MS = 20 * 60_000;
+export const AIAPBOT_VIDEO_ENHANCE_STANDARD_MAX_DURATION_SEC = 300;
+export const AIAPBOT_VIDEO_ENHANCE_PRO_MAX_DURATION_SEC = 180;
+export const AIAPBOT_VIDEO_ENHANCE_16BIT_MAX_DURATION_SEC = 40;
 export const AIAPBOT_DEFAULT_AUDIO_MODEL = 'lf/cosyvoice-v3.5-flash';
 export const AIAPBOT_DEFAULT_MUSIC_MODEL = 'lf/doubao-seed-audio-1.5';
 export const AIAPBOT_DEFAULT_SFX_MODEL = 'lf/doubao-seed-audio-1.5';
@@ -300,6 +306,24 @@ export interface AiapbotVideoWire {
   reference_images?: string[];
   /** Reference video. The gateway maps video_url to type reference_video. */
   video_url?: string;
+  /** Upstream same-account MaaS video job ID for zero-upload upscale chaining. */
+  source_job_id?: string;
+  /** Target frame rate [15, 120] to avoid 4x 120fps conservative wallet reservation. */
+  fps?: number;
+  scene?: string;
+  enhance_style?: string;
+  bitrate_level?: string;
+  bitrate?: number;
+  resolution_limit?: number;
+  quote_id?: string;
+  color_style?: string;
+  skin_smoothing?: number;
+  face_sharpness?: number;
+  glare_suppression?: string;
+  bit_depth?: number;
+  codec?: string;
+  pix_fmt?: string;
+  dynamic_range?: string;
   /** Reference audio. The gateway maps audio_url to type reference_audio. */
   audio_url?: string;
 }
@@ -307,6 +331,13 @@ export interface AiapbotVideoWire {
 const VIDEO_ENHANCE_ALLOWED_RESOLUTIONS = new Set([
   '240p', '360p', '480p', '540p', '720p', '1080p', '2k', '4k', '6k', '8k',
 ]);
+const VIDEO_ENHANCE_COMMON_EXTRA_KEYS = [
+  'scene', 'enhance_style', 'bitrate_level', 'bitrate', 'resolution_limit', 'quote_id',
+] as const;
+const VIDEO_ENHANCE_PRO_EXTRA_KEYS = [
+  'color_style', 'skin_smoothing', 'face_sharpness', 'glare_suppression',
+  'bit_depth', 'codec', 'pix_fmt', 'dynamic_range',
+] as const;
 
 export function isAiapbotImageUpscaleModel(id: string | undefined): boolean {
   const lower = (id ?? '').trim().toLowerCase();
@@ -315,7 +346,11 @@ export function isAiapbotImageUpscaleModel(id: string | undefined): boolean {
 
 export function isAiapbotVideoUpscaleModel(id: string | undefined): boolean {
   const lower = (id ?? '').trim().toLowerCase();
-  return lower.includes('enhance-video');
+  return lower.includes('enhance-video') || lower === 'lf/flashvsr';
+}
+
+export function isAiapbotProVideoUpscaleModel(id: string | undefined): boolean {
+  return /enhance-video-professional/i.test((id ?? '').trim());
 }
 
 export function isAiapbotSeedAudioModel(id: string | undefined): boolean {
@@ -329,6 +364,9 @@ export interface AiapbotVideoDraft {
   lastImageUrl?: string;
   referenceImageUrls?: string[];
   videoUrl?: string;
+  sourceJobId?: string;
+  fps?: number;
+  extraParams?: Readonly<Record<string, unknown>>;
   audioUrl?: string;
   duration?: number;
   resolution?: string;
@@ -349,27 +387,72 @@ export function buildAiapbotVideoWire(
     );
   }
   if (mode === 'upscale') {
+    const sourceJobId = draft.sourceJobId?.trim() ?? '';
     const videoUrl = draft.videoUrl?.trim() ?? '';
-    if (!/^https?:\/\//i.test(videoUrl)) {
-      throw new Error(`${model.id} upscale requires a public http:// or https:// video_url (local files and base64 data URLs are not supported).`);
+    if (sourceJobId && videoUrl) {
+      throw new Error(`${model.id} upscale cannot specify both source_job_id and video_url.`);
+    }
+    if (!sourceJobId && !videoUrl) {
+      throw new Error(`${model.id} upscale requires an input video.`);
+    }
+    if (sourceJobId && sourceJobId.length > 128) {
+      throw new Error(`${model.id} source_job_id must be 1 to 128 characters.`);
+    }
+    if (videoUrl && !/^(?:https?:\/\/|data:video\/(?:mp4|quicktime|x-m4v);base64,)/i.test(videoUrl)) {
+      throw new Error(`Unsupported video format for ${model.id} upscale. Aiapbot video upscale only supports MP4 (.mp4) or MOV (.mov). [MEDIA_FORMAT_UNSUPPORTED]`);
+    }
+    const extra = draft.extraParams ?? {};
+    const isPro = isAiapbotProVideoUpscaleModel(model.id);
+    if (!isPro) {
+      const badProKey = VIDEO_ENHANCE_PRO_EXTRA_KEYS.find((k) => extra[k] !== undefined);
+      if (badProKey) {
+        throw new Error(`${model.id} does not support professional parameter "${badProKey}". [PARAM_INVALID]`);
+      }
+    }
+    const hasResolutionLimit = extra.resolution_limit !== undefined;
+    if (hasResolutionLimit) {
+      if (typeof extra.resolution_limit !== 'number' || !Number.isInteger(extra.resolution_limit) || extra.resolution_limit < 128 || extra.resolution_limit > 4320) {
+        throw new Error(`${model.id} resolution_limit must be an integer from 128 to 4320. [PARAM_INVALID]`);
+      }
     }
     let resolution: string | undefined;
-    if (draft.resolution?.trim()) {
-      const requested = draft.resolution.trim().toLowerCase();
-      const allowed = model.resolutions?.length
-        ? new Set(model.resolutions.map((item) => item.toLowerCase()).filter((item) => VIDEO_ENHANCE_ALLOWED_RESOLUTIONS.has(item)))
-        : VIDEO_ENHANCE_ALLOWED_RESOLUTIONS;
-      if (!allowed.has(requested)) {
-        throw new Error(`${model.id} resolution must be one of ${[...allowed].join(', ')}.`);
+    if (!hasResolutionLimit) {
+      if (draft.resolution?.trim()) {
+        const requested = draft.resolution.trim().toLowerCase();
+        const allowed = model.resolutions?.length
+          ? new Set(model.resolutions.map((item) => item.toLowerCase()).filter((item) => VIDEO_ENHANCE_ALLOWED_RESOLUTIONS.has(item)))
+          : VIDEO_ENHANCE_ALLOWED_RESOLUTIONS;
+        if (!allowed.has(requested)) {
+          throw new Error(`${model.id} resolution must be one of ${[...allowed].join(', ')}.`);
+        }
+        resolution = requested;
+      } else {
+        resolution = (model.defaultResolution || '1080p').toLowerCase();
       }
-      resolution = requested;
-    } else if (model.defaultResolution) {
-      resolution = model.defaultResolution.toLowerCase();
+    }
+    const rawFps = draft.fps ?? (typeof extra.fps === 'number' ? extra.fps : undefined);
+    const fps = rawFps !== undefined && Number.isFinite(rawFps)
+      ? Math.min(120, Math.max(15, Math.round(rawFps)))
+      : 30;
+    const pickedExtra: Record<string, unknown> = {};
+    for (const key of VIDEO_ENHANCE_COMMON_EXTRA_KEYS) {
+      if (key === 'resolution_limit' && resolution) continue;
+      if (extra[key] !== undefined) pickedExtra[key] = extra[key];
+    }
+    if (isPro) {
+      for (const key of VIDEO_ENHANCE_PRO_EXTRA_KEYS) {
+        if (extra[key] !== undefined) pickedExtra[key] = extra[key];
+      }
+    }
+    if (sourceJobId && pickedExtra.scene === undefined) {
+      pickedExtra.scene = 'aigc';
     }
     return {
       model: model.id,
-      video_url: videoUrl,
+      ...(sourceJobId ? { source_job_id: sourceJobId } : { video_url: videoUrl }),
       ...(resolution ? { resolution } : {}),
+      fps,
+      ...pickedExtra,
     };
   }
   const references = draft.referenceImageUrls ?? [];
@@ -496,7 +579,10 @@ export function manifestFromListedModel(model: ModelDescriptor): AiapbotManifest
       ...(model.capabilities?.defaultDuration !== undefined ? { defaultDuration: model.capabilities.defaultDuration } : {}),
     } : {}),
     pollBudgetMs: modality === 'image' ? 180_000
-      : modality === 'video' ? 360_000
+      : modality === 'video'
+        ? ((isAiapbotVideoUpscaleModel(model.id) || (model.supportedModes?.length === 1 && model.supportedModes[0] === 'upscale'))
+          ? AIAPBOT_VIDEO_ENHANCE_POLL_BUDGET_MS
+          : 360_000)
         : 120_000,
     aliases: [...(model.aliases ?? [])],
     ...(model.priceLabel ? { priceLabel: model.priceLabel } : {}),
@@ -642,7 +728,7 @@ export function genericAiapbotModel(id: string, modality: AiapbotModality, row: 
       supportedModes: ['upscale'],
       resolutions,
       defaultResolution: resolutions.find((item) => item.toLowerCase() === '1080p') ?? resolutions[0],
-      pollBudgetMs: 360_000,
+      pollBudgetMs: AIAPBOT_VIDEO_ENHANCE_POLL_BUDGET_MS,
       aliases: [],
       priceLabel: AIAPBOT_PORTAL_PRICE_LABEL,
     };

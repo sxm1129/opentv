@@ -976,15 +976,30 @@ test('live-probed MaaS upscale, music/sfx, and reviewVideo contracts work cleanl
     /requires an input image/,
   );
 
-  // Video upscale: rejects data URL, rejects non-upscale model before URL check, avoids 1080p->2k escalation, rejects unsupported 8k, uses 1080p default, polls to completion.
+  // Video upscale: rejects non-upscale model, rejects unsupported format, sends Scheme B' inline data URL, avoids 1080p->2k escalation, rejects unsupported 8k, sends 1080p + fps default, polls to completion.
   await assert.rejects(
     () => generateAiapbotVideo({ apiKey: 'k', model: 'lf/minimax-h3', mode: 'upscale', prompt: '', video: 'local.mp4' }, new Map(), { request: async () => { throw new Error('must not dispatch'); } }),
     /does not support upscale/,
   );
   await assert.rejects(
-    () => generateAiapbotVideo({ apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'data:video/mp4;base64,AAAA' }, new Map(), { descriptor: vidUp, request: async () => { throw new Error('must not dispatch'); } }),
-    /public http:\/\/ or https:\/\/ video_url/,
+    () => generateAiapbotVideo({ apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'data:video/webm;base64,AAAA' }, new Map(), { descriptor: vidUp, request: async () => { throw new Error('must not dispatch'); } }),
+    /MEDIA_FORMAT_UNSUPPORTED/,
   );
+  let inlineBody: Record<string, unknown> | undefined;
+  await assert.rejects(() => generateAiapbotVideo(
+    { apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'data:video/mp4;base64,AAAA' },
+    new Map(),
+    {
+      descriptor: vidUp,
+      clock: { now: () => 0, wait: async () => {} },
+      request: async (url, init) => {
+        if (String(url).endsWith('/video/generations')) { inlineBody = JSON.parse(String(init?.body)) as Record<string, unknown>; return Response.json({ id: 'enh-inline', status: 'queued' }); }
+        if (String(url).endsWith('/video/jobs/enh-inline')) return Response.json({ status: 'failed', message: 'stop-inline' });
+        throw new Error(`unexpected ${String(url)}`);
+      },
+    },
+  ), /stop-inline/);
+  assert.deepEqual(inlineBody, { model: 'lf/volcengine-enhance-video-standard', video_url: 'data:video/mp4;base64,AAAA', resolution: '1080p', fps: 30 });
   await assert.rejects(
     () => generateAiapbotVideo(
       { apiKey: 'k', model: 'lf/volcengine-enhance-video-standard', mode: 'upscale', prompt: '', video: 'https://cdn.example/in.mp4', resolution: '1080p' },
@@ -1018,7 +1033,7 @@ test('live-probed MaaS upscale, music/sfx, and reviewVideo contracts work cleanl
   ).catch((err: unknown) => err);
   assert.equal(vidPolled, true);
   assert.match(String(vidErr), /stop-after-poll/);
-  assert.deepEqual(vidBody, { model: 'lf/volcengine-enhance-video-standard', video_url: 'https://cdn.example/in.mp4', resolution: '1080p' });
+  assert.deepEqual(vidBody, { model: 'lf/volcengine-enhance-video-standard', video_url: 'https://cdn.example/in.mp4', resolution: '1080p', fps: 30 });
 
   // Music/SFX: sync bytes, async job, redirect auth-strip, 402, 5xx->billing_open (no false resume promise), abort, duration/prompt guards, redaction, Fake-IP.
   const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];

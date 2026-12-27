@@ -27,11 +27,23 @@ export function inferMediaMime(input: string | Buffer, fallback?: string): strin
   return MEDIA_MIME_BY_EXT[path.extname(trimmed).toLowerCase()] ?? fallback;
 }
 
-export function readId(body: unknown): string {
+export function readId(body: unknown, opts?: { allowRequestId?: boolean }): string {
   if (!body || typeof body !== 'object') return '';
   const record = body as Record<string, unknown>;
   if (typeof record.id === 'string' && record.id.trim()) return record.id.trim();
   if (typeof record.job_id === 'string' && record.job_id.trim()) return record.job_id.trim();
+  if (opts?.allowRequestId && typeof record.request_id === 'string' && record.request_id.trim()) return record.request_id.trim();
+  return '';
+}
+
+export function readErrorCode(body: unknown): string {
+  if (!body || typeof body !== 'object') return '';
+  const record = body as Record<string, unknown>;
+  const error = record.error;
+  if (error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string') {
+    return (error as { code: string }).code.trim();
+  }
+  if (typeof record.code === 'string' && record.code.trim()) return record.code.trim();
   return '';
 }
 
@@ -61,17 +73,23 @@ export function readVideoUrl(body: unknown): string {
 export type AiapbotFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 export class AiapbotRequestError extends ProviderRequestError {
-  constructor(status: number, safeDetail: string, opts?: { code?: ByokErrorCode; taskId?: string }) {
+  readonly gatewayCode?: string;
+  constructor(status: number, safeDetail: string, opts?: { code?: ByokErrorCode; taskId?: string; gatewayCode?: string }) {
+    const gatewayCode = opts?.gatewayCode?.trim() || undefined;
+    const taggedDetail = gatewayCode && !safeDetail.includes(gatewayCode)
+      ? (safeDetail ? `[${gatewayCode}] ${safeDetail}` : `[${gatewayCode}]`)
+      : safeDetail;
     super({
       status,
       code: opts?.code,
       taskId: opts?.taskId,
       providerId: 'aiapbot',
       providerKind: 'aiapbot',
-      safeDetail,
-      message: safeDetail ? `Aiapbot request failed (HTTP ${status}): ${safeDetail}` : `Aiapbot request failed (HTTP ${status}).`,
+      safeDetail: taggedDetail,
+      message: taggedDetail ? `Aiapbot request failed (HTTP ${status}): ${taggedDetail}` : `Aiapbot request failed (HTTP ${status}).`,
     });
     this.name = 'AiapbotRequestError';
+    this.gatewayCode = gatewayCode;
   }
 }
 
@@ -166,10 +184,12 @@ export function errorText(body: unknown): string {
 
 export function httpError(status: number | undefined, body: unknown, apiKey?: string, prompt?: string, taskId?: string): Error {
   if (status === 402) return aiapbotPortalError(taskId);
+  const rawCode = readErrorCode(body);
+  const gatewayCode = rawCode ? redactAiapbotError(rawCode, apiKey, prompt).slice(0, 64) || undefined : undefined;
   const detail = redactAiapbotError(errorText(body), apiKey, prompt);
   return status === undefined
-    ? new Error(`Aiapbot request failed: ${detail}`)
-    : new AiapbotRequestError(status, detail, { taskId });
+    ? new Error(`Aiapbot request failed: ${gatewayCode ? `[${gatewayCode}] ${detail}`.trim() : detail}`)
+    : new AiapbotRequestError(status, detail, { taskId, gatewayCode });
 }
 
 function parseJsonText(response: Response, text: string, apiKey: string, prompt?: string): unknown {
@@ -250,7 +270,7 @@ export async function assertNotFakeIpGateway(
   }
 }
 
-function hasActiveEnvProxy(env?: Readonly<Record<string, string | undefined>>): boolean {
+export function hasActiveEnvProxy(env?: Readonly<Record<string, string | undefined>>): boolean {
   return Boolean(
     env &&
     env.NODE_USE_ENV_PROXY === '1' &&

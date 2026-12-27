@@ -70,13 +70,31 @@ test('Batch 5: maas.ts & byok-errors.ts purge engineering jargon and unify Setti
     assert.doesNotMatch(text, /当前上线版|MaaS-only|回环地址|设置\s*→\s*模型服务/, `unexpected jargon in "${text}"`);
   }
 
-  // A-1 UX: actionable video upscale public URL guidance in ZH and EN instead of generic failure.
-  const rawUpscaleErr = 'lf/volcengine-enhance-video-standard upscale requires a public http:// or https:// video_url (local files and base64 data URLs are not supported).';
-  const zhUpscale = formatUserError(rawUpscaleErr, 'zh-CN');
-  assert.match(zhUpscale, /视频超分.*http\(s\):\/\//);
-  assert.doesNotMatch(zhUpscale, /请求失败/);
-  const enUpscale = formatUserError(rawUpscaleErr, 'en-US');
-  assert.match(enUpscale, /public http\(s\):\/\/ video URL/i);
+  // Video upscale v1 contract: actionable localized errors gated by upscale context (no non-upscale misrouting).
+  assert.match(formatUserError('[MEDIA_FORMAT_UNSUPPORTED] Unsupported video format ".webm"', 'zh-CN'), /暂不支持该媒体格式/);
+  assert.doesNotMatch(formatUserError('[MEDIA_FORMAT_UNSUPPORTED] Unsupported video format ".webm"', 'zh-CN'), /MP4/);
+  assert.match(formatUserError('[MEDIA_FORMAT_UNSUPPORTED] Unsupported video format ".webm". Aiapbot video upscale only supports MP4 (.mp4) or MOV (.mov).', 'zh-CN'), /MP4.*MOV/);
+  assert.match(formatUserError('[MEDIA_FORMAT_UNSUPPORTED] Unsupported video format ".webm". Aiapbot video upscale only supports MP4 (.mp4) or MOV (.mov).', 'en-US'), /MP4.*MOV/);
+  assert.match(formatUserError('[PAYLOAD_TOO_LARGE] request body too large', 'zh-CN'), /请求体积上限/);
+  assert.doesNotMatch(formatUserError('[PAYLOAD_TOO_LARGE] request body too large', 'zh-CN'), /200MB/);
+  assert.match(formatUserError('[PAYLOAD_TOO_LARGE] Video file (205.0MB) exceeds the 200MB limit', 'zh-CN'), /200MB/);
+  assert.match(formatUserError('[PAYLOAD_TOO_LARGE] Video file (205.0MB) exceeds the 200MB limit', 'en-US'), /200MB/);
+  assert.match(formatUserError('[MEDIA_DIMENSION_INVALID] file size exceeds 209,715,200 bytes', 'zh-CN'), /200MB/);
+  assert.doesNotMatch(formatUserError('[MEDIA_DIMENSION_INVALID] file_size is required', 'zh-CN'), /200MB/);
+  assert.doesNotMatch(formatUserError('[MEDIA_DIMENSION_INVALID] file_size exceeds 10MB limit', 'zh-CN'), /200MB/);
+  assert.doesNotMatch(formatUserError('[MEDIA_DIMENSION_INVALID] image file_size invalid (200x200)', 'en-US'), /200MB/);
+  assert.match(formatUserError('[MEDIA_DIMENSION_INVALID] image width too small', 'zh-CN'), /Aiapbot 支持范围/);
+  assert.match(formatUserError('[MEDIA_DIMENSION_INVALID] video upscale short edge too small', 'zh-CN'), /360–1440px/);
+  assert.match(formatUserError('Video exceeds the 180s maximum duration for Aiapbot video upscale (210s).', 'zh-CN'), /180 秒/);
+  assert.match(formatUserError('[TASK_STATE_CONFLICT] task still running', 'en-US'), /not in a ready state/i);
+  assert.match(formatUserError('[TASK_NOT_FOUND] missing', 'zh-CN'), /未找到对应的 Aiapbot 任务/);
+  assert.match(formatUserError('[TASK_STATE_CONFLICT] source_job_id not ready', 'en-US'), /direct chaining/i);
+  assert.match(formatUserError('Aiapbot request failed (HTTP 400): [PARAM_INVALID] Video duration 320s exceeds maximum 300s', 'zh-CN'), /320s.*300s/);
+  assert.match(formatUserError('lf/volcengine-enhance-video-standard does not support professional parameter "skin_smoothing". [PARAM_INVALID]', 'zh-CN'), /skin_smoothing/);
+  assert.match(formatUserError('lf/volcengine-enhance-video-standard resolution_limit must be an integer from 128 to 4320. [PARAM_INVALID]', 'en-US'), /128 to 4320/);
+  assert.match(formatUserError('[VIDEO_QUOTE_CHANGED] expired', 'zh-CN'), /报价/);
+  assert.match(formatUserError('[IDEMPOTENCY_KEY_CONFLICT] reused', 'en-US'), /conflict/i);
+  assert.match(formatUserError('lf/volcengine-enhance-video-standard failed', 'zh-CN'), /Aiapbot/);
 
   // Unified Chinese settings label for auth errors.
   const zhAuth = formatUserError('Aiapbot HTTP 401 unauthorized', 'zh-CN');

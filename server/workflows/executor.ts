@@ -18,7 +18,7 @@ import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
-import { outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
+import { outstandingVideoOrder, recoveringJobId, resolveUpstreamAiapbotVideoOrder, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { findOpenImageOrder, recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
@@ -36,7 +36,7 @@ import {
   lipsyncInputConflict,
   NodeValidationError,
   normalizeAudioMode,
-  normalizeImageMode,
+  normalizeImageMode, normalizeVideoMode,
   resolveCanvasVideoMode,
   resolveFirstLastFrameEntries,
   upstreamTextParts,
@@ -178,11 +178,9 @@ export interface ProviderGatewayLike extends AudioModelSource {
     firstFramePath?: string;
     lastFramePath?: string;
     referenceImagePaths?: string[];
-    videoPath?: string;
+    videoPath?: string; sourceJobId?: string; sourceAccountHash?: string;
     audioPath?: string;
-    mode?: string;
-    nodeMode?: string;
-    seed?: number;
+    mode?: string; nodeMode?: string; seed?: number; extraParams?: Record<string, unknown>;
     idempotencyKey?: string;
     queueTicket?: number;
     queueMaxConcurrency?: number;
@@ -1306,7 +1304,7 @@ export class WorkflowExecutor {
     directFirstFramePath?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
-    videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }>;
+    videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string; relativePath?: string; schemeCEligible?: boolean }>;
     visualClips: Array<{ path: string; durationSec?: number }>;
     audioTracks: Array<{
       path: string;
@@ -1542,7 +1540,7 @@ export class WorkflowExecutor {
         durationSec: 3,
       }));
 
-    const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }> = [];
+    const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string; relativePath?: string; schemeCEligible?: boolean }> = [];
     const missingVideos: MediaInputCheckItem[] = [];
     for (const entry of videoAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
@@ -1551,22 +1549,16 @@ export class WorkflowExecutor {
           this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
         );
         if (!existsSync(abs)) {
-          missingVideos.push({
-            absPath: abs,
-            kind: 'video',
-            label: displayLabel,
-            relativePath: entry.ref.relativePath,
-            forcedReason: 'missing',
-          });
+          if (node.type === 'video' && normalizeVideoMode(node.data.mode, node.data.model) === 'upscale' && resolveUpstreamAiapbotVideoOrder(project, canvas, node.id, entry.node.id, entry.ref.relativePath)) {
+            videoClipPaths.push({ nodeId: entry.node.id, relativePath: entry.ref.relativePath, path: abs, durationSec: entry.ref.durationSec ?? entry.node.data.durationSec, schemeCEligible: true });
+            continue;
+          }
+          missingVideos.push({ absPath: abs, kind: 'video', label: displayLabel, relativePath: entry.ref.relativePath, forcedReason: 'missing' });
           continue;
         }
         rememberMeta(abs, entry.ref);
         const clipDuration = entry.ref.durationSec ?? entry.node.data.durationSec;
-        videoClipPaths.push({
-          nodeId: entry.node.id,
-          path: abs,
-          durationSec: clipDuration,
-        });
+        videoClipPaths.push({ nodeId: entry.node.id, relativePath: entry.ref.relativePath, path: abs, durationSec: clipDuration });
         orderedVisualEntries.push({
           orderIdx: entry.orderIdx,
           path: abs,
@@ -1883,7 +1875,7 @@ export class WorkflowExecutor {
       const isExtend = videoMode === 'video-extend';
       const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
       if (usesVideoInput) {
-        push('video', upstream.videoClipPaths[0]?.path);
+        if (!(isUpscale && upstream.videoClipPaths[0]?.schemeCEligible)) push('video', upstream.videoClipPaths[0]?.path);
         items.push(...upstream.missingVideos);
       }
       if (isLipsync) {
@@ -2695,7 +2687,11 @@ export class WorkflowExecutor {
         const isExtend = videoMode === 'video-extend';
         const isTextToVideo = videoMode === 'text-to-video';
 
-        const upstreamVideoPath = upstream.videoClipPaths[0]?.path;
+        const upstreamVideo = upstream.videoClipPaths[0];
+        const upstreamVideoPath = upstreamVideo?.path;
+        const upstreamAiapbotOrder = isUpscale
+          ? resolveUpstreamAiapbotVideoOrder(project, canvas, nodeId, upstreamVideo?.nodeId, upstreamVideo?.relativePath)
+          : undefined;
         const upstreamAudioPath = upstream.audioTracks[0]?.path;
 
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
@@ -2856,7 +2852,7 @@ export class WorkflowExecutor {
               isTextToVideo || isLipsync || isUpscale || isExtend
                 ? []
                 : upstream.referenceImagePaths,
-            videoPath: usesVideoInput ? upstreamVideoPath : undefined,
+            videoPath: usesVideoInput ? upstreamVideoPath : undefined, sourceJobId: upstreamAiapbotOrder?.sourceJobId, sourceAccountHash: upstreamAiapbotOrder?.sourceAccountHash, ...(effectiveNode.data.fps !== undefined ? { extraParams: { fps: effectiveNode.data.fps } } : {}),
             audioPath: isLipsync ? upstreamAudioPath : undefined,
             mode: validationContext.mode,
             nodeMode: modeLower,

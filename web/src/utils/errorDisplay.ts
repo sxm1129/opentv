@@ -55,8 +55,48 @@ function extractRawMessage(input: unknown): string {
   return '';
 }
 
+export function formatAiapbotGatewayError(raw: string, locale: Locale): string | undefined {
+  const hasVideoUpscaleContext = /video\s+upscale|enhance-video|flashvsr|only\s+supports\s+MP4\s+\(\.mp4\)\s+or\s+MOV\s+\(\.mov\)|source_job_id|200\s*MB|209,?715,?200/i.test(raw);
+  const copy = byokErrorCopy(locale);
+  if (/only supports MP4 \(\.mp4\) or MOV \(\.mov\)/i.test(raw) || (/MEDIA_FORMAT_UNSUPPORTED/i.test(raw) && hasVideoUpscaleContext)) {
+    return copy.aiapbotVideoUpscaleFormatUnsupported;
+  }
+  if (/MEDIA_FORMAT_UNSUPPORTED/i.test(raw)) {
+    return copy.aiapbotMediaFormatUnsupported;
+  }
+  if (/exceeds the 200MB limit/i.test(raw) || (/PAYLOAD_TOO_LARGE/i.test(raw) && hasVideoUpscaleContext) || (/MEDIA_DIMENSION_INVALID/i.test(raw) && /200\s*MB|209,?715,?200/i.test(raw))) {
+    return copy.aiapbotVideoUpscaleTooLarge;
+  }
+  if (/PAYLOAD_TOO_LARGE/i.test(raw)) {
+    return copy.aiapbotPayloadTooLarge;
+  }
+  const upscaleDuration = /exceeds the (\d+)s maximum duration for (?:Aiapbot )?video upscale/i.exec(raw);
+  if (upscaleDuration) {
+    return copy.aiapbotVideoUpscaleDurationExceeded(upscaleDuration[1]);
+  }
+  if (/MEDIA_DIMENSION_INVALID/i.test(raw)) {
+    return hasVideoUpscaleContext ? copy.aiapbotVideoUpscaleDimensionInvalid : copy.aiapbotMediaDimensionInvalid;
+  }
+  if (/VIDEO_QUOTE_CHANGED/i.test(raw)) {
+    return copy.aiapbotVideoQuoteChanged;
+  }
+  if (/IDEMPOTENCY_KEY_CONFLICT/i.test(raw)) {
+    return copy.aiapbotIdempotencyConflict;
+  }
+  if (/TASK_STATE_CONFLICT|TASK_NOT_FOUND/i.test(raw)) {
+    if (hasVideoUpscaleContext) return copy.aiapbotVideoUpscaleSourceNotReady;
+    return /TASK_NOT_FOUND/i.test(raw) ? copy.aiapbotTaskNotFound : copy.aiapbotTaskStateConflict;
+  }
+  const paramInvalid = /^(?:Aiapbot request failed(?:\s*\(HTTP\s*\d+\))?:\s*)?(?:([\s\S]*?)\s*)?\[PARAM_INVALID\]\s*([\s\S]*)$/i.exec(raw);
+  if (paramInvalid) {
+    const detail = (paramInvalid[2] || paramInvalid[1] || '').trim();
+    return copy.aiapbotParamInvalid(detail);
+  }
+  return undefined;
+}
+
 function detectByokProvider(raw: string): string | undefined {
-  if (/aiapbot|maas\s+portal/i.test(raw)) return 'Aiapbot';
+  if (/aiapbot|maas\s+portal|lf\/volcengine-/i.test(raw)) return 'Aiapbot';
   if (/atlas\s*cloud|atlascloud/i.test(raw)) return 'AtlasCloud';
   if (/wavespeed/i.test(raw)) return 'WaveSpeed';
   if (/volcengine|\bark\b/i.test(raw)) return 'Volcengine Ark';
@@ -217,9 +257,8 @@ export function formatUserError(
   if (aiapbotUnavailable) {
     return byokErrorCopy(locale).aiapbotModelUnavailable(aiapbotUnavailable[1] || 'Aiapbot');
   }
-  if (/upscale\s+requires\s+a\s+public\s+http:\/\/\s+or\s+https:\/\/\s+video_url/i.test(raw)) {
-    return byokErrorCopy(locale).aiapbotVideoUpscalePublicUrl;
-  }
+  const gatewayCopy = formatAiapbotGatewayError(raw, locale);
+  if (gatewayCopy) return gatewayCopy;
   if (/disabled in MaaS-only mode/i.test(raw)) {
     return /account sign-in/i.test(raw)
       ? byokErrorCopy(locale).maasAccountDisabled

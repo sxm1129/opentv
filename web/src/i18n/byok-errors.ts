@@ -12,8 +12,32 @@ export const enByokErrors = {
     `${model} does not support aspect ratio ${aspect}. Use auto or a supported ratio.`,
   aiapbotModelUnavailable: (model: string) =>
     `${model} is not available. Choose an available Aiapbot model.`,
-  aiapbotVideoUpscalePublicUrl:
-    'Aiapbot video upscale currently requires a public http(s):// video URL rather than a local file. Host the video at a public URL first, or switch models.',
+  aiapbotVideoUpscaleTooLarge:
+    'Video exceeds the 200MB limit for Aiapbot video upscale. Trim or compress the video and retry.',
+  aiapbotVideoUpscaleFormatUnsupported:
+    'Aiapbot video upscale only supports standard MP4 (.mp4) or MOV (.mov) videos. Convert the file format and retry.',
+  aiapbotVideoUpscaleDurationExceeded: (maxSec: string) =>
+    `Video exceeds the ${maxSec}s maximum duration for this upscale model. Trim the clip and retry.`,
+  aiapbotVideoUpscaleDimensionInvalid:
+    'Input video dimensions are outside the supported range for Aiapbot video upscale (short edge 360–1440px, long edge 360–2560px).',
+  aiapbotVideoUpscaleSourceNotReady:
+    'The upstream video task is not ready or inaccessible for direct chaining. Re-run with a local video asset.',
+  aiapbotMediaFormatUnsupported:
+    'This media format is not supported by Aiapbot. Convert the file and retry.',
+  aiapbotPayloadTooLarge:
+    'The uploaded payload exceeds Aiapbot’s size limit. Compress or trim the file and retry.',
+  aiapbotMediaDimensionInvalid:
+    'The media size or dimensions are outside Aiapbot’s supported range.',
+  aiapbotTaskNotFound:
+    'The referenced Aiapbot task was not found or belongs to another account.',
+  aiapbotTaskStateConflict:
+    'The Aiapbot task is not in a ready state yet. Check task status and retry shortly.',
+  aiapbotVideoQuoteChanged:
+    'The upscale quote expired or parameters changed. Re-run to refresh the quote.',
+  aiapbotIdempotencyConflict:
+    'Duplicate submission key conflict. Retry to submit with a fresh request ID.',
+  aiapbotParamInvalid: (detail: string) =>
+    detail ? `Invalid model parameters: ${detail}` : 'Invalid model parameters. Adjust your settings before retrying.',
   maasExternalBlocked: 'This external cloud provider is unavailable here. Use Aiapbot or a local provider.',
   maasUnsupportedCapability: (cap: string) =>
     `Capability "${cap}" is not yet available on Aiapbot.`,
@@ -31,8 +55,32 @@ export const zhByokErrors: typeof enByokErrors = {
     `${model} 不支持画幅 ${aspect}。请改用 auto 或该模型支持的画幅。`,
   aiapbotModelUnavailable: (model: string) =>
     `${model} 当前不可用。请改选可用的 Aiapbot 模型。`,
-  aiapbotVideoUpscalePublicUrl:
-    'Aiapbot 视频超分当前需要公网可访问的 http(s):// 视频链接，暂不支持直接上传本地文件。请先托管视频链接后再试，或切换其他模型。',
+  aiapbotVideoUpscaleTooLarge:
+    '视频文件超过 Aiapbot 视频超分 200MB 上限，请裁剪片段或压缩码率后重试。',
+  aiapbotVideoUpscaleFormatUnsupported:
+    'Aiapbot 视频超分目前仅支持标准 MP4（.mp4）或 MOV（.mov）视频，请转换格式后重试。',
+  aiapbotVideoUpscaleDurationExceeded: (maxSec: string) =>
+    `视频时长超过当前超分模型 ${maxSec} 秒上限，请裁剪片段后重试。`,
+  aiapbotVideoUpscaleDimensionInvalid:
+    '输入视频分辨率超出 Aiapbot 视频超分支持范围（短边 360–1440px，长边 360–2560px）。',
+  aiapbotVideoUpscaleSourceNotReady:
+    '上游视频任务暂未就绪或无权直接串联，请基于本地视频素材重试。',
+  aiapbotMediaFormatUnsupported:
+    'Aiapbot 暂不支持该媒体格式，请转换格式后重试。',
+  aiapbotPayloadTooLarge:
+    '上传文件超过 Aiapbot 请求体积上限，请压缩或裁剪后重试。',
+  aiapbotMediaDimensionInvalid:
+    '媒体体积或分辨率超出 Aiapbot 支持范围。',
+  aiapbotTaskNotFound:
+    '未找到对应的 Aiapbot 任务，或该任务不属于当前账号。',
+  aiapbotTaskStateConflict:
+    'Aiapbot 任务当前状态尚不可用，请确认状态后再试。',
+  aiapbotVideoQuoteChanged:
+    '超分报价已过期或参数发生变化，请重新发起以刷新报价。',
+  aiapbotIdempotencyConflict:
+    '幂等请求键冲突，请重新发起生成。',
+  aiapbotParamInvalid: (detail: string) =>
+    detail ? `模型参数无效：${detail}` : '模型参数无效，请调整设置后再试。',
   maasExternalBlocked: '当前版本暂不支持该外部云平台，请改用 Aiapbot 或本地模型。',
   maasUnsupportedCapability: (cap: string) =>
     `当前平台暂未开放能力「${cap}」，请改用其他模式。`,
