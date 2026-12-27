@@ -580,33 +580,44 @@ test('HttpJobs scheduler supports >24 queued jobs, rejects wait=1, auto-generate
   const session = await handle.store.withUserDataScope({ accountId: 'u-sched', workspaceId: 'ws-sched' }, () =>
     handle.agentRuntime.createSession(createdProjectId, { agentId: NATIVE_AGENT_ID, canvasId: activeCanvasId }),
   );
+  const baseMsgBody = {
+    content: 'hello', canvasId: activeCanvasId, permissionMode: 'auto', selectedNodeIds: ['n1'], reasoning: 'low',
+    followUpMode: 'queue', skillIds: ['skill-a'], mentions: [{ kind: 'node', id: 'n1', label: 'N1' }],
+    expectedRevision: 'rev-1', explicitSettings: { mode: 'auto' }, choiceCardResponse: { cardId: 'c1', optionIds: ['o1'] }, requestId: 'req-1',
+  };
   const msg1 = await handle.app.request(`http://127.0.0.1/api/projects/${createdProjectId}/agent/sessions/${session.id}/messages?wait=0`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'msg-digest-key' },
-    body: JSON.stringify({ content: 'hello', canvasId: activeCanvasId, permissionMode: 'auto', selectedNodeIds: ['n1'], reasoning: 'low' }),
+    body: JSON.stringify(baseMsgBody),
   });
   assert.equal(msg1.status, 202);
-  const msgDiffCanvas = await handle.app.request(`http://127.0.0.1/api/projects/${createdProjectId}/agent/sessions/${session.id}/messages?wait=0`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'msg-digest-key' },
-    body: JSON.stringify({ content: 'hello', permissionMode: 'auto', selectedNodeIds: ['n1'], reasoning: 'low' }),
-  });
-  assert.equal(msgDiffCanvas.status, 409);
-  assert.equal(((await msgDiffCanvas.json()) as { code?: string }).code, 'idempotency_conflict');
-  const msgDiffNodes = await handle.app.request(`http://127.0.0.1/api/projects/${createdProjectId}/agent/sessions/${session.id}/messages?wait=0`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'msg-digest-key' },
-    body: JSON.stringify({ content: 'hello', canvasId: activeCanvasId, permissionMode: 'auto', selectedNodeIds: ['n2'], reasoning: 'low' }),
-  });
-  assert.equal(msgDiffNodes.status, 409);
-  assert.equal(((await msgDiffNodes.json()) as { code?: string }).code, 'idempotency_conflict');
+  const { jobId: baseJobId } = await msg1.json() as { jobId: string };
+  for (const patch of [
+    { canvasId: undefined },
+    { selectedNodeIds: ['n2'] },
+    { followUpMode: 'steer' },
+    { skillIds: ['skill-b'] },
+    { mentions: [{ kind: 'node', id: 'n2', label: 'N2' }] },
+    { expectedRevision: 'rev-2' },
+    { explicitSettings: { mode: 'plan' } },
+    { choiceCardResponse: { cardId: 'c1', optionIds: ['o2'] } },
+    { requestId: 'req-2' },
+  ]) {
+    const res = await handle.app.request(`http://127.0.0.1/api/projects/${createdProjectId}/agent/sessions/${session.id}/messages?wait=0`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'msg-digest-key' },
+      body: JSON.stringify({ ...baseMsgBody, ...patch }),
+    });
+    assert.equal(res.status, 409, `Expected 409 for changed field(s): ${Object.keys(patch).join(',')}`);
+    assert.equal(((await res.json()) as { code?: string }).code, 'idempotency_conflict');
+  }
   const msgReplay = await handle.app.request(`http://127.0.0.1/api/projects/${createdProjectId}/agent/sessions/${session.id}/messages?wait=0`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'msg-digest-key' },
-    body: JSON.stringify({ content: 'hello', canvasId: activeCanvasId, permissionMode: 'auto', selectedNodeIds: ['n1'], reasoning: 'low' }),
+    body: JSON.stringify(baseMsgBody),
   });
   assert.equal(msgReplay.status, 202);
-  assert.equal(((await msgReplay.json()) as { jobId: string }).jobId, ((await msg1.json()) as { jobId: string }).jobId);
+  assert.equal(((await msgReplay.json()) as { jobId: string }).jobId, baseJobId);
   await new Promise((r) => setTimeout(r, 80));
 });
 

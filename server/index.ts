@@ -2963,15 +2963,14 @@ export async function createServer(
       ? 'msg-' + (msgIdemKey ? createHash('sha256').update(JSON.stringify([msgScope?.workspaceId?.trim() ?? '', msgScope?.accountId?.trim() ?? '', sessionId, msgIdemKey])).digest('hex').slice(0, 24) : randomUUID())
       : undefined;
     let turn: Awaited<ReturnType<typeof agentRuntime.startMessage>> | undefined;
-    const attachmentKeys = body.attachments?.map((a) => ({ id: a.id, relativePath: a.relativePath, sourceProjectId: a.sourceProjectId ?? '' })) ?? [];
-    return jobs.run(c, {
-      kind: 'agent-message', projectId,
-      requestPayload: {
-        sessionId, content: body.content, mode: body.mode ?? '', modelId: body.modelId ?? '', stagePrompt: stagePrompt ?? '',
-        canvasId: body.canvasId ?? '', agentId: body.agentId ?? '', permissionMode: body.permissionMode ?? '',
-        reasoning: body.reasoning ?? '', selectedNodeIds: body.selectedNodeIds ?? [], attachments: attachmentKeys,
-      },
-    }, async ({ signal, jobId }) => {
+    const attachmentKeys = body.attachments?.map((a) => ({ id: a.id, relativePath: a.relativePath, sourceProjectId: a.sourceProjectId ?? '', url: a.url ?? '' })) ?? [];
+    const requestPayload = {
+      sessionId, content: body.content, mode: body.mode ?? '', modelId: body.modelId ?? '', stagePrompt: stagePrompt ?? '', canvasId: body.canvasId ?? '',
+      agentId: body.agentId ?? '', permissionMode: body.permissionMode ?? '', reasoning: body.reasoning ?? '', selectedNodeIds: body.selectedNodeIds ?? [], attachments: attachmentKeys,
+      singleReference: body.singleReference ?? '', followUpMode: body.followUpMode ?? '', mentions: body.mentions ?? [], skillIds: body.skillIds ?? [],
+      expectedRevision: body.expectedRevision ?? '', explicitSettings: body.explicitSettings ?? null, choiceCardResponse: body.choiceCardResponse ?? null, requestId: body.requestId ?? '',
+    };
+    return jobs.run(c, { kind: 'agent-message', projectId, requestPayload }, async ({ signal, jobId }) => {
       const session = await (turn?.completion ?? (deferStart && (asyncReceipt || stagePrompt)
         ? (await agentRuntime.startMessage(projectId, sessionId, { ...input, signal, stagePrompt, receiptId: reservedMessageId })).completion
         : agentRuntime.sendMessage(projectId, sessionId, {
