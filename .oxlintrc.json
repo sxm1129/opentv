@@ -43,6 +43,12 @@
       }
     },
     {
+      "files": ["cloud/admin-cli.ts"],
+      "rules": {
+        "od/no-process-env": "off"
+      }
+    },
+    {
       "files": ["desktop/scripts/licenses.mjs"],
       "rules": {
         "od/no-cjk-literal": "off"

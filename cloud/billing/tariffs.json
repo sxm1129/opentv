@@ -1,0 +1,63 @@
+{
+  "version": "2026-12-27.v1",
+  "currency": "CNY",
+  "note": "Initial operational ceiling tariff table in CNY (converted to micro-CNY integer units in quote.ts). Models absent from this table require verified upstream preflight or are blocked from paid calls.",
+  "models": {
+    "lf/deepseek-v4-flash": {
+      "modality": "text",
+      "unit": "1k_tokens",
+      "inputCnyPer1k": "0.004",
+      "outputCnyPer1k": "0.012",
+      "defaultMaxInputTokens": 8000,
+      "defaultMaxOutputTokens": 4000
+    },
+    "lf/doubao-seed-2.2-turbo": {
+      "modality": "text",
+      "unit": "1k_tokens",
+      "inputCnyPer1k": "0.006",
+      "outputCnyPer1k": "0.018",
+      "defaultMaxInputTokens": 8000,
+      "defaultMaxOutputTokens": 4000
+    },
+    "lf/minimax-h3-image-pro": {
+      "modality": "image",
+      "unit": "image",
+      "baseCnyPerUnit": "0.35",
+      "resolutionMultipliers": { "1K": "1", "2K": "1.5", "4K": "2.5" }
+    },
+    "lf/lens-vida-nnsr": {
+      "modality": "image",
+      "unit": "image",
+      "baseCnyPerUnit": "0.18",
+      "resolutionMultipliers": { "1K": "1", "2K": "1.5", "4K": "2" }
+    },
+    "lf/happywan": {
+      "modality": "video",
+      "unit": "second",
+      "baseCnyPerUnit": "0.28",
+      "resolutionMultipliers": { "480P": "1", "720P": "1.5", "1080P": "2.5" }
+    },
+    "lf/minimax-h3": {
+      "modality": "video",
+      "unit": "second",
+      "baseCnyPerUnit": "0.385",
+      "resolutionMultipliers": { "768P": "1", "2K": "1.8" }
+    },
+    "lf/volcengine-enhance-video-standard": {
+      "modality": "video",
+      "unit": "second",
+      "baseCnyPerUnit": "0.15",
+      "resolutionMultipliers": { "720P": "1", "1080P": "1.2", "2K": "1.8", "4K": "2.5" }
+    },
+    "lf/cosyvoice-v3.5-flash": {
+      "modality": "audio",
+      "unit": "1k_chars",
+      "baseCnyPerUnit": "0.08"
+    },
+    "lf/doubao-seed-audio-1.5": {
+      "modality": "audio",
+      "unit": "request",
+      "baseCnyPerUnit": "0.12"
+    }
+  }
+}
