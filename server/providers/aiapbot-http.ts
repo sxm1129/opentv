@@ -334,6 +334,7 @@ export async function downloadResult(
   taskId?: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
+  const proxyEnv = effectiveProxyEnv(env);
   try {
     const res = await safeDownload(url, {
       policy: 'public-https',
@@ -343,7 +344,7 @@ export async function downloadResult(
       maxBytes,
       signal,
       request,
-      ...(hasActiveEnvProxy(env) ? { env: env as NodeJS.ProcessEnv } : {}),
+      ...(proxyEnv !== undefined ? { env: proxyEnv as NodeJS.ProcessEnv } : {}),
     });
     return { buffer: res.buffer, mimeType: res.mimeType };
   } catch (error) {
@@ -355,7 +356,7 @@ export async function downloadResult(
       if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
         let publicHttps = false;
         try { publicHttps = new URL(url).protocol === 'https:'; } catch { publicHttps = false; }
-        const dnsBlocked = error.code === 'UNSAFE_URL' && await isFakeIpDomain(url, env);
+        const dnsBlocked = error.code === 'UNSAFE_URL' && await isFakeIpDomain(url, proxyEnv);
         throw new AiapbotResultHostError(publicHttps, dnsBlocked);
       }
     }

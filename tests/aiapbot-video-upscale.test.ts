@@ -828,15 +828,32 @@ test('videoFromSuccess falls back to authenticated /result only on confirmed TUN
       ),
       (err: unknown) => err instanceof AiapbotResultHostError && !err.dnsBlocked,
     );
+    // Explicit NODE_USE_ENV_PROXY=0 opts out of proxyOptions symmetrically in both safeDownload and isFakeIpDomain.
+    await assert.rejects(
+      () => videoFromSuccess(
+        async (url) => {
+          if (String(url) === fakeIpDomainUrl) throw new Error('NODE_USE_ENV_PROXY=0 must not bypass DNS via proxyOptions');
+          return new Response('', { status: 404 });
+        },
+        AIAPBOT_BASE_URL, 'vid-fb-optout', { result_url: fakeIpDomainUrl }, KEY, signal, undefined, { NODE_USE_ENV_PROXY: '0' },
+      ),
+      (err: unknown) => err instanceof AiapbotResultHostError && err.dnsBlocked,
+    );
   } finally {
     configureCompatibleProxy({});
   }
 
-  // 3. When /result returns 404/500, preserve original AiapbotResultHostError without reading discarded body.
+  // 3. When /result returns 404/500, cancel unread body and preserve original AiapbotResultHostError.
+  let cancelled404 = false;
+  const err404Res = new Response(new ReadableStream({
+    start(ctrl) { ctrl.enqueue(new TextEncoder().encode('not ready')); },
+    cancel() { cancelled404 = true; },
+  }), { status: 404 });
   await assert.rejects(
-    () => videoFromSuccess(async () => new Response('not ready', { status: 404 }), AIAPBOT_BASE_URL, 'vid-fb-404', { result_url: fakeIpDomainUrl }, KEY, signal),
+    () => videoFromSuccess(async () => err404Res, AIAPBOT_BASE_URL, 'vid-fb-404', { result_url: fakeIpDomainUrl }, KEY, signal),
     (err: unknown) => err instanceof AiapbotResultHostError && err.dnsBlocked,
   );
+  assert.equal(cancelled404, true);
 
   // 4. When /result returns 402, surface AiapbotPortalError.
   await assert.rejects(
