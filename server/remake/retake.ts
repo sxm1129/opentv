@@ -1,13 +1,14 @@
 import { GenerationTrace } from '../generation-tracking.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
 import type { AssetItem, AssetRef, CanvasDocument, CanvasNode, NodeTake, ProjectMetadata } from '../../shared/types.ts';
 import { buildSrtFromShots, ffmpegMedia } from '../media/ffmpeg.ts';
 import type { ProjectStore } from '../projects/store.ts';
-import type { ProviderGatewayLike } from '../workflows/executor.ts';
+import type { MediaOutput } from '../cloud-contracts.ts';
+import type { GeneratedMediaOutput, ProviderGatewayLike } from '../workflows/executor.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
 import type { TrackingCaller } from '../../shared/tracking-config.ts';
 import { filmSequence, noteEnding, productionSequence, reviewFilm } from './production-review.ts';
@@ -101,6 +102,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     return nodes;
   };
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-retake-'));
+  let candidate: GeneratedMediaOutput | MediaOutput | undefined;
   try {
     report('正在补拍第 ' + shotNumber + ' 段，原片仍保留…');
     await check();
@@ -114,7 +116,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
       ctx: opts.tracking?.ctx,
     });
     const clip = clips[shotNumber - 1];
-    let result, candidate, probe;
+    let result, probe;
     let cost: number | undefined;
     try {
       result = await trace.run(() => providers.generateVideo({
@@ -124,17 +126,22 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
         mode: firstFramePath ? 'image-to-video' : 'text-to-video', nodeMode: data.mode, firstFramePath,
         referenceImagePaths: firstFramePath ? [firstFramePath] : [], signal, idempotencyKey: opts.key + ':retake:' + video.id,
       }));
+      candidate = result.outputs[0];
+      if (result.outputs.length > 1) {
+        await Promise.allSettled(result.outputs.slice(1).map((extra) => (extra.file ? extra.dispose?.() : undefined)));
+      }
       cost = result.costUsd ?? computeEstimatedCostUsd(model, { durationSec: data.durationSec });
       trace.move('save');
       if (cost > 0) await opts.bill(cost);
       await check();
-      candidate = result.outputs[0];
       if (!candidate || result.model !== model || result.providerId && result.providerId !== expectedProviderId) {
         trace.finish({ model, modelProvider: expectedProviderId, estimatedCostUsd: cost, outcome: 'failure' });
         return keep('failed');
       }
       clip.path = path.join(dir, 'candidate.mp4');
-      await writeFile(clip.path, candidate.buffer);
+      if (candidate.file) await copyFile(candidate.file, clip.path);
+      else if (candidate.buffer) await writeFile(clip.path, candidate.buffer);
+      else return keep('failed');
       probe = await ffmpegMedia.probeMedia(clip.path);
       trace.finish({
         model, modelProvider: expectedProviderId, estimatedCostUsd: cost,
@@ -174,11 +181,17 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     const checked = await reviewFilm(timeline, stitched.outputPath, stitched.durationSec, reviewVideo, signal);
     if (checked.status !== 'passed') return keep('kept');
     await check();
-    const replacement = asRef(await store.saveAssetBuffer(project.id, {
-      filename: 'retake-' + shotNumber + '.mp4', buffer: candidate.buffer, model, prompt,
-      kind: 'video', category: 'video', role: 'clip', source: 'generated', canvasId: canvas.id, nodeId: video.id,
-      width: probe.width, height: probe.height, durationSec: probe.durationSec,
-    }));
+    const replacement = asRef(candidate.file
+      ? await store.importAssetFile(project.id, candidate.file, {
+          filename: 'retake-' + shotNumber + '.mp4', model, prompt,
+          kind: 'video', category: 'video', role: 'clip', source: 'generated', canvasId: canvas.id, nodeId: video.id,
+          width: probe.width, height: probe.height, durationSec: probe.durationSec,
+        })
+      : await store.saveAssetBuffer(project.id, {
+          filename: 'retake-' + shotNumber + '.mp4', buffer: candidate.buffer!, model, prompt,
+          kind: 'video', category: 'video', role: 'clip', source: 'generated', canvasId: canvas.id, nodeId: video.id,
+          width: probe.width, height: probe.height, durationSec: probe.durationSec,
+        }));
     const final = asRef(await store.saveAssetBuffer(project.id, {
       filename: 'final-retake.mp4', buffer: await readFile(stitched.outputPath),
       kind: 'video', category: 'final', role: 'final', source: 'generated', canvasId: canvas.id, nodeId: editor.id,
@@ -196,6 +209,7 @@ export async function repairOnce(opts: RetakeOptions): Promise<CanvasNode[] | un
     await check();
     return keep('failed');
   } finally {
+    if (candidate?.file) await candidate.dispose?.();
     await rm(dir, { recursive: true, force: true });
   }
 }

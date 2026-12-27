@@ -1,7 +1,19 @@
-import type { AssetKind } from '@shared/types';
+import type { AssetKind } from '../../../shared/types.ts';
 
 export const MAX_COMPOSER_FILES = 30;
 export const MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_VIDEO_UPLOAD_FILE_BYTES = 200 * 1024 * 1024;
+
+const VIDEO_UPLOAD_EXT_RE = /\.(mp4|mov|webm|m4v|mkv|avi)$/i;
+
+export function isVideoUploadFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const mime = (file.type || '').toLowerCase();
+  return mime.startsWith('video/') || VIDEO_UPLOAD_EXT_RE.test(file.name);
+}
+
+export function maxUploadBytesForFile(file: Pick<File, 'name' | 'type'>): number {
+  return isVideoUploadFile(file) ? MAX_VIDEO_UPLOAD_FILE_BYTES : MAX_UPLOAD_FILE_BYTES;
+}
 
 type MinimalFsEntry = {
   isFile: boolean;

@@ -70,12 +70,14 @@ import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, isMaasOnly, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
 import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
+import { isApiMounted } from '../../api/transport';
 import {
   MAX_COMPOSER_FILES,
   MAX_UPLOAD_FILE_BYTES,
   collectDroppedFiles,
   extractClipboardFiles,
   formatFileSize,
+  maxUploadBytesForFile,
 } from '@/utils/composerFiles';
 import { hasConfiguredRemoteProvider } from '../../utils/providerReadiness';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -893,7 +895,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           skippedEmpty += 1;
           continue;
         }
-        if (file.size > MAX_UPLOAD_FILE_BYTES) {
+        const fileLimit = isApiMounted() ? MAX_UPLOAD_FILE_BYTES : maxUploadBytesForFile(file);
+        if (file.size > fileLimit) {
           skippedLarge += 1;
           continue;
         }
@@ -905,10 +908,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       }
 
       if (skippedLarge > 0) {
-        pushToast(
-          ctx.isZh ? '部分文件超过 50 MB 限制，已跳过' : 'Skipped files exceeding 50 MB limit',
-          'warning',
-        );
+        pushToast(t.workspace.composerSkippedTooLarge, 'warning');
       } else if (skippedEmpty > 0) {
         pushToast(ctx.isZh ? '空文件无法上传，已跳过' : 'Skipped empty file(s)', 'warning');
       } else if (skippedLimit > 0) {

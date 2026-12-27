@@ -224,6 +224,7 @@ export const en = {
   },
   workspace: {
     portraitHint: 'Reference images with realistic faces may be restricted.',
+    composerSkippedTooLarge: 'Skipped files exceeding the size limit (50 MB / 200 MB for video)',
     editRejectedInput: 'Edit inputs',
     ...enStageRecording,
     matchFirstFrame: 'Match first frame',

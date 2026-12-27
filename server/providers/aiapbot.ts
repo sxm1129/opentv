@@ -21,14 +21,15 @@ import {
   type AiapbotModality,
   type AiapbotVideoWire,
 } from '../../shared/aiapbot-models.ts';
-import { resolveMediaBinaries, validateMp4Buffer } from '../media/ffmpeg.ts';
+import { readFile } from 'node:fs/promises';
+import type { MediaOutput } from '../cloud-contracts.ts';
 import { canonicalizeAudioRequest, canonicalizeImageMode, isModelAvailable, modelMatchesMediaMode } from '../../shared/model-capabilities.ts';
 import type { DnsResolver } from '../net/public-ip.ts'; import {
-  AiapbotPortalError, AiapbotResultHostError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody, downloadResult,
-  errorText, httpError, imageBuffers, inferMediaMime, raceAbort, readBoundedBytes, readBoundedJson, readBoundedText,
-  readId, readJson, readStatus, readVideoUrl, redactAiapbotError, submitSignal, type AiapbotFetch,
+  AiapbotPortalError, aiapbotBillingOpenError, aiapbotHeaders, aiapbotPortalError, assertNotFakeIpGateway, cancelResponseBody,
+  errorText, httpError, imageBuffers, inferMediaMime, raceAbort,
+  readId, readJson, readStatus, redactAiapbotError, submitSignal, type AiapbotFetch,
 } from './aiapbot-http.ts';
-import { SAFE_DOWNLOAD_LIMITS } from './safe-download.ts';
+import { videoFromSuccess, videoOutputFromSuccess } from './aiapbot-video-output.ts';
 import { clearImageTaskKeys, recordImageTaskKey } from './aiapbot-images.ts';
 import { enrichAiapbotImageCapabilities, resolveAiapbotImageSize } from './aiapbot-image-size.ts';
 import { fitAiapbotVideoFrame } from './aiapbot-video-frames.ts';
@@ -310,55 +311,7 @@ async function videoPayload(
   }, req.model);
 }
 
-async function validateVideo(buffer: Buffer, signal: AbortSignal): Promise<void> {
-  const { ffmpeg } = await resolveMediaBinaries();
-  if (!ffmpeg) throw new Error('Install FFmpeg before generating Aiapbot videos.');
-  await validateMp4Buffer(buffer, ffmpeg, signal);
-}
-
-export async function videoFromSuccess(
-  request: AiapbotFetch | undefined,
-  baseUrl: string,
-  id: string,
-  body: unknown,
-  apiKey: string,
-  signal: AbortSignal,
-  prompt?: string, env?: Readonly<Record<string, string | undefined>>,
-): Promise<Buffer> {
-  const checked = async (buffer: Buffer) => { await validateVideo(buffer, signal); return buffer; };
-  const direct = readVideoUrl(body);
-  let directError: AiapbotResultHostError | undefined;
-  if (direct) {
-    try {
-      const downloaded = await downloadResult(request, direct, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env);
-      return await checked(downloaded.buffer);
-    } catch (error) {
-      if (!(error instanceof AiapbotResultHostError) || !error.dnsBlocked) throw error;
-      directError = error;
-    }
-  }
-  const resultUrl = `${baseUrl}/video/jobs/${encodeURIComponent(id)}/result`;
-  const response = await (request ?? fetch)(resultUrl, { method: 'GET', headers: aiapbotHeaders(apiKey), redirect: 'manual', signal });
-  if (response.status >= 300 && response.status < 400) {
-    const location = response.headers.get('location');
-    await cancelResponseBody(response);
-    if (!location) throw new Error('Aiapbot result URL must be a public https address.');
-    let nextUrl: string;
-    try { nextUrl = new URL(location, resultUrl).href; } catch { throw new Error('Aiapbot result URL must be a public https address.'); }
-    return checked((await downloadResult(request, nextUrl, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env)).buffer);
-  }
-  if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(id); }
-  if (!response.ok) {
-    if (directError) { await cancelResponseBody(response); throw directError; }
-    throw httpError(response.status, await readBoundedText(response, signal), apiKey, prompt, id);
-  }
-  if ((response.headers.get('content-type') ?? '').includes('json')) {
-    const url = readVideoUrl(await readBoundedJson(response, apiKey, signal, prompt));
-    if (!url) throw directError ?? new Error('Aiapbot result did not include a video URL.');
-    return checked((await downloadResult(request, url, apiKey, signal, prompt, SAFE_DOWNLOAD_LIMITS.video, id, env)).buffer);
-  }
-  return checked(await readBoundedBytes(response, SAFE_DOWNLOAD_LIMITS.video, signal));
-}
+export { videoFromSuccess, videoOutputFromSuccess };
 
 export async function generateAiapbotVideo(
   req: VideoGenerationRequest & { baseUrl?: string; apiKey: string; model: string },
@@ -368,8 +321,9 @@ export async function generateAiapbotVideo(
     clock?: AiapbotClock;
     manifest?: readonly AiapbotManifestModel[]; descriptor?: ModelDescriptor;
     env?: Readonly<Record<string, string | undefined>>; resolve?: DnsResolver;
+    preferFileOutput?: boolean;
   } = {},
-): Promise<{ predictionId: string; outputs: Array<{ buffer: Buffer; mimeType: string }> }> {
+): Promise<{ predictionId: string; outputs: MediaOutput[] }> {
   const model = runtimeModel(req.model, 'video', options.manifest, options.descriptor);
   if (!model) {
     throw new Error(`${req.model} is not an Aiapbot video model.`);
@@ -463,8 +417,13 @@ export async function generateAiapbotVideo(
       if (kind === 'success') {
         await req.onReceipt?.({ ...receipt, status: 'succeeded' });
         videoSucceeded = true;
-        const buffer = await videoFromSuccess(options.request, baseUrl, id, body, req.apiKey, signal, req.prompt, options.env);
-        return { predictionId: id, outputs: [{ buffer, mimeType: 'video/mp4' }] };
+        const output = await videoOutputFromSuccess(options.request, baseUrl, id, body, req.apiKey, signal, req.prompt, options.env);
+        if (options.preferFileOutput || output.buffer) return { predictionId: id, outputs: [output] };
+        try {
+          return { predictionId: id, outputs: [{ buffer: await readFile(output.file), mimeType: output.mimeType }] };
+        } finally {
+          await output.dispose();
+        }
       }
       if (kind === 'progress') {
         await req.onProgress?.(status);
@@ -480,7 +439,7 @@ export async function generateAiapbotVideo(
   }
 }
 
-export { recoverAiapbotVideo } from './aiapbot-video-recovery.ts';
+export { recoverAiapbotVideo, recoverAiapbotVideoOutput } from './aiapbot-video-recovery.ts';
 
 type AiapbotImageSubmit = { id?: string; body: unknown };
 const inflightImageSubmits = new WeakMap<Map<string, Promise<string>>, Map<string, Promise<AiapbotImageSubmit>>>();
@@ -694,6 +653,7 @@ export { aiapbotDefaultProvider };
 export async function selectAiapbot(input: {
   rawId: string; resolvedId: string; modality: ModelDescriptor['modality']; explicitProviderId?: string;
   providers: readonly ProviderConfig[]; mode?: string; signal?: AbortSignal;
+  isModelAllowed?: (model: ModelDescriptor) => boolean;
 }, fail: { missing(message: string): Error; unavailable(modelId: string, message: string): Error }): Promise<{ model: ModelDescriptor; provider: ProviderConfig } | undefined> {
   const omitted = !input.rawId.trim();
   if (omitted && !input.explicitProviderId?.trim()) return undefined;
@@ -707,11 +667,12 @@ export async function selectAiapbot(input: {
     throw fail.unavailable(omitted ? AIAPBOT_PROVIDER_ID : (route.action === 'unavailable' ? route.modelId : AIAPBOT_PROVIDER_ID), route.action === 'unavailable' ? route.message : 'Aiapbot provider is not configured.');
   }
   const listed = await listAiapbotModels({ baseUrl: provider.baseUrl, apiKey: provider.apiKey ?? '', signal: input.signal });
+  const visibleModels = input.isModelAllowed ? listed.models.filter(input.isModelAllowed) : listed.models;
   if (omitted) {
     const modality = input.modality === 'image' || input.modality === 'video' || input.modality === 'audio' || input.modality === 'text'
       ? input.modality : undefined;
     const picked = modality ? pickUnpinnedAiapbotModel(
-      listed.models, [provider], modality, input.mode, isModelAvailable,
+      visibleModels, [provider], modality, input.mode, isModelAvailable,
       (model, mediaModality, mode) => modelMatchesMediaMode(model, mediaModality, mode),
     ) : undefined;
     if (listed.failed || !picked) throw fail.unavailable(AIAPBOT_PROVIDER_ID, 'Aiapbot catalog does not list this model, so it was not sent to another provider.');
@@ -723,7 +684,7 @@ export async function selectAiapbot(input: {
         : input.modality === 'audio' ? canonicalizeAudioRequest(input.mode)
           : input.mode.trim().toLowerCase())
     : '';
-  const model = listed.models.find((item) => item.id === (route.action === 'use' ? route.modelId : '') && item.modality === input.modality);
+  const model = visibleModels.find((item) => item.id === (route.action === 'use' ? route.modelId : '') && item.modality === input.modality);
   if (listed.failed || !model || model.available === false) {
     throw fail.unavailable(route.action === 'use' ? route.modelId : AIAPBOT_PROVIDER_ID, 'Aiapbot catalog does not list this model, so it was not sent to another provider.');
   }
@@ -787,7 +748,10 @@ export async function runAiapbotImage(req: ImageGenerationRequest, modelId: stri
   return { modelId, providerId: provider.id, predictionId: res.predictionId, estimatedCostUsd: 0, outputs: await save(res.outputs, req.saveToPath) };
 }
 
-export async function runAiapbotVideo(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: Array<{ buffer: Buffer; mimeType: string }>, saveToPath?: string) => Promise<Array<{ buffer: Buffer; mimeType: string }>>, env?: Readonly<Record<string, string | undefined>>) {
-  const result = await generateAiapbotVideo({ ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: model.id }, tasks, { descriptor: model, env });
-  return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs: await save(result.outputs, req.saveToPath) };
+export async function runAiapbotVideo(req: VideoGenerationRequest, model: ModelDescriptor, provider: ProviderConfig, tasks: Map<string, Promise<string>>, save: (outputs: MediaOutput[], saveToPath?: string) => Promise<MediaOutput[]>, env?: Readonly<Record<string, string | undefined>>) {
+  const result = await generateAiapbotVideo({ ...req, baseUrl: provider.baseUrl, apiKey: requireAiapbotKey(provider), model: model.id }, tasks, { descriptor: model, env, preferFileOutput: true });
+  let outputs: MediaOutput[];
+  try { outputs = await save(result.outputs, req.saveToPath); }
+  catch (error) { await Promise.allSettled(result.outputs.map((out) => (out.file ? out.dispose() : undefined))); throw error; }
+  return { modelId: model.id, providerId: provider.id, predictionId: result.predictionId, estimatedCostUsd: 0, outputs };
 }

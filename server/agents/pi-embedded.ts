@@ -35,6 +35,8 @@ interface PiTurn {
   prior: AgentMessage[];
   callbacks: ProviderAdapterCallbacks;
   extraTools: OpenTvAgentTool[];
+  allowedNativeTools?: ReadonlySet<string>;
+  onAgentTurnCharge?: (input: { sessionId: string; turnId: string; toolCallId: string }) => Promise<void>;
   deps: McpDeps;
   cwd: string;
   systemPrompt: string;
@@ -127,7 +129,7 @@ function resources(prompt: string, tools: OpenTvAgentTool[], ctx: OpenTvToolCont
   };
 }
 
-function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefinition {
+function customTool(tool: OpenTvAgentTool, { context, deps, session, assistantMsg, onAgentTurnCharge }: PiTurn): ToolDefinition {
   return {
     name: tool.name, label: tool.name, description: tool.description,
     parameters: tool.parameters as ToolDefinition['parameters'],
@@ -141,6 +143,7 @@ function customTool(tool: OpenTvAgentTool, { context, deps }: PiTurn): ToolDefin
       });
       const charge = context.takeCharge?.(callId);
       if (mayUseCredits(tool.name) && charge?.tool !== tool.name) throw new Error('Missing charge approval');
+      await onAgentTurnCharge?.({ sessionId: session.id, turnId: assistantMsg.id, toolCallId: callId });
       const result = await (charge ? activeCharge.run(charge, execute) : execute());
       if (result.canvasChanged) {
         const { projectId, canvasId } = context;
@@ -289,7 +292,9 @@ async function executeTurn(turn: PiTurn): Promise<void> {
   });
 
   await turn.callbacks.onModelResolved?.(assistantMsg.modelId);
-  const tools = [...createOpenTvAgentTools(deps), ...turn.extraTools].filter((tool) => modeAllows(context.mode, tool.name));
+  const tools = [...createOpenTvAgentTools(deps), ...turn.extraTools].filter(
+    (tool) => modeAllows(context.mode, tool.name) && (!turn.allowedNativeTools || turn.allowedNativeTools.has(tool.name)),
+  );
   const director = OPENTV_MCP_RESOURCES.find((item) => item.name === 'opentv-director')!;
   const prompt = [turn.systemPrompt,
     'Use the registered opentv_ tool names. Local imports use project assetRelativePath only.',

@@ -2,7 +2,9 @@ import { BRAND } from '../../shared/brand.ts';
 import { projectArchiveExtension } from '../../shared/asset-drop.ts';
 import { eventBus } from '../events.ts';
 import { withJobSignal } from '../child-processes.ts';
-import { randomUUID } from 'node:crypto';
+import { ArchiveTooLarge } from '../projects/archive-errors.ts';
+import { createHash, randomUUID } from 'node:crypto';
+import type { JobLeaseHandle, JobSchedulerAdapter, JobScope, JobSnapshot } from '../cloud-contracts.ts';
 import { once } from 'node:events';
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs';
 import { mkdtemp, readdir, rm, rmdir, stat } from 'node:fs/promises';
@@ -27,7 +29,8 @@ import { NodeValidationError, type JobRetention, type WorkflowExecutor } from '.
 import { installRunNodeErrorPersistence } from './preflight-node-error.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
-export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 429 } & Record<string, unknown>) | undefined {
+export function operationFailure(error: unknown): ({ status: 400 | 401 | 402 | 403 | 409 | 413 | 429 } & Record<string, unknown>) | undefined {
+  if (error instanceof ArchiveTooLarge) return { status: 413, code: 'upload_too_large' };
   if (error instanceof VideoPendingError) {
     return {
       status: 409, code: 'video_pending', taskId: error.taskId, timedOut: error.timedOut,
@@ -114,6 +117,8 @@ export interface JobLimits extends JobRetention {
   archiveBytes?: number;
   archiveCount?: number;
   tempRoot?: string;
+  scheduler?: JobSchedulerAdapter;
+  getJobScope?: (request: Request, projectId: string) => JobScope | undefined;
 }
 
 interface Operation {
@@ -190,6 +195,7 @@ export class HttpJobs {
   private executor: WorkflowExecutor;
   private limits: JobLimits;
   private results = new Map<string, { result: unknown; size: number }>();
+  private owners = new Map<string, string>();
   private archives = new Map<string, Archive>();
   private active = new Set<AbortController>();
   private activeNodes = new Set<AbortController>();
@@ -204,6 +210,7 @@ export class HttpJobs {
     this.limits = limits;
     executor.onForget = id => {
       this.results.delete(id);
+      this.owners.delete(id);
       const archive = this.archives.get(id);
       if (!archive) return;
       this.archives.delete(id);
@@ -256,11 +263,44 @@ export class HttpJobs {
     return nonNodeActive < 8 && this.active.size < 32;
   }
 
+  async lookupPersistedJob(scope: JobScope, jobId: string): Promise<JobSnapshot | undefined> {
+    if (!this.limits.scheduler) return undefined;
+    return this.limits.scheduler.lookupPersistedJob(scope, jobId);
+  }
+
+  async cancelPersistedJob(scope: JobScope, jobId: string): Promise<{ ok: boolean; job: WorkflowJob } | undefined> {
+    if (!this.limits.scheduler) return undefined;
+    return this.limits.scheduler.cancel(scope, jobId);
+  }
+
+  isOwnedBy(jobId: string, userId: string | undefined): boolean {
+    const owner = this.owners.get(jobId)?.trim();
+    const caller = userId?.trim();
+    return Boolean(owner && caller && owner === caller);
+  }
+
   async run(
-    c: Context, { dispose, exportOptions, ...spec }: Submission & { exportOptions?: object; dispose?: () => Promise<void> }, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
+    c: Context, { dispose, exportOptions, requestPayload, ...spec }: Submission & { exportOptions?: object; requestPayload?: unknown; dispose?: () => Promise<void> }, work: (operation: Operation) => Promise<unknown>, status: 200 | 201 = 200,
     prepareReceipt?: (signal: AbortSignal) => Promise<{ sessionId: string; messageId?: string }>,
   ) {
-    if (!this.hasCapacityFor(spec.kind)) {
+    const scheduler = this.limits.scheduler;
+    if (scheduler && c.req.query('wait') === '1') {
+      await dispose?.();
+      return c.json({ error: 'cloud_async_required', code: 'cloud_async_required' }, 400);
+    }
+    const scopeProjectId = spec.projectId ?? randomUUID();
+    const rawIdemKey = scheduler ? c.req.header('idempotency-key')?.trim() : undefined;
+    const jobScope = scheduler ? this.limits.getJobScope?.(c.req.raw, scopeProjectId) : undefined;
+    if (scheduler) {
+      if (this.closed || !jobScope) {
+        await dispose?.();
+        return c.json({ error: 'Job capacity reached' }, this.closed ? 503 : 401);
+      }
+      if (!rawIdemKey && !await scheduler.hasQueueCapacity(jobScope)) {
+        await dispose?.();
+        return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
+      }
+    } else if (!this.hasCapacityFor(spec.kind)) {
       await dispose?.();
       return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
     }
@@ -306,28 +346,90 @@ export class HttpJobs {
       throw error;
     }
     const id = randomUUID();
-    const queued = this.executor.submitJob({
+    const draftJob: WorkflowJob = {
       // Imports have no project yet. Give them a private, unlisted scope.
-      projectId: spec.projectId ?? randomUUID(), canvasId: '', cancellable: false, ...spec,
+      projectId: scopeProjectId, canvasId: '', cancellable: false, ...spec,
       id, startedAt: new Date().toISOString(), status: 'queued', progress: 0,
-    }, controller);
+    };
+    const ownerUserId = this.limits.getJobScope?.(c.req.raw, scopeProjectId)?.userId;
+    if (scheduler && jobScope) {
+      const submissionKey = rawIdemKey || `srv_${randomUUID()}`;
+      const requestDigest = createHash('sha256').update(JSON.stringify([
+        c.req.method, c.req.path, spec.kind, spec.projectId ?? '', spec.canvasId ?? '', spec.nodeId ?? '', exportOptions ?? null, requestPayload ?? null,
+      ])).digest('hex');
+      let accepted: { snapshot: JobSnapshot; created: boolean };
+      try {
+        accepted = await scheduler.accept(jobScope, draftJob, submissionKey, requestDigest, { kind: spec.kind, exportOptions, receipt });
+      } catch (error) {
+        this.active.delete(controller);
+        this.activeNodes.delete(controller);
+        await dispose?.();
+        const conflict = error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 409;
+        if (conflict) return c.json({ error: error instanceof Error ? error.message : 'Idempotency conflict', code: 'idempotency_conflict' }, 409);
+        return c.json({ error: 'Job scheduler unavailable' }, 503);
+      }
+      if (!accepted.created) {
+        this.active.delete(controller);
+        this.activeNodes.delete(controller);
+        await dispose?.();
+        const replayReceipt = accepted.snapshot.result && typeof accepted.snapshot.result === 'object' && 'sessionId' in accepted.snapshot.result
+          ? accepted.snapshot.result
+          : undefined;
+        return c.json({ jobId: accepted.snapshot.job.id, job: accepted.snapshot.job, ...replayReceipt }, 202, { 'Cache-Control': 'no-store' });
+      }
+      let queued: WorkflowJob;
+      try { queued = this.executor.submitJob(accepted.snapshot.job, controller); }
+      catch (error) { this.active.delete(controller); this.activeNodes.delete(controller); await dispose?.(); throw error; }
+      this.owners.set(queued.id, jobScope.userId);
+      setImmediate(() => void this.execute(queued, controller, work, exportOptions, { scope: jobScope, scheduler }).finally(() => dispose?.().catch(() => {})));
+      return c.json({ jobId: queued.id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
+    }
+    let queued: WorkflowJob;
+    try { queued = this.executor.submitJob(draftJob, controller); }
+    catch (error) { this.active.delete(controller); this.activeNodes.delete(controller); await dispose?.(); throw error; }
+    if (ownerUserId) this.owners.set(queued.id, ownerUserId);
     setImmediate(() => void this.execute(queued, controller, work, exportOptions).finally(() => dispose?.().catch(() => {})));
     return c.json({ jobId: id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
   }
 
-  private async execute(queued: WorkflowJob, controller: AbortController, work: (operation: Operation) => Promise<unknown>, exportOptions?: object) {
+  private async execute(
+    queued: WorkflowJob,
+    controller: AbortController,
+    work: (operation: Operation) => Promise<unknown>,
+    exportOptions?: object,
+    scheduled?: { scope: JobScope; scheduler: JobSchedulerAdapter },
+  ) {
     const { id } = queued;
     const progress: Operation['progress'] = (percent, message, cancellable = queued.cancellable) => {
       this.executor.reportProgress(id, percent, message, cancellable);
     };
+    let lease: JobLeaseHandle | undefined;
+    let leaseSettled = false;
+    let persistedFinish = false;
+    let finalJob: WorkflowJob | undefined;
     try {
-      controller.signal.throwIfAborted();
+      // Parent workflow DAG jobs must not occupy leaf work_units slots (spec §9.1.3).
+      if (scheduled && queued.kind !== 'workflow') {
+        const resourceClass: 'remote' | 'ffmpeg' = queued.kind === 'stitch' || queued.kind === 'asset-upload' || queued.kind === 'export'
+          ? 'ffmpeg'
+          : 'remote';
+        lease = await scheduled.scheduler.enqueueAndAcquire({
+          scope: scheduled.scope,
+          job: queued,
+          unitId: `unit-${id}`,
+          resourceClass,
+          signal: controller.signal,
+          onQueuePosition: (aheadCount) => this.executor.reportQueuePosition(id, aheadCount),
+        });
+      }
+      const runSignal = lease ? AbortSignal.any([controller.signal, lease.signal]) : controller.signal;
+      runSignal.throwIfAborted();
       if (queued.kind !== 'node' && queued.kind !== 'workflow') {
         progress(1, queued.message ?? queued.kind);
       }
-      const value = await withJobSignal(controller.signal, () => work({ jobId: id, signal: controller.signal, progress }));
-      controller.signal.throwIfAborted();
-      const job = this.executor.settledJob(id)!;
+      const value = await withJobSignal(runSignal, () => work({ jobId: id, signal: runSignal, progress }));
+      runSignal.throwIfAborted();
+      const job = this.executor.settledJob(id) ?? queued;
       const completed: WorkflowJob = {
         ...job, status: 'completed', progress: 100, message: '已完成', finishedAt: new Date().toISOString(),
       };
@@ -344,20 +446,61 @@ export class HttpJobs {
         value.job = completed;
       }
       this.save(job, value);
-      this.executor.finishJob(completed);
+      finalJob = completed;
+      if (scheduled) {
+        if (lease) {
+          // fail-open: isolate scheduler finish error so completed work is never downgraded to error.
+          await scheduled.scheduler.finish(scheduled.scope, lease.epoch, { job: completed, result: value }).then(() => { persistedFinish = true; }).catch(() => undefined);
+          const release = completed.status === 'error'
+            ? lease.releaseFailed(completed.errorCode, completed.error ?? completed.message ?? 'Job failed')
+            : lease.releaseCompleted(value);
+          // fail-open: isolate release error so completed work stays completed.
+          await release.then(() => { leaseSettled = true; }).catch(() => undefined);
+        } else if (scheduled.scheduler.finishAccepted) {
+          // fail-open: isolate scheduler finishAccepted error so completed workflow stays completed.
+          await scheduled.scheduler.finishAccepted(scheduled.scope, id, { job: completed, result: value }).then(() => { persistedFinish = true; }).catch(() => undefined);
+        } else if (completed.status === 'error') {
+          // fail-open: fallback when adapter only implements failAccepted for lease-less jobs.
+          await scheduled.scheduler.failAccepted?.(scheduled.scope, id, { job: completed, result: value }).then(() => { persistedFinish = true; }).catch(() => undefined);
+        }
+      }
     } catch (error) {
+      const aborted = controller.signal.aborted || Boolean(lease?.signal.aborted);
       const message = error instanceof Error ? error.message : String(error);
       const failure = operationFailure(error);
-      if (failure || exportOptions) this.save(queued, { ...failure, ...(exportOptions && { exportOptions }) }, true);
-      // Start from the executor's final state. A pending order ends the local job:
-      // it no longer waits for a video slot, and nothing else is in progress.
-      const pending = error instanceof VideoPendingError && !controller.signal.aborted;
-      this.executor.finishJob({
-        ...this.executor.settledJob(id)!, status: controller.signal.aborted ? 'cancelled' : pending ? 'waiting' : 'error',
+      const savedFailure = failure || exportOptions ? { ...failure, ...(exportOptions && { exportOptions }) } : undefined;
+      if (savedFailure) this.save(queued, savedFailure, true);
+      const pending = error instanceof VideoPendingError && !aborted;
+      finalJob = {
+        ...(this.executor.settledJob(id) ?? queued), status: aborted ? 'cancelled' : pending ? 'waiting' : 'error',
         queueReason: undefined, queueAhead: undefined, ...(pending ? { progress: 100 } : {}),
         message, error: error instanceof VideoPendingError ? undefined : message, finishedAt: new Date().toISOString(),
-      });
+      };
+      if (scheduled) {
+        if (lease) {
+          if (!persistedFinish) {
+            // fail-open: best-effort terminal state write before local executor finalization.
+            await scheduled.scheduler.finish(scheduled.scope, lease.epoch, { job: finalJob, result: savedFailure }).then(() => { persistedFinish = true; }).catch(() => undefined);
+          }
+          const release = pending
+            ? lease.releaseDetached()
+            : lease.releaseFailed(typeof failure?.code === 'string' ? failure.code : undefined, message);
+          // fail-open: best-effort lease release; finally runs releaseDetached fallback if needed.
+          await release.then(() => { leaseSettled = true; }).catch(() => undefined);
+        } else if (!persistedFinish) {
+          const finalize = queued.kind === 'workflow' && scheduled.scheduler.finishAccepted
+            ? scheduled.scheduler.finishAccepted
+            : (scheduled.scheduler.failAccepted ?? scheduled.scheduler.finishAccepted);
+          // fail-open: close accepted job row if enqueueAndAcquire rejected or parent workflow failed without a lease.
+          await finalize?.call(scheduled.scheduler, scheduled.scope, id, { job: finalJob, result: savedFailure }).then(() => { persistedFinish = true; }).catch(() => undefined);
+        }
+      }
     } finally {
+      if (scheduled && lease && !leaseSettled) {
+        // fail-open: guarantee concurrency slot release if release threw earlier.
+        await lease.releaseDetached().catch(() => undefined);
+      }
+      if (finalJob) this.executor.finishJob(finalJob);
       this.active.delete(controller);
       this.activeNodes.delete(controller);
       if (this.closed) this.executor.forgetJob(id);

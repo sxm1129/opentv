@@ -20,11 +20,11 @@ import { extractVideoPosterFrame, probeMedia, resolveMediaBinaries } from '../me
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { inferAssetKindFromFilename, type ProjectStore } from '../projects/store.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
-import type { ImageGenerationRequest, MediaGenerationResult, VideoGenerationRequest } from '../providers/store.ts';
+import type { ImageGenerationRequest, MediaGenerationResult, VideoGenerationRequest, VideoGenerationResult } from '../providers/store.ts';
 
 export interface InteractiveMediaProviders {
   generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult>;
-  generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult>;
+  generateVideo(req: VideoGenerationRequest): Promise<VideoGenerationResult>;
 }
 
 interface StoryContext {
@@ -203,7 +203,7 @@ export async function generateInteractiveNodeMedia(
   if (request.inheritParentLastFrame && parentNodeId) findNode(story, parentNodeId);
   const parent = request.inheritParentLastFrame && !current ? await parentFrame(opts, node, parentNodeId) : undefined;
   const duration = request.durationSec ?? story.production?.defaultDurationSec ?? 5;
-  let result: MediaGenerationResult;
+  let result: MediaGenerationResult | VideoGenerationResult;
   if (target === 'image') {
     const paths = new Set<string>();
     if (request.useCastReferences !== false) {
@@ -228,23 +228,34 @@ export async function generateInteractiveNodeMedia(
   }
   const { modelId, providerId, estimatedCostUsd } = result;
   const output = result.outputs[0];
-  if (!output?.buffer.length) throw new Error(`Provider returned no ${target} output.`);
-  await validateProviderMediaInput(output.buffer, target, { signal });
-  const mimeType = output.mimeType || (target === 'video' ? 'video/mp4' : 'image/jpeg');
-  const ext = target === 'video'
-    ? (mimeType.includes('webm') ? 'webm' : mimeType.includes('quicktime') ? 'mov' : 'mp4')
-    : (mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg');
-  const filename = `interactive-${safeStem(nodeId)}-${target === 'video' ? 'clip.' + ext : 'keyframe.' + ext}`;
-  const saved = await store.saveAssetBuffer(projectId, {
-    filename, buffer: output.buffer, kind: target, category: target, mimeType, prompt, model: modelId, source: 'generated', signal,
-  });
-  const usedParentLastFrame = Boolean(parent);
-  const swap = await bindOutput(opts, node, {
-    kind: target, assetPath: saved.relativePath, url: saved.url, durationSec: duration, modelId, providerId, usedParentLastFrame,
-  });
-  if (request.prompt?.trim()) findNode(swap.story, nodeId).visualPrompt = request.prompt.trim();
-  return { ...swap, nodeId, target, assetPath: saved.relativePath, modelId, providerId, estimatedCostUsd,
-    usedParentLastFrame, parentNodeId: parent?.id };
+  if (!output || (!output.file && !output.buffer?.length) || (output.file && output.sizeBytes <= 0)) {
+    if (output?.file) await output.dispose();
+    throw new Error(`Provider returned no ${target} output.`);
+  }
+  try {
+    await validateProviderMediaInput(output.file ?? output.buffer!, target, { signal });
+    const mimeType = output.mimeType || (target === 'video' ? 'video/mp4' : 'image/jpeg');
+    const ext = target === 'video'
+      ? (mimeType.includes('webm') ? 'webm' : mimeType.includes('quicktime') ? 'mov' : 'mp4')
+      : (mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg');
+    const filename = `interactive-${safeStem(nodeId)}-${target === 'video' ? 'clip.' + ext : 'keyframe.' + ext}`;
+    const saved = output.file
+      ? await store.importAssetFile(projectId, output.file, {
+          filename, kind: target, category: target, mimeType, prompt, model: modelId, source: 'generated', signal,
+        })
+      : await store.saveAssetBuffer(projectId, {
+          filename, buffer: output.buffer!, kind: target, category: target, mimeType, prompt, model: modelId, source: 'generated', signal,
+        });
+    const usedParentLastFrame = Boolean(parent);
+    const swap = await bindOutput(opts, node, {
+      kind: target, assetPath: saved.relativePath, url: saved.url, durationSec: duration, modelId, providerId, usedParentLastFrame,
+    });
+    if (request.prompt?.trim()) findNode(swap.story, nodeId).visualPrompt = request.prompt.trim();
+    return { ...swap, nodeId, target, assetPath: saved.relativePath, modelId, providerId, estimatedCostUsd,
+      usedParentLastFrame, parentNodeId: parent?.id };
+  } finally {
+    if (output.file) await output.dispose();
+  }
 }
 
 function fatalProviderError(error: unknown) {

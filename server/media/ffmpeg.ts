@@ -3,11 +3,17 @@ import type { SubtitleStyleKind } from '../../shared/types.ts';
 import { editorAss } from './editor-captions.ts';
 import { runCommand as execFileAsync } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { copyFile, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { findExecutable, pathCandidates, toolPath } from '../executables.ts';
-import { REPO_ROOT } from '../paths.ts';
+import {
+  TranscodedVideoTooLargeError,
+  transcodeVideoBufferWithDeps,
+  transcodeVideoFileWithDeps,
+  validateMp4Buffer,
+  validateMp4File,
+} from './video-transcode.ts';
+export { TranscodedVideoTooLargeError, validateMp4Buffer, validateMp4File };
 
 
 const IMAGE_EXTENSIONS = new Set([
@@ -1624,66 +1630,13 @@ export async function extractVideoPosterFrame(
   }
 }
 
-export async function validateMp4Buffer(buffer: Buffer, ffmpeg: string, signal: AbortSignal): Promise<void> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-probe-'));
-  try {
-    const file = path.join(dir, 'output.mp4');
-    await writeFile(file, buffer);
-    await execFileAsync(ffmpeg, [
-      '-v', 'error', '-xerror', '-abort_on', 'empty_output', '-f', 'mov', '-i', file, '-map', '0:v:0', '-f', 'null', '-',
-    ], { signal, timeout: 60_000 });
-  } catch (cause) {
-    signal.throwIfAborted();
-    throw new Error('Downloaded an invalid video. FFmpeg could not decode the MP4.', { cause });
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+import { REPO_ROOT } from '../paths.ts';
+const transcodeDeps = { resolveMediaBinaries, probeMedia, videoEncoderArgs };
+export function transcodeVideoFileToMp4(inPath: string, signal?: AbortSignal, opts: { maxOutputBytes?: number } = {}) {
+  return transcodeVideoFileWithDeps(transcodeDeps, inPath, signal, opts);
 }
-
-export async function transcodeVideoBufferToMp4(
-  inputBuffer: Buffer,
-  inputExt = '.webm',
-  signal?: AbortSignal,
-): Promise<Buffer | null> {
-  let tmpDir: string | undefined;
-  try {
-    const { ffmpeg } = await resolveMediaBinaries();
-    if (!ffmpeg) throw new Error('FFmpeg unavailable');
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-transcode-'));
-    const safeExt = inputExt.startsWith('.') ? inputExt : `.${inputExt}`;
-    const inPath = path.join(tmpDir, `input${safeExt}`);
-    const outPath = path.join(tmpDir, 'output.mp4');
-    await writeFile(inPath, inputBuffer);
-    // Keep FFmpeg-only installs working. Dimensions are a bitrate hint for
-    // OpenH264; the filter uses the actual frame after automatic rotation.
-    const source = await probeMedia(inPath, signal).catch(() => null);
-    signal?.throwIfAborted();
-    const width = Math.max(1280, source?.width || 0);
-    const height = source?.width && source.height ? Math.ceil(width * source.height / source.width) : 720;
-    const encoder = await videoEncoderArgs(ffmpeg, width, height, 24);
-    await execFileAsync(
-      ffmpeg,
-      [
-        '-y', '-abort_on', 'empty_output', '-i', inPath,
-        '-vf',
-        "scale='if(lt(iw,1280),1280,trunc(iw/2)*2)':'if(lt(iw,1280),trunc(ih*1280/iw/2)*2,trunc(ih/2)*2)':flags=lanczos,setsar=1,fps=24,format=yuv420p",
-        ...encoder,
-        '-movflags', '+faststart', '-an', outPath,
-      ],
-      { signal, timeout: 45_000, maxBuffer: 4 * 1024 * 1024 },
-    );
-    const output = await readFile(outPath);
-    if (!output.length) throw new Error('Empty MP4');
-    return output;
-  } catch (error) {
-    signal?.throwIfAborted();
-    // Avoid logging FFmpeg stderr, which can include paths and media metadata.
-    const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown';
-    console.warn(`MP4 conversion failed (code ${code}). Keeping the original upload.`);
-    return null;
-  } finally {
-    if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-  }
+export function transcodeVideoBufferToMp4(inputBuffer: Buffer, inputExt = '.webm', signal?: AbortSignal) {
+  return transcodeVideoBufferWithDeps(transcodeDeps, inputBuffer, inputExt, signal);
 }
 
 export const ffmpegMedia = {
@@ -1691,6 +1644,7 @@ export const ffmpegMedia = {
   getMediaToolStatus,
   probeMedia,
   extractVideoPosterFrame,
+  transcodeVideoFileToMp4,
   transcodeVideoBufferToMp4,
   stitchClips,
   alignSequentialAudioTracks,

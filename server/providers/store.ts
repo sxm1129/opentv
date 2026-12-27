@@ -1,3 +1,5 @@
+import type { CloudProviderHooks, MediaOutput } from '../cloud-contracts.ts';
+import { cloudCatalogCacheKey, loadCloudProviders, saveMediaOutputIfRequested } from './cloud-hooks.ts';
 import { isAllowedProviderInMaasOnly, isMaasOnlyMode, maasOnlyBlockedProviderMessage } from '../../shared/maas-mode.ts';
 import { assertMaasAccountRouteDisabled, assertMediaCapabilityInMaasOnly, assertModelAllowedInMaasOnly, assertProviderAllowedInMaasOnly, buildProviderDefaultsList, filterProvidersForMaasOnly, maasOnlyAccountStatus } from './maas-policy.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
@@ -20,7 +22,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { initializeLocale } from './initial-locale.ts';
@@ -309,12 +310,7 @@ export interface NodeModelBindingResult {
   reconciledParams?: Partial<Pick<CanvasNodeData, 'aspectRatio' | 'resolution' | 'durationSec' | 'voiceId' | 'speakerVoice' | 'voiceSource'>>;
 }
 
-export interface MediaAssetBuffer {
-  buffer: Buffer;
-  mimeType: string;
-  sourceUrl?: string;
-  savedPath?: string;
-}
+export interface MediaAssetBuffer { buffer: Buffer; file?: never; mimeType: string; sourceUrl?: string; savedPath?: string; }
 
 export interface MediaGenerationResult {
   imageEdited?: boolean;
@@ -324,6 +320,11 @@ export interface MediaGenerationResult {
   predictionId?: string;
   estimatedCostUsd: number;
   outputs: MediaAssetBuffer[];
+}
+
+export type VideoMediaOutput = MediaAssetBuffer | (MediaOutput & { sourceUrl?: string; savedPath?: string });
+export interface VideoGenerationResult extends Omit<MediaGenerationResult, 'outputs'> {
+  outputs: VideoMediaOutput[];
 }
 
 export { MissingProviderCredentialsError };
@@ -617,22 +618,8 @@ function buildDefaultProviders(maasOnly = false): ProviderConfig[] {
   return buildProviderDefaultsList({ maasOnly, now: new Date().toISOString(), env: process.env, atlasBaseUrl: DEFAULT_ATLASCLOUD_BASE_URL, defaultModels: DEFAULT_MODEL_BY_MODALITY });
 }
 
-async function saveOutputIfRequested(
-  outputs: MediaAssetBuffer[],
-  saveToPath?: string,
-): Promise<MediaAssetBuffer[]> {
-  if (!saveToPath || !outputs.length) return outputs;
-  const dir = path.dirname(saveToPath);
-  await mkdir(dir, { recursive: true });
-  const ext = path.extname(saveToPath);
-  const stem = ext ? saveToPath.slice(0, -ext.length) : saveToPath;
-  const saved: MediaAssetBuffer[] = [];
-  for (let i = 0; i < outputs.length; i++) {
-    const target = i === 0 ? saveToPath : `${stem}-${i + 1}${ext}`;
-    await writeFile(target, outputs[i].buffer);
-    saved.push({ ...outputs[i], savedPath: target });
-  }
-  return saved;
+async function saveOutputIfRequested(outputs: MediaAssetBuffer[], saveToPath?: string): Promise<MediaAssetBuffer[]> {
+  return saveMediaOutputIfRequested(outputs, saveToPath);
 }
 
 const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
@@ -664,7 +651,8 @@ export class ProviderService {
   private lastAccountCacheKey: string | null = null;
   private lastOpenDesignCacheEpoch = getOpenDesignCacheEpoch();
 
-  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock; private readonly maasOnly: boolean; private readonly env: Readonly<Record<string, string | undefined>>;
+  private readonly secrets?: SecretBox; private readonly aiapbotClock?: AiapbotClock; private readonly maasOnly: boolean; private readonly env: Readonly<Record<string, string | undefined>>; private cloudHooks?: CloudProviderHooks;
+  setCloudHooks(hooks?: CloudProviderHooks): void { this.cloudHooks = hooks; this.clearModelCatalogCache(); }
 
   constructor(configPath?: string, secrets = desktopSecrets, aiapbotClock?: AiapbotClock, env: Readonly<Record<string, string | undefined>> = process.env) {
     this.secrets = secrets; this.aiapbotClock = aiapbotClock; this.env = env; this.maasOnly = isMaasOnlyMode(env, process.execArgv);
@@ -725,6 +713,7 @@ export class ProviderService {
   }
 
   private async loadInternalProviders(allowPartial = false): Promise<ProviderConfig[]> {
+    if (this.cloudHooks?.tenantCredentialHook) { const cloud = await loadCloudProviders(this.cloudHooks); if (cloud) return cloud; }
     loadLocalEnvOnce();
     let cfg = await this.readConfigFile();
     if (this.secrets && Array.isArray(cfg.providers) && cfg.providers.some(p => p?.apiKey)) {
@@ -746,7 +735,7 @@ export class ProviderService {
     for (const def of defaults) { const existing = byId.get(def.id); byId.set(def.id, existing ? withDefaultKey(existing, def) : def); }
     return this.maasOnly ? filterProvidersForMaasOnly([...byId.values()]) : [...byId.values()];
   }
-  isMaasOnly(): boolean { return this.maasOnly; } private async rawProviders() { const c = await this.readConfigFile(); return Array.isArray(c.providers) ? c.providers : []; }
+  isMaasOnly(): boolean { return this.maasOnly; } private async rawProviders() { if (this.cloudHooks?.tenantCredentialHook) return []; const c = await this.readConfigFile(); return Array.isArray(c.providers) ? c.providers : []; }
 
   async listProviders(): Promise<ProviderConfig[]> {
     return (await this.loadInternalProviders(true)).map(sanitizeProviderForClient);
@@ -834,22 +823,19 @@ export class ProviderService {
   }
 
   async getConfiguredModelDefaults() {
-    const { config } = await this.readConfigFileState();
-    return configuredModelDefaults(config.settings?.defaultModels, config.explicitModelDefaults);
+    if (this.cloudHooks?.tenantSettings) return (await this.cloudHooks.tenantSettings.getUserSettings())?.defaultModels ?? {};
+    const { config } = await this.readConfigFileState(); return configuredModelDefaults(config.settings?.defaultModels, config.explicitModelDefaults);
   }
-
   async getUserSettings(): Promise<UserSettingsConfig> {
-    const { config: cfg, unreadable } = await this.readConfigFileState();
-    return this.buildUserSettingsFromConfig(cfg, unreadable);
+    if (this.cloudHooks?.tenantSettings) return (await this.cloudHooks.tenantSettings.getUserSettings()) ?? { ...this.buildUserSettingsFromConfig({}, false), telemetryEnabled: false };
+    const { config: cfg, unreadable } = await this.readConfigFileState(); return this.buildUserSettingsFromConfig(cfg, unreadable);
   }
-
   async getBootstrappedUiPreferences(): Promise<BootstrappedUiPreferences> {
+    if (this.cloudHooks?.tenantSettings) return (await this.cloudHooks.tenantSettings.getBootstrappedUiPreferences()) ?? { values: {}, sources: {} };
     const { config: cfg, unreadable } = await this.readConfigFileState();
     if (unreadable) return { values: {}, sources: {} };
-    const values = extractConfigUiPreferences(cfg);
-    const sources = sanitizeUiPreferenceSources(cfg.uiPreferenceSources, values);
-    if (values.locale && cfg.desktopLocaleDefault === values.locale) sources.locale = 'migrated';
-    return { values, sources };
+    const values = extractConfigUiPreferences(cfg); const sources = sanitizeUiPreferenceSources(cfg.uiPreferenceSources, values);
+    if (values.locale && cfg.desktopLocaleDefault === values.locale) sources.locale = 'migrated'; return { values, sources };
   }
 
   async getOpenDesignScopeOptions(): Promise<GetAccountStatusOptions> {
@@ -864,10 +850,8 @@ export class ProviderService {
     return Object.keys(map).length > 0 ? { workspaceByUser: map } : {};
   }
 
-  async updateUserSettings(
-    patch: Partial<UserSettingsConfig> & { usageOnly?: boolean },
-    options: { uiPreferenceSource?: UiPreferenceWriteSource } = {},
-  ): Promise<UserSettingsConfig> {
+  async updateUserSettings(patch: Partial<UserSettingsConfig> & { usageOnly?: boolean }, options: { uiPreferenceSource?: UiPreferenceWriteSource } = {}): Promise<UserSettingsConfig> {
+    if (this.cloudHooks?.tenantSettings) return this.cloudHooks.tenantSettings.updateUserSettings(patch, options);
     const uiPreferenceSource = options.uiPreferenceSource ?? 'explicit';
     const patchUiPrefs = extractPersistedUiPreferences(patch);
     if (uiPreferenceSource === 'initial-locale' || uiPreferenceSource === 'legacy-locale') {
@@ -1342,41 +1326,27 @@ export class ProviderService {
       this.clearModelCatalogCache();
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
-    const cacheKey = `${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`;
-    const flightKey = (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey;
-    const now = Date.now();
-    const cached = this.modelCatalogCache.get(cacheKey);
-    if (!opts.refresh && !opts.signal) {
-      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS &&
-        (opts.retry === 'background' || cached.retries.every(deadline => now < deadline()))) {
-        return cached.result;
-      }
-      const inFlight = this.modelCatalogInFlight.get(flightKey);
-      if (inFlight) return inFlight;
+    const cacheKey = cloudCatalogCacheKey(`${opts.modality ?? ''}|${opts.providerId ?? ''}|${opts.query?.trim().toLowerCase() ?? ''}`, this.cloudHooks);
+    const flightKey = cacheKey ? (opts.retry === 'background' ? 'hidden:' : 'active:') + cacheKey : undefined;
+    const now = Date.now(); const cached = cacheKey ? this.modelCatalogCache.get(cacheKey) : undefined;
+    if (!opts.refresh && !opts.signal && cacheKey) {
+      if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS && (opts.retry === 'background' || cached.retries.every(deadline => now < deadline()))) return cached.result;
+      const inFlight = flightKey ? this.modelCatalogInFlight.get(flightKey) : undefined; if (inFlight) return inFlight;
     }
-
-    const epoch = this.modelCatalogEpoch;
-    const request = ++this.catalogRequest;
+    const epoch = this.modelCatalogEpoch; const request = ++this.catalogRequest;
     const promise = (async () => {
       const providers = (await this.loadInternalProviders(true)).filter(p => !opts.providerId || p.id === opts.providerId);
       const retries: Array<() => number> = [];
-      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts,
-        deadline => { if (deadline) retries.push(deadline); });
+      const result = await this.collectModelsWithWarnings(providers.filter(p => p.enabled), opts, deadline => { if (deadline) retries.push(deadline); });
       result.warnings.push(...credentialWarnings(providers));
-      // A slower partial lookup must not overwrite a recovered catalog.
-      if ((this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
-      if (this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE' || w.code === 'API_KEY_UNREADABLE')) {
+      if (cacheKey && (this.modelCatalogCache.get(cacheKey)?.request ?? 0) > request) return result;
+      if (cacheKey && this.modelCatalogEpoch === epoch && !result.warnings.some(w => w.code === 'KEYCHAIN_UNAVAILABLE' || w.code === 'API_KEY_UNREADABLE')) {
         this.modelCatalogCache.set(cacheKey, { request, fetchedAt: Date.now(), result, retries });
       }
       return result;
     })();
-
-    if (!opts.refresh && !opts.signal) this.modelCatalogInFlight.set(flightKey, promise);
-    try {
-      return await promise;
-    } finally {
-      if (this.modelCatalogInFlight.get(flightKey) === promise) this.modelCatalogInFlight.delete(flightKey);
-    }
+    if (!opts.refresh && !opts.signal && flightKey) this.modelCatalogInFlight.set(flightKey, promise);
+    try { return await promise; } finally { if (flightKey && this.modelCatalogInFlight.get(flightKey) === promise) this.modelCatalogInFlight.delete(flightKey); }
   }
 
   async listModels(opts: CatalogQuery = {}): Promise<ModelDescriptor[]> {
@@ -1397,27 +1367,13 @@ export class ProviderService {
       this.clearModelCatalogCache();
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
-    const cacheKey = '||';
-    const cached = this.modelCatalogCache.get(cacheKey);
-    if (cached) {
-      if (cached.retries.some(deadline => Date.now() >= deadline()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) {
-        void this.listModelsWithWarnings({}).catch(() => {});
-      }
-      return cached.result.models;
-    }
-    const fetchPromise = this.listModels({}).catch(() => this.maasOnly ? [] : CURATED_MODELS);
+    const cacheKey = cloudCatalogCacheKey('||', this.cloudHooks); const cached = cacheKey ? this.modelCatalogCache.get(cacheKey) : undefined;
+    if (cached) { if (cached.retries.some(d => Date.now() >= d()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) void this.listModelsWithWarnings({}).catch(() => {}); return cached.result.models; }
+    const fallback = this.maasOnly ? [] : (this.cloudHooks?.isModelAllowed ? CURATED_MODELS.filter(this.cloudHooks.isModelAllowed) : CURATED_MODELS);
+    const fetchPromise = this.listModels({}).catch(() => fallback);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        fetchPromise,
-        new Promise<ModelDescriptor[]>((resolve) => {
-          timer = setTimeout(() => resolve(this.maasOnly ? [] : CURATED_MODELS), timeoutMs);
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    try { return await Promise.race([fetchPromise, new Promise<ModelDescriptor[]>((resolve) => { timer = setTimeout(() => resolve(fallback), timeoutMs); timer.unref?.(); })]); }
+    finally { if (timer) clearTimeout(timer); }
   }
 
   private async collectModelsWithWarnings(
@@ -1511,7 +1467,7 @@ export class ProviderService {
           (m.description?.toLowerCase().includes(q) ?? false),
       );
     }
-    return { models: combined, warnings };
+    return { models: this.cloudHooks?.isModelAllowed ? combined.filter(this.cloudHooks.isModelAllowed) : combined, warnings };
   }
 
   private async collectModels(
@@ -1630,7 +1586,7 @@ export class ProviderService {
       }
     }
     const aiapbotMode = fallbackModality === 'audio' ? canonicalizeAudioRequest(context?.mode, context?.audioTrackKind) : context?.mode;
-    const aiapbotPick = await (await import('./aiapbot.ts')).selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: aiapbotMode, signal }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
+    const aiapbotPick = await (await import('./aiapbot.ts')).selectAiapbot({ rawId, resolvedId, modality: fallbackModality, explicitProviderId, providers, mode: aiapbotMode, signal, isModelAllowed: this.cloudHooks?.isModelAllowed }, { missing: (message) => new MissingProviderCredentialsError(message), unavailable: (modelId, message) => new ModelUnavailableError(modelId, message) }); if (aiapbotPick) return aiapbotPick;
     const unpinnedAiapbot = !localOnly && !rawId && !explicitProviderId && !context?.requireTextModel ? pickProvider('aiapbot', 'aiapbot') : undefined;
     // fail-open: Aiapbot catalog error falls through to AtlasCloud/OpenDesign resolution.
     if (unpinnedAiapbot?.apiKey?.trim()) { const picked = pickUnpinnedAiapbotModel(await this.collectModels([unpinnedAiapbot], { modality: fallbackModality }).catch(() => []), [unpinnedAiapbot], fallbackModality, aiapbotMode, isModelAvailable, modelMatchesMediaMode); if (picked) return { model: picked, provider: unpinnedAiapbot }; }
@@ -2837,17 +2793,27 @@ export class ProviderService {
 
   async recoverVideo(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]) {
     if (order.workspaceId === 'aiapbot') {
-      const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot');
-      return (await import('./aiapbot.ts')).recoverAiapbotVideo(order, provider?.apiKey, update);
+      const cred = await this.cloudHooks?.recoveryCredentialHook?.(order.accountHash);
+      const apiKey = cred?.apiKey ?? (this.cloudHooks?.tenantCredentialHook ? undefined : (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot')?.apiKey);
+      return (await import('./aiapbot.ts')).recoverAiapbotVideo(order, apiKey, update, { env: this.env });
     }
     if (this.maasOnly) throw new MissingProviderCredentialsError(maasOnlyBlockedProviderMessage('opendesign-account'));
     return recoverOpenDesignVideo(order, await this.getOpenDesignScopeOptions(), update);
   }
-  async recoverImage(order: import('../../shared/image-order.ts').ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>) {
-    const provider = (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot'); const mod = await import('./aiapbot-images.ts'); return mod.recoverAiapbotImage(order, provider?.apiKey, async (status) => { if (status === 'failed' || status === 'succeeded') mod.clearImageTaskKeys(this.aiapbotTasks, order.taskId); await update(status); });
+  async recoverVideoOutput(order: Parameters<typeof recoverOpenDesignVideo>[0], update: Parameters<typeof recoverOpenDesignVideo>[2]): Promise<MediaOutput | undefined> {
+    if (order.workspaceId === 'aiapbot') {
+      const cred = await this.cloudHooks?.recoveryCredentialHook?.(order.accountHash);
+      const apiKey = cred?.apiKey ?? (this.cloudHooks?.tenantCredentialHook ? undefined : (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot')?.apiKey);
+      return (await import('./aiapbot.ts')).recoverAiapbotVideoOutput(order, apiKey, update, { env: this.env });
+    }
+    const buf = await this.recoverVideo(order, update); return buf ? { buffer: buf, mimeType: 'video/mp4' } : undefined;
   }
-
-  async generateVideo(req: VideoGenerationRequest): Promise<MediaGenerationResult> {
+  async recoverImage(order: import('../../shared/image-order.ts').ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>) {
+    const cred = await this.cloudHooks?.recoveryCredentialHook?.(order.accountHash);
+    const apiKey = cred?.apiKey ?? (this.cloudHooks?.tenantCredentialHook ? undefined : (await this.loadInternalProviders()).find((item) => item.kind === 'aiapbot')?.apiKey);
+    const mod = await import('./aiapbot-images.ts'); return mod.recoverAiapbotImage(order, apiKey, async (status) => { if (status === 'failed' || status === 'succeeded') mod.clearImageTaskKeys(this.aiapbotTasks, order.taskId); await update(status); });
+  }
+  async generateVideo(req: VideoGenerationRequest): Promise<VideoGenerationResult> {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
@@ -2885,7 +2851,7 @@ export class ProviderService {
     if (req.video && !(provider.kind === 'aiapbot' && req.sourceJobId?.trim())) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveOutputIfRequested, this.env);
+    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveMediaOutputIfRequested, this.env);
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3442,6 +3408,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
     },
 
     ...(typeof service.recoverVideo === 'function' ? { recoverVideo: service.recoverVideo.bind(service) } : {}),
+    ...(typeof service.recoverVideoOutput === 'function' ? { recoverVideoOutput: service.recoverVideoOutput.bind(service) } : {}),
     ...(typeof service.recoverImage === 'function' ? { recoverImage: service.recoverImage.bind(service) } : {}),
     async isOpenDesignVideo(node: CanvasNode, signal?: AbortSignal) {
       if (node.type !== 'video') return false;
@@ -3535,14 +3502,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         signal: input.signal,
       });
       return {
-        outputs: res.outputs.map((o) => ({
-          buffer: o.buffer,
-          mimeType: o.mimeType,
-          url: o.sourceUrl,
-        })),
-        model: res.modelId,
-        providerId: res.providerId,
-        costUsd: res.estimatedCostUsd,
+        outputs: res.outputs.map((o) => 'file' in o && o.file ? { file: o.file, sizeBytes: o.sizeBytes, dispose: o.dispose, mimeType: o.mimeType, url: o.sourceUrl } : { buffer: o.buffer!, mimeType: o.mimeType, url: o.sourceUrl }),
+        model: res.modelId, providerId: res.providerId, costUsd: res.estimatedCostUsd,
       };
     },
 

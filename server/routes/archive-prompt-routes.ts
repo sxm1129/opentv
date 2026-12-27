@@ -43,10 +43,14 @@ export function registerArchiveRoutes(api: Hono, deps: ArchivePromptRouteDeps): 
     }
     const ctx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'import', message: messages.importingProject, dispose: upload.dispose }, async ({ progress, signal }) => {
-      const result = await store.withProjectCreation(async () => (await import('../projects/archive.ts')).importProjectZip(store, upload.file, {
-        name: upload.name, signal,
-        onProgress: percent => progress(percent, percent < 70 ? messages.extractingArchive : messages.savingProject),
-      }));
+      const result = await store.withProjectCreation(async () => {
+        const imported = await (await import('../projects/archive.ts')).importProjectZip(store, upload.file, {
+          name: upload.name, signal,
+          onProgress: percent => progress(percent, percent < 70 ? messages.extractingArchive : messages.savingProject),
+        });
+        await store.commitProjectCreation(imported.project);
+        return imported;
+      });
       progress(90, messages.registeringProject);
       if (enableWatcher) {
         watchProject(result.project);

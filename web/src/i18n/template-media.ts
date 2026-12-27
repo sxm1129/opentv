@@ -5,6 +5,7 @@ const messages = {
   'en-US': {
     source: 'Source asset not found.',
     upload: 'Uploaded file is empty or exceeds the 50 MB limit.',
+    uploadVideo: 'Video exceeds the 200 MB limit.',
     ...templateMediaErrors, missing: 'Template not found. Refresh and try again.',
     builtIn: 'Built-in templates cannot be deleted.', name: 'Template name is required.',
     archive: 'This archive contains more than one project folder. Import one project at a time.',
@@ -12,6 +13,7 @@ const messages = {
   'zh-CN': {
     source: '未找到源素材文件，请确认素材未被删除',
     upload: '上传文件无效或超出大小限制（最大 50 MB），请检查后重试',
+    uploadVideo: '视频超出大小限制（最大 200 MB），请压缩或剪短后重试',
     builtIn: '内置模板不支持删除', name: '请输入模板名称',
     archive: '压缩包里有多个项目文件夹，请每次只导入一个项目',
     missing: '未找到该模板，请刷新后重试',
@@ -22,6 +24,7 @@ const messages = {
   'ja-JP': {
     source: '元の素材ファイルが見つかりません。削除されていないか確認してください。',
     upload: 'アップロードしたファイルが空か、50 MB の上限を超えています。',
+    uploadVideo: '動画が 200 MB の上限を超えています。',
     builtIn: '組み込みテンプレートは削除できません。', name: 'テンプレート名を入力してください。',
     archive: 'このアーカイブには複数のプロジェクトフォルダが含まれています。プロジェクトは 1 つずつインポートしてください。',
     missing: 'テンプレートが見つかりません。更新して再試行してください。',
@@ -32,6 +35,7 @@ const messages = {
   'ko-KR': {
     source: '원본 미디어 파일을 찾을 수 없습니다. 파일이 삭제되었는지 확인하세요.',
     upload: '업로드한 파일이 비어 있거나 50MB 제한을 초과했습니다.',
+    uploadVideo: '동영상이 200MB 제한을 초과했습니다.',
     builtIn: '기본 템플릿은 삭제할 수 없습니다.', name: '템플릿 이름을 입력하세요.',
     archive: '이 압축 파일에는 프로젝트 폴더가 여러 개 있습니다. 프로젝트를 하나씩 가져오세요.',
     missing: '템플릿을 찾지 못했습니다. 새로고침한 후 다시 시도하세요.',
@@ -49,6 +53,7 @@ const zhFallbacks: Array<[RegExp, string]> = [
 
 export function templateMediaMessage(raw: string, locale: Locale) {
   if (/source\s+asset\s+not\s+found/i.test(raw)) return messages[locale].source;
+  if (/uploaded\s+video\s+exceeds/i.test(raw)) return messages[locale].uploadVideo;
   if (/uploaded\s+file\s+(exceeds|cannot\s+be\s+empty)|missing\s+file\s+in\s+multipart|missing\s+dataBase64/i.test(raw)) {
     return messages[locale].upload;
   }

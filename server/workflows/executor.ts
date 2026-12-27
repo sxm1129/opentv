@@ -95,8 +95,11 @@ export interface ExecutionTrackingContext {
   runScope?: TrackingRunScope;
 }
 
+import type { AssetItem } from '../../shared/types.ts';
+import type { MediaOutput } from '../cloud-contracts.ts';
 export interface GeneratedMediaOutput {
   buffer: Buffer;
+  file?: never;
   filename?: string;
   mimeType?: string;
   url?: string;
@@ -157,7 +160,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     imageEdited?: boolean;
   }>;
 
-  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>; recoverImage?(order: ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>): Promise<Array<{ buffer: Buffer; mimeType: string }> | undefined>;
+  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>; recoverVideoOutput?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<MediaOutput | undefined>; recoverImage?(order: ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>): Promise<Array<{ buffer: Buffer; mimeType: string }> | undefined>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
@@ -188,7 +191,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     onQueueEntered?: () => void;
     signal?: AbortSignal;
   }): Promise<{
-    outputs: GeneratedMediaOutput[];
+    outputs: Array<GeneratedMediaOutput | MediaOutput>;
     model: string;
     providerId?: string;
     costUsd?: number;
@@ -755,6 +758,11 @@ export class WorkflowExecutor {
     this.abortControllers.delete(id);
   }
 
+  reportQueuePosition(id: string, queueAhead: number, message?: string) {
+    const job = this.jobs.get(id);
+    if (!job || job.finishedAt || job.status !== 'queued') return;
+    this.upsertJob({ ...job, status: 'queued', queueAhead, ...(message ? { message } : {}) });
+  }
   reportProgress(id: string, progress: number, message: string, cancellable?: boolean) {
     const job = this.jobs.get(id);
     if (!job || job.finishedAt) return;
@@ -1985,59 +1993,22 @@ export class WorkflowExecutor {
     return [...existingBlocks, ...missingPresetSnippets].join('\n\n');
   }
 
-  private async saveVideoOutputs(
-    projectId: string, canvasId: string, nodeId: string,
-    take: Pick<NodeTake, 'modelId' | 'prompt' | 'durationSec'>, outputs: GeneratedMediaOutput[],
-  ) {
-    const savedRefs: AssetRef[] = [];
-    let measured = false;
-    for (let i = 0; i < outputs.length; i++) {
-      const out = outputs[i];
-      const ext = extFromMime(out.mimeType, '.mp4');
-      const saved = await this.store.saveAssetBuffer(projectId, {
-        buffer: out.buffer,
-        filename: out.filename || `${nodeId}-${i + 1}${ext}`,
-        kind: 'video',
-        category: 'video',
-        role: 'clip',
-        mimeType: out.mimeType,
-        canvasId,
-        nodeId,
-        model: take.modelId,
-        prompt: take.prompt,
-        source: 'generated',
-        durationSec: take.durationSec,
-      });
+  private async saveVideoOutputs(projectId: string, canvasId: string, nodeId: string, take: Pick<NodeTake, 'modelId' | 'prompt' | 'durationSec'>, outputs: Array<GeneratedMediaOutput | MediaOutput>) {
+    const savedRefs: AssetRef[] = []; let measured = false; const disposed = new Set<number>();
+    try { for (let i = 0; i < outputs.length; i++) {
+      const out = outputs[i]; const ext = extFromMime(out.mimeType, '.mp4');
+      const common = { filename: ('filename' in out ? out.filename : undefined) || `${nodeId}-${i + 1}${ext}`, kind: 'video' as const, category: 'video' as const, role: 'clip' as const, mimeType: out.mimeType, canvasId, nodeId, model: take.modelId, prompt: take.prompt, source: 'generated' as const, durationSec: take.durationSec };
+      let saved: AssetItem;
+      try { saved = out.file ? await this.store.importAssetFile(projectId, out.file, common) : await this.store.saveAssetBuffer(projectId, { ...common, buffer: out.buffer! }); }
+      finally { disposed.add(i); if (out.file) await out.dispose?.(); }
       let emittedAsset = saved;
       try {
-        const abs = await this.store.resolveAssetAbsolutePath(
-          projectId,
-          saved.relativePath,
-        );
-        const probe = await ffmpegMedia.probeMedia(abs);
-        const enriched = await this.store.registerExistingAsset(
-          projectId,
-          saved.relativePath,
-          {
-            ...saved,
-            durationSec: probe.hasVideo && probe.durationSec > 0 ? probe.durationSec : take.durationSec,
-            width: probe.width || undefined,
-            height: probe.height || undefined,
-          },
-        );
-        if (i === 0) measured = probe.hasVideo && probe.durationSec > 0;
-        emittedAsset = enriched;
-        savedRefs.push(toAssetRef(enriched));
-      } catch {
-        savedRefs.push(toAssetRef(saved));
-      }
-      emitEvent({
-        type: 'assets:updated',
-        projectId,
-        canvasId,
-        payload: { asset: emittedAsset },
-      });
-    }
+        const abs = await this.store.resolveAssetAbsolutePath(projectId, saved.relativePath); const probe = await ffmpegMedia.probeMedia(abs);
+        const enriched = await this.store.registerExistingAsset(projectId, saved.relativePath, { ...saved, durationSec: probe.hasVideo && probe.durationSec > 0 ? probe.durationSec : take.durationSec, width: probe.width || undefined, height: probe.height || undefined });
+        if (i === 0) measured = probe.hasVideo && probe.durationSec > 0; emittedAsset = enriched; savedRefs.push(toAssetRef(enriched));
+      } catch { savedRefs.push(toAssetRef(saved)); }
+      emitEvent({ type: 'assets:updated', projectId, canvasId, payload: { asset: emittedAsset } });
+    } } finally { for (let i = 0; i < outputs.length; i++) { const rem = outputs[i]; if (!disposed.has(i) && rem.file) await rem.dispose?.(); } }
     return { outputAssets: savedRefs, outputMetadataSource: measured ? 'file' as const : undefined };
   }
 
@@ -2871,7 +2842,8 @@ export class WorkflowExecutor {
             },
             signal: controller.signal,
           });
-          await markSuperseded();
+          try { await markSuperseded(); }
+          catch (err) { await Promise.allSettled(res.outputs.map(o => o.file ? o.dispose?.() : undefined)); throw err; }
           usedModel = res.model || requestedModel;
           usedProviderId = res.providerId || usedProviderId;
           if (typeof res.costUsd === 'number') {

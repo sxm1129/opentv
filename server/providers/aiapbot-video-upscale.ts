@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, rm, stat, mkdtemp } from 'node:fs/promises';
+import { openAsBlob } from 'node:fs';
+import { rm, stat, mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -176,15 +177,15 @@ async function assertSafeHttpsUrl(
   return { url: resolved.url, address: resolved.address, family: resolved.family };
 }
 
-async function uploadBufferViaPresigned(
-  bytes: Buffer,
+async function uploadBlobViaPresigned(
+  blob: Blob,
+  size: number,
   mime: 'video/mp4' | 'video/quicktime',
   fileName: string,
   apiKey: string,
   prompt: string | undefined,
   ctx: AiapbotUpscaleContext,
 ): Promise<string> {
-  const size = bytes.byteLength;
   if (size <= 0) {
     throw new AiapbotRequestError(400, 'Local video file is empty.', { gatewayCode: 'PARAM_INVALID' });
   }
@@ -223,7 +224,7 @@ async function uploadBufferViaPresigned(
   for (const [key, value] of Object.entries(presigned.fields)) {
     if (value !== undefined && value !== null) form.append(key, String(value));
   }
-  form.append('file', new Blob([new Uint8Array(bytes)], { type: mime }), fileName);
+  form.append('file', blob, fileName);
 
   let ownedDispatcher: { close: () => Promise<void> } | undefined;
   if (!ctx.hasCustomRequest) {
@@ -535,15 +536,18 @@ export async function prepareAiapbotVideoUpscale(
           } catch (error) {
             if (!(error instanceof AiapbotRequestError) || error.status !== 413) throw error;
             const decoded = decodeBoundedBase64(media.base64Payload, AIAPBOT_PRESIGNED_VIDEO_MAX_BYTES);
-            const downloadUrl = await uploadBufferViaPresigned(decoded, media.mime, media.fileName, req.apiKey, req.prompt, ctx);
+            const downloadUrl = await uploadBlobViaPresigned(new Blob([new Uint8Array(decoded)], { type: media.mime }), decoded.byteLength, media.mime, media.fileName, req.apiKey, req.prompt, ctx);
             const presignedWire = buildAiapbotVideoWire(model, {
               mode: 'upscale', prompt: '', videoUrl: downloadUrl, resolution: req.resolution, fps: fallbackFps, extraParams: req.extraParams,
             }, req.model);
             return await postGeneration(presignedWire, 'upscale-presign');
           }
         }
-        const bytes = media.kind === 'buffer' ? media.bytes : await readFile(media.uploadPath);
-        const downloadUrl = await uploadBufferViaPresigned(bytes, media.mime, media.fileName, req.apiKey, req.prompt, ctx);
+        const blob = media.kind === 'buffer'
+          ? new Blob([new Uint8Array(media.bytes)], { type: media.mime })
+          : await openAsBlob(media.uploadPath, { type: media.mime });
+        const size = media.kind === 'buffer' ? media.bytes.byteLength : media.sizeBytes;
+        const downloadUrl = await uploadBlobViaPresigned(blob, size, media.mime, media.fileName, req.apiKey, req.prompt, ctx);
         const presignedWire = buildAiapbotVideoWire(model, {
           mode: 'upscale', prompt: '', videoUrl: downloadUrl, resolution: req.resolution, fps: fallbackFps, extraParams: req.extraParams,
         }, req.model);

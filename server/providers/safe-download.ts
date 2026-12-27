@@ -1,5 +1,9 @@
 import type { LookupAddress } from 'node:dns';
+import { createWriteStream } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import {
   assertPublicUrlSyntax,
   envProxyForUrl,
@@ -268,7 +272,74 @@ async function closeDispatcher(dispatcher: { close: () => Promise<void> } | unde
   }
 }
 
-export async function safeDownload(url: string, opts: SafeDownloadOptions = {}): Promise<SafeDownloadResult> {
+export interface SafeDownloadFileResult {
+  file: string;
+  sizeBytes: number;
+  mimeType: string;
+  finalUrl: string;
+  status: number;
+  headers: Headers;
+}
+
+export async function writeStreamToFileWithLimit(
+  body: ReadableStream<Uint8Array> | null,
+  destTempPath: string,
+  maxBytes: number,
+  idleMs: number,
+  callerSignal?: AbortSignal,
+): Promise<number> {
+  const idleController = new AbortController();
+  const signal = callerSignal ? AbortSignal.any([callerSignal, idleController.signal]) : idleController.signal;
+  let total = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const resetTimer = () => {
+    if (timer) clearTimeout(timer);
+    if (idleMs > 0) {
+      timer = setTimeout(() => {
+        idleController.abort(new SafeDownloadError(504, 'DOWNLOAD_TIMEOUT', 'Download timed out waiting for data.'));
+      }, idleMs);
+      timer.unref?.();
+    }
+  };
+  const limiter = new Transform({
+    transform(chunk, _enc, done) {
+      resetTimer();
+      total += chunk.length;
+      if (total > maxBytes) {
+        done(new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Download exceeded the ${maxBytes} byte limit.`));
+        return;
+      }
+      done(null, chunk);
+    },
+  });
+  resetTimer();
+  try {
+    if (!body) {
+      await pipeline(Readable.from([]), createWriteStream(destTempPath, { flags: 'wx', mode: 0o600 }), { signal });
+      return 0;
+    }
+    const input = Readable.fromWeb(body as import('node:stream/web').ReadableStream<Uint8Array>);
+    await pipeline(input, limiter, createWriteStream(destTempPath, { flags: 'wx', mode: 0o600 }), { signal });
+    return total;
+  } catch (error) {
+    // fail-open: unlink partial temp file without removing a pre-existing file on EEXIST.
+    if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+      await rm(destTempPath, { force: true }).catch(() => undefined);
+    }
+    if (idleController.signal.aborted && idleController.signal.reason instanceof SafeDownloadError) {
+      throw idleController.signal.reason;
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function openSafeResponse(
+  url: string,
+  opts: SafeDownloadOptions,
+  consume: (response: Response, targetUrl: URL, maxBytes: number, idleMs: number) => Promise<void>,
+): Promise<void> {
   const maxBytes = opts.maxBytes ?? SAFE_DOWNLOAD_LIMITS.video;
   const errorMaxBytes = opts.errorMaxBytes ?? SAFE_DOWNLOAD_LIMITS.error;
   const idleMs = opts.idleMs ?? SAFE_DOWNLOAD_LIMITS.idleMs;
@@ -391,9 +462,8 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
         await cancelBodySafely(response);
         throw new SafeDownloadError(413, 'MEDIA_TOO_LARGE', `Download exceeded the ${maxBytes} byte limit.`);
       }
-      const buffer = await readStreamWithLimit(response.body, maxBytes, idleMs, opts.signal, false);
-      const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
-      return { buffer, mimeType, finalUrl: targetUrl.href, status: response.status, headers: response.headers };
+      await consume(response, targetUrl, maxBytes, idleMs);
+      return;
     } catch (error) {
       if (preBodyController.signal.aborted && preBodyController.signal.reason instanceof SafeDownloadError) {
         throw preBodyController.signal.reason;
@@ -405,6 +475,30 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
     }
   }
   throw new SafeDownloadError(400, 'TOO_MANY_REDIRECTS', 'Too many redirects while downloading media.');
+}
+
+export async function safeDownload(url: string, opts: SafeDownloadOptions = {}): Promise<SafeDownloadResult> {
+  let result: SafeDownloadResult | undefined;
+  await openSafeResponse(url, opts, async (response, targetUrl, maxBytes, idleMs) => {
+    const buffer = await readStreamWithLimit(response.body, maxBytes, idleMs, opts.signal, false);
+    const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
+    result = { buffer, mimeType, finalUrl: targetUrl.href, status: response.status, headers: response.headers };
+  });
+  return result!;
+}
+
+export async function safeDownloadToFile(
+  url: string,
+  destTempPath: string,
+  opts: SafeDownloadOptions = {},
+): Promise<SafeDownloadFileResult> {
+  let result: SafeDownloadFileResult | undefined;
+  await openSafeResponse(url, opts, async (response, targetUrl, maxBytes, idleMs) => {
+    const sizeBytes = await writeStreamToFileWithLimit(response.body, destTempPath, maxBytes, idleMs, opts.signal);
+    const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream';
+    result = { file: destTempPath, sizeBytes, mimeType, finalUrl: targetUrl.href, status: response.status, headers: response.headers };
+  });
+  return result!;
 }
 
 export async function safeDownloadMediaOutput(

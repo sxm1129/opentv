@@ -223,6 +223,7 @@ export const zh = {
   },
   workspace: {
     portraitHint: '含写实人脸的参考图可能受到限制。',
+    composerSkippedTooLarge: '部分文件超过大小限制（普通文件 50 MB / 视频 200 MB），已跳过',
     editRejectedInput: '修改输入',
     ...zhStageRecording,
     matchFirstFrame: '跟随首帧',

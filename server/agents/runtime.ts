@@ -22,19 +22,7 @@ import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { fileURLToPath } from 'node:url';
 import { missingDshProvider, writeDshModelPatch } from './dsh-model.ts';
 import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
-import type {
-  AgentApproval,
-  AgentChoiceCardResponse,
-  AgentFileOperation,
-  AgentFollowUpMode,
-  AgentMessagePhase,
-  AgentPermissionMode,
-  AgentPlanEntry,
-  AgentToolEvent,
-  AgentTurnActivity,
-  AgentTurnFeedback,
-  AgentUsage,
-} from '../../shared/agent-types.ts';
+import type { AgentApproval, AgentChoiceCardResponse, AgentFileOperation, AgentFollowUpMode, AgentMessagePhase, AgentPermissionMode, AgentPlanEntry, AgentToolEvent, AgentTurnActivity, AgentTurnFeedback, AgentUsage } from '../../shared/agent-types.ts';
 import {
   buildUnifiedDiffPreview,
   classifyAgentErrorCode,
@@ -207,6 +195,9 @@ function conversationKey(session: AgentSession): string {
 
 export interface AgentRuntimeDeps {
   autoDetect?: () => boolean;
+  lockNativeAgentOnly?: boolean;
+  allowedNativeTools?: ReadonlySet<string>;
+  onAgentTurnCharge?: (input: { sessionId: string; turnId: string; toolCallId: string }) => Promise<void>;
   projectStore: ProjectStore;
   providers?: ProviderService;
   executor?: WorkflowExecutor;
@@ -1265,8 +1256,7 @@ export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpSe
 type DeletedNode = { canvasId: string; node: CanvasNode; edges: CanvasEdge[] };
 
 export class AgentRuntime {
-  private readonly autoDetect: () => boolean;
-  readonly projectStore: ProjectStore;
+  private readonly autoDetect: () => boolean; private readonly lockNativeAgentOnly: boolean; private readonly allowedNativeTools?: ReadonlySet<string>; private readonly onAgentTurnCharge?: AgentRuntimeDeps['onAgentTurnCharge']; readonly projectStore: ProjectStore;
   readonly providers: ProviderService;
   readonly templateStore: TemplateStore;
   readonly skillStore: SkillStore;
@@ -1314,8 +1304,7 @@ export class AgentRuntime {
   }
 
   constructor(deps: AgentRuntimeDeps) {
-    this.autoDetect = deps.autoDetect ?? (() => true);
-    this.projectStore = deps.projectStore;
+    this.autoDetect = deps.autoDetect ?? (() => true); this.lockNativeAgentOnly = deps.lockNativeAgentOnly ?? false; this.allowedNativeTools = deps.allowedNativeTools; this.onAgentTurnCharge = deps.onAgentTurnCharge; this.projectStore = deps.projectStore;
     this.providers = deps.providers ?? getProviderService();
     this.templateStore = deps.templateStore ?? new TemplateStore();
     this.skillStore = deps.skillStore ?? getSkillStore();
@@ -1603,6 +1592,7 @@ export class AgentRuntime {
   async createSession(projectId: string, input: CreateSessionInput = {}): Promise<AgentSession> {
     const now = new Date().toISOString();
     const agentId = resolveAgentIdAlias(input.agentId || NATIVE_AGENT_ID);
+    if (this.lockNativeAgentOnly && agentId !== NATIVE_AGENT_ID) throw new SessionProviderMismatchError();
     const id = input.id ? sanitizeId(input.id) : `sess-${randomUUID().slice(0, 8)}`;
     let resolvedCanvasId = input.canvasId?.trim() || undefined;
     const project = await this.projectStore.getProject(projectId);
@@ -1670,6 +1660,7 @@ export class AgentRuntime {
     const modelId = typeof patch.modelId === 'string' ? patch.modelId.trim() : '';
     const agentId = typeof patch.agentId === 'string' ? patch.agentId.trim() : '';
     const nextAgent = agentId ? resolveAgentIdAlias(agentId) : session.agentId;
+    if (this.lockNativeAgentOnly && agentId && nextAgent !== NATIVE_AGENT_ID) throw new SessionProviderMismatchError();
     const nextModel = modelId || session.modelId;
     if (session.textOnly && (nextAgent !== NATIVE_AGENT_ID || nextModel !== session.modelId)) {
       throw new SessionProviderMismatchError();
@@ -3549,7 +3540,7 @@ ${choiceHint}
       }
     }
     history.push({ role: 'user', content: turn });
-    const tools = [...NATIVE_AGENT_TOOLS, READ_TOOL_RESULT];
+    const tools = [...NATIVE_AGENT_TOOLS, READ_TOOL_RESULT].filter(t => !this.allowedNativeTools || this.allowedNativeTools.has('opentv_' + t.function.name));
     let continuation: ChatMessage[] = [];
     let finalAssistantText = '';
     let finalMsgId = `msg-native-${randomUUID().slice(0, 8)}`;
@@ -3784,6 +3775,7 @@ ${choiceHint}
               }
             }
             abortSignal.throwIfAborted();
+            if (this.allowedNativeTools && !this.allowedNativeTools.has('opentv_' + normName)) throw new Error('Unavailable tool');
             let details: NativeToolOutput | undefined;
             const execute = () => this.executeNativeTool(session, normName, parsedArgs, guard, out => { details = out; });
             toolResult = normName === READ_TOOL_RESULT.function.name
@@ -3937,6 +3929,7 @@ ${choiceHint}
     hasCompletedTool: () => boolean = () => false,
   ): Promise<void> {
     const canonicalAgentId = resolveAgentIdAlias(session.agentId);
+    if (this.lockNativeAgentOnly) throw new SessionProviderMismatchError();
     const bin = await resolveDiscoveredAgentBinary(canonicalAgentId, this.autoDetect);
     const selectedAgent = async () => (await discoverLocalAgents(this.autoDetect() ? {} : { only: canonicalAgentId }))
       .find(agent => agent.id === canonicalAgentId);
@@ -4576,7 +4569,7 @@ ${choiceHint}
   async startMessage(projectId: string, sessionId: string, input: SendAgentMessageInput) {
     // The dock waits for acceptance but still allows queueing. Only explicit
     // SSE correlation requests reserve a message ID and reject busy sessions.
-    const messageId = input.stagePrompt ? undefined : 'msg-' + randomUUID();
+    const messageId = input.stagePrompt ? undefined : input.receiptId || 'msg-' + randomUUID();
     const started = await this.startTurn(projectId, sessionId, { ...input, receiptId: messageId });
     const run = this.activeRuns.get(runKey(projectId, sessionId));
     const completion = run ? run.promise.then(result => result.session) : Promise.resolve(started.session);
@@ -4657,6 +4650,7 @@ ${choiceHint}
     if (input.permissionMode) session.permissionMode = input.permissionMode;
     if (input.reasoning !== undefined) session.reasoning = input.reasoning || undefined;
     if (input.agentId) session.agentId = resolveAgentIdAlias(input.agentId);
+    if (this.lockNativeAgentOnly && resolveAgentIdAlias(session.agentId) !== NATIVE_AGENT_ID) throw new SessionProviderMismatchError();
     if (previousAgent !== session.agentId || previousCanvas !== session.canvasId) {
       const digest = summarizeConversationDigest(session.messages);
       session.engineSwitchHistory = digest || undefined;
@@ -5212,6 +5206,8 @@ ${choiceHint}
         }
         await runPiTurn({
           authorizeText: context.authorizeText,
+          allowedNativeTools: this.allowedNativeTools,
+          onAgentTurnCharge: this.onAgentTurnCharge,
           session: turn, cwd: projectDir, systemPrompt, callbacks, requested: context.textModelOverride || (turn.modelId === 'default' ? '' : turn.modelId), extraTools,
           prompt: context.turn, prior: context.prior,
           assistantMsg: { id: messageId, role: 'assistant', content: '', createdAt: new Date().toISOString() },

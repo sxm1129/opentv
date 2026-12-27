@@ -1,11 +1,14 @@
+import { readFile } from 'node:fs/promises';
 import type { VideoOrder } from '../../shared/types.ts';
 import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
+import type { MediaOutput } from '../cloud-contracts.ts';
 import {
-  AIAPBOT_ORDER_WORKSPACE, aiapbotAccountHash, classifyStatus, videoFromSuccess,
+  AIAPBOT_ORDER_WORKSPACE, aiapbotAccountHash, classifyStatus,
 } from './aiapbot.ts';
 import {
   aiapbotHeaders, cancelResponseBody, readJson, readStatus, type AiapbotFetch,
 } from './aiapbot-http.ts';
+import { videoOutputFromSuccess } from './aiapbot-video-output.ts';
 import { VideoRecoveryAccessError } from './errors.ts';
 
 /** Video jobs poll up to 360s; recover needs that budget plus download time. */
@@ -15,12 +18,12 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
 }
 
-export async function recoverAiapbotVideo(
+export async function recoverAiapbotVideoOutput(
   order: { taskId: string; workspaceId?: string; accountHash: string; status?: VideoOrder['status'] },
   apiKey: string | undefined,
   update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>,
-  options: { request?: AiapbotFetch; signal?: AbortSignal } = {},
-): Promise<Buffer | undefined> {
+  options: { request?: AiapbotFetch; signal?: AbortSignal; env?: Readonly<Record<string, string | undefined>> } = {},
+): Promise<MediaOutput | undefined> {
   if (order.workspaceId !== AIAPBOT_ORDER_WORKSPACE) throw new Error('Aiapbot cannot recover this video order.');
   const key = apiKey?.trim();
   if (!key) throw new VideoRecoveryAccessError(401);
@@ -48,14 +51,35 @@ export async function recoverAiapbotVideo(
       if (current !== 'succeeded') await mark('pending');
       return undefined;
     }
-    const buffer = await videoFromSuccess(options.request, AIAPBOT_BASE_URL, order.taskId, body, key, signal);
-    await mark('succeeded');
-    return buffer;
+    const output = await videoOutputFromSuccess(options.request, AIAPBOT_BASE_URL, order.taskId, body, key, signal, undefined, options.env);
+    try {
+      await mark('succeeded');
+      return output;
+    } catch (error) {
+      if (output.file) await output.dispose();
+      throw error;
+    }
   } catch (error) {
     if (signal.aborted || isAbortError(error)) {
       if (current !== 'succeeded') await mark('pending');
       return undefined;
     }
     throw error;
+  }
+}
+
+export async function recoverAiapbotVideo(
+  order: { taskId: string; workspaceId?: string; accountHash: string; status?: VideoOrder['status'] },
+  apiKey: string | undefined,
+  update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>,
+  options: { request?: AiapbotFetch; signal?: AbortSignal; env?: Readonly<Record<string, string | undefined>> } = {},
+): Promise<Buffer | undefined> {
+  const output = await recoverAiapbotVideoOutput(order, apiKey, update, options);
+  if (!output) return undefined;
+  if (output.buffer) return output.buffer;
+  try {
+    return await readFile(output.file);
+  } finally {
+    await output.dispose();
   }
 }

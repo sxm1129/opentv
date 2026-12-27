@@ -714,7 +714,7 @@ test('recovery polls the saved task and result downloads do not send the key', a
     }),
     clock: clock(),
   });
-  assert.ok(publicHost.outputs[0]?.buffer.length);
+  assert.ok(publicHost.outputs[0]?.buffer?.length);
   await assert.rejects(
     () => generateAiapbotVideo({
       model: 'lf/happywan', apiKey: KEY, prompt: PROMPT, aspectRatio: '16:9', mode: 'text-to-video',
@@ -1252,6 +1252,7 @@ test('aiapbot lipsync reaches the gateway instead of the atlas gate', async (t) 
   assert.equal(submitted?.video_url, 'https://cdn.example/in.mp4');
   assert.equal(submitted?.audio_url, 'https://cdn.example/in.mp3');
   assert.equal(result.outputs.length, 1);
+  if (result.outputs[0]?.file) await result.outputs[0].dispose();
 });
 
 test('batch image retries isolate slot resume scopes while keeping slot 0 compatible with single-image nodes', async (t) => {

@@ -12,6 +12,7 @@ import {
   decodeBoundedBase64,
   readStreamWithLimit,
   safeDownload,
+  safeDownloadToFile,
 } from './safe-download.ts';
 
 const gatewayOrigin = new URL(AIAPBOT_BASE_URL).origin;
@@ -324,6 +325,22 @@ export function hasActiveEnvProxy(env?: Readonly<Record<string, string | undefin
   );
 }
 
+async function mapDownloadError(error: unknown, url: string, apiKey: string, prompt?: string, taskId?: string, proxyEnv?: Readonly<Record<string, string | undefined>>): Promise<never> {
+  if (error instanceof SafeDownloadError) {
+    if (error.code === 'HTTP_ERROR') {
+      if (error.status === 402) throw aiapbotPortalError(taskId);
+      throw httpError(error.status, error.safeDetail, apiKey, prompt, taskId);
+    }
+    if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
+      let publicHttps = false;
+      try { publicHttps = new URL(url).protocol === 'https:'; } catch { publicHttps = false; }
+      const dnsBlocked = error.code === 'UNSAFE_URL' && await isFakeIpDomain(url, proxyEnv);
+      throw new AiapbotResultHostError(publicHttps, dnsBlocked);
+    }
+  }
+  throw error;
+}
+
 export async function downloadResult(
   request: AiapbotFetch | undefined,
   url: string,
@@ -348,19 +365,36 @@ export async function downloadResult(
     });
     return { buffer: res.buffer, mimeType: res.mimeType };
   } catch (error) {
-    if (error instanceof SafeDownloadError) {
-      if (error.code === 'HTTP_ERROR') {
-        if (error.status === 402) throw aiapbotPortalError(taskId);
-        throw httpError(error.status, error.safeDetail, apiKey, prompt, taskId);
-      }
-      if (error.code === 'UNSAFE_URL' || error.code === 'TOO_MANY_REDIRECTS') {
-        let publicHttps = false;
-        try { publicHttps = new URL(url).protocol === 'https:'; } catch { publicHttps = false; }
-        const dnsBlocked = error.code === 'UNSAFE_URL' && await isFakeIpDomain(url, proxyEnv);
-        throw new AiapbotResultHostError(publicHttps, dnsBlocked);
-      }
-    }
-    throw error;
+    return mapDownloadError(error, url, apiKey, prompt, taskId, proxyEnv);
+  }
+}
+
+export async function downloadResultToFile(
+  request: AiapbotFetch | undefined,
+  url: string,
+  destTempPath: string,
+  apiKey: string,
+  signal: AbortSignal,
+  prompt?: string,
+  maxBytes: number = SAFE_DOWNLOAD_LIMITS.video,
+  taskId?: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<{ file: string; sizeBytes: number; mimeType: string }> {
+  const proxyEnv = effectiveProxyEnv(env);
+  try {
+    const res = await safeDownloadToFile(url, destTempPath, {
+      policy: 'public-https',
+      headers: { Accept: '*/*', 'User-Agent': 'OpenTV/1.0' },
+      authOrigin: gatewayOrigin,
+      authHeaders: aiapbotHeaders(apiKey),
+      maxBytes,
+      signal,
+      request,
+      ...(proxyEnv !== undefined ? { env: proxyEnv as NodeJS.ProcessEnv } : {}),
+    });
+    return { file: res.file, sizeBytes: res.sizeBytes, mimeType: res.mimeType };
+  } catch (error) {
+    return mapDownloadError(error, url, apiKey, prompt, taskId, proxyEnv);
   }
 }
 

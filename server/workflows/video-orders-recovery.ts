@@ -1,3 +1,4 @@
+import type { MediaOutput } from '../cloud-contracts.ts';
 import type { CanvasDocument, NodeStatus, NodeTake, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import { ExecutionReceipt, ExecutionRevision } from './execution-guard.ts';
@@ -13,7 +14,7 @@ export interface RecoverVideoContext {
     canvasId: string,
     nodeId: string,
     take: NodeTake,
-    outputs: Array<{ buffer: Buffer; mimeType: string }>,
+    outputs: MediaOutput[],
   ) => Promise<{ outputAssets: NonNullable<NodeTake['outputAssets']>; outputMetadataSource?: 'file' }>;
   setNodeStatus: (
     projectId: string,
@@ -62,18 +63,21 @@ export async function restoreProjectVideoOrder(
   revision: ExecutionRevision,
   signal?: AbortSignal,
 ) {
-  if (!ctx.providers.recoverVideo) throw ctx.validationError(ctx.messages.recoveryUnavailable);
+  if (!ctx.providers.recoverVideo && !ctx.providers.recoverVideoOutput) throw ctx.validationError(ctx.messages.recoveryUnavailable);
   const { canvasId, nodeId } = order;
   const projectId = project.id;
   const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
-  const buffer = await ctx.providers.recoverVideo(order, async (status, cost) => {
+  const update = async (status: 'succeeded' | 'failed' | 'pending', cost?: number) => {
     if (order.status === 'succeeded' && status === 'pending') return;
     order.status = status;
     order.actualCostUsd = cost ?? order.actualCostUsd;
     order.take.costUsd = cost ?? order.take.costUsd;
     await recordProjectVideoOrder(ctx, projectId, order);
-  });
-  if (!buffer) {
+  };
+  const recovered: MediaOutput | undefined = ctx.providers.recoverVideoOutput
+    ? await ctx.providers.recoverVideoOutput(order, update)
+    : await ctx.providers.recoverVideo!(order, update).then(buffer => (buffer ? { buffer, mimeType: 'video/mp4' } : undefined));
+  if (!recovered) {
     if (order.status === 'failed') {
       const canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, 'error', {
         errorMessage: ctx.messages.taskFailed(order.taskId),
@@ -82,34 +86,38 @@ export async function restoreProjectVideoOrder(
     }
     return { status: order.status, waitTimedOut: order.waitTimedOut };
   }
-  signal?.throwIfAborted();
-  const current = await ctx.store.getCanvas(projectId, canvasId);
-  const node = current.nodes.find(item => item.id === nodeId && item.type === 'video');
-  if (!node) throw ctx.validationError(ctx.messages.nodeUnavailable);
-  const history = node.data.takeHistory ?? [];
-  let canvas = current;
-  if (order.supersededBy && !history.some(take => take.id === order.take.id)) {
-    const { outputAssets, outputMetadataSource } = await ctx.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [{ buffer, mimeType: 'video/mp4' }]);
-    // A newer confirmed order stays active. This video becomes another version.
-    canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle', {
-      takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], errorCode: node.data.errorCode,
-    }, undefined, revision);
-    ctx.emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
-  } else if (!history.some(take => take.id === order.take.id)) {
-    const { outputAssets, outputMetadataSource } = await ctx.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [{ buffer, mimeType: 'video/mp4' }]);
-    canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
-      ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
-      ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
-      outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
-      lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
-      staleReason: undefined, staleSince: undefined,
-    }, undefined, revision);
-    canvas = (await ctx.propagateDownstreamStale(projectId, canvas, nodeId, ctx.messages.staleUpstream, revision)).canvas;
-    ctx.emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
+  try {
+    signal?.throwIfAborted();
+    const current = await ctx.store.getCanvas(projectId, canvasId);
+    const node = current.nodes.find(item => item.id === nodeId && item.type === 'video');
+    if (!node) throw ctx.validationError(ctx.messages.nodeUnavailable);
+    const history = node.data.takeHistory ?? [];
+    let canvas = current;
+    if (order.supersededBy && !history.some(take => take.id === order.take.id)) {
+      const { outputAssets, outputMetadataSource } = await ctx.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [recovered]);
+      // A newer confirmed order stays active. This video becomes another version.
+      canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, existing => existing.data.status ?? 'idle', {
+        takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], errorCode: node.data.errorCode,
+      }, undefined, revision);
+      ctx.emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
+    } else if (!history.some(take => take.id === order.take.id)) {
+      const { outputAssets, outputMetadataSource } = await ctx.saveVideoOutputs(projectId, canvasId, nodeId, order.take, [recovered]);
+      canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, 'completed', {
+        ...(order.take.durationSec !== undefined ? { durationSec: order.take.durationSec } : {}),
+        ...(order.take.resolution !== undefined ? { resolution: order.take.resolution } : {}),
+        outputAssets, takeHistory: [...history, { ...order.take, outputMetadataSource, outputAssets }], activeTakeIndex: history.length,
+        lastCostUsd: order.take.costUsd, errorMessage: undefined, stale: false,
+        staleReason: undefined, staleSince: undefined,
+      }, undefined, revision);
+      canvas = (await ctx.propagateDownstreamStale(projectId, canvas, nodeId, ctx.messages.staleUpstream, revision)).canvas;
+      ctx.emitEvent({ type: 'canvas:updated', projectId, canvasId, payload: { canvas } });
+    }
+    await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
+    await recordProjectVideoOrder(ctx, projectId, { ...order, status: 'saved' });
+    return { status: 'saved', canvas };
+  } finally {
+    if (recovered.file) await recovered.dispose();
   }
-  await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
-  await recordProjectVideoOrder(ctx, projectId, { ...order, status: 'saved' });
-  return { status: 'saved', canvas };
 }
 
 export async function recoverProjectVideoOrder(
@@ -119,7 +127,7 @@ export async function recoverProjectVideoOrder(
 ) {
   const project = await ctx.store.getProject(projectId);
   const order = project.videoOrders?.find(item => item.id === orderId);
-  if (!order || !ctx.providers.recoverVideo) throw ctx.validationError(ctx.messages.unavailable);
+  if (!order || (!ctx.providers.recoverVideo && !ctx.providers.recoverVideoOutput)) throw ctx.validationError(ctx.messages.unavailable);
   const { canvasId, nodeId } = order;
   const receipt = new ExecutionReceipt(project.rootDir, canvasId, nodeId);
   if (order.status === 'saved' || order.status === 'failed') {
