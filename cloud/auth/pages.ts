@@ -198,14 +198,14 @@ export function renderSignupPage(options: {
       <label for="inviteCode">${escapeHtml(dict.inviteCodeLabel)}</label>
       <input id="inviteCode" name="inviteCode" type="text" autocomplete="off" required />
       <label for="displayName">${escapeHtml(dict.displayNameLabel)}</label>
-      <input id="displayName" name="displayName" type="text" maxlength="64" required />
+      <input id="displayName" name="displayName" type="text" autocomplete="name" maxlength="64" required />
       <label for="email">${escapeHtml(dict.emailLabel)}</label>
       <div class="row">
         <input id="email" name="email" type="email" autocomplete="email" required />
         <button class="secondary" type="submit" formaction="/auth/otp" formnovalidate>${escapeHtml(dict.sendOtpButton)}</button>
       </div>
       <label for="otpCode">${escapeHtml(dict.otpLabel)}</label>
-      <input id="otpCode" name="otpCode" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required />
+      <input id="otpCode" name="otpCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required />
       <label for="password">${escapeHtml(dict.passwordLabel)}</label>
       <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" required />
       <button type="submit">${escapeHtml(dict.signupButton)}</button>

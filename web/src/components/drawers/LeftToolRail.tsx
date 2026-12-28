@@ -11,6 +11,8 @@ import RiShapesLine from 'open-design-ui/icons/shapes-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { IconButton } from 'open-design-ui/icon-button';
+import { isCloudDomMarker } from '../../api/transport';
+import { useCloudSession } from '../../store/cloudSession';
 import { useAppStore, type DrawerKind } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { useElementViewed } from '@/tracking/useElementViewed';
@@ -32,6 +34,8 @@ export const LeftToolRail: React.FC = () => {
   const addNode = useAppStore((s) => s.addNode);
   const requestFocusNode = useAppStore((s) => s.requestFocusNode);
   const pushToast = useAppStore((s) => s.pushToast);
+  const cloudMode = isCloudDomMarker();
+  const director3dEnabled = useCloudSession((s) => s.session?.capabilities?.director3d === true);
   const isZh = locale === 'zh-CN';
 
   useElementViewed(
@@ -102,22 +106,24 @@ export const LeftToolRail: React.FC = () => {
               </React.Fragment>
             );
           })}
-          <Button
-            type="button"
-            variant="plain"
-            className="otv-rail-btn"
-            onClick={handleAddStage3D}
-            title={
-              isZh
-                ? '添加 3D 场景节点（AI 一句话生成 3D 白模 · 多机位 · 录运镜）'
-                : 'Add 3D Stage Node (AI 3D Blocking · Multi-Cam · Camera Move)'
-            }
-            aria-label={isZh ? '3D 场景' : '3D Stage'}
-            data-testid="rail-sculta-3d-btn"
-          >
-            <RiBox3Line size={17} aria-hidden="true" />
-            <span>{isZh ? '3D 场景' : '3D'}</span>
-          </Button>
+          {(!cloudMode || director3dEnabled) && (
+            <Button
+              type="button"
+              variant="plain"
+              className="otv-rail-btn"
+              onClick={handleAddStage3D}
+              title={
+                isZh
+                  ? '添加 3D 场景节点（AI 一句话生成 3D 白模 · 多机位 · 录运镜）'
+                  : 'Add 3D Stage Node (AI 3D Blocking · Multi-Cam · Camera Move)'
+              }
+              aria-label={isZh ? '3D 场景' : '3D Stage'}
+              data-testid="rail-sculta-3d-btn"
+            >
+              <RiBox3Line size={17} aria-hidden="true" />
+              <span>{isZh ? '3D 场景' : '3D'}</span>
+            </Button>
+          )}
         </div>
 
         <div className="otv-rail-group otv-rail-group-bottom">

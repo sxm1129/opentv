@@ -36,6 +36,15 @@ export const CLOUD_COPY = {
     colBalanceAfter: 'Balance after',
     supportLabel: 'Support & feedback',
     supportDesc: 'Contact your deployment administrator for workspace, billing, or project issues.',
+    helpCloudStepTitle: 'Cloud workspace & billing',
+    helpCloudStepDesc: 'Check your CNY balance, daily cap, storage usage, and ledger records in Settings > Workspace & Quota.',
+    ledgerEntryTypes: {
+      GRANT: 'Grant',
+      RESERVE: 'Hold',
+      SETTLE: 'Settle',
+      RELEASE: 'Release',
+      ADJUST: 'Adjust',
+    },
   },
   'zh-CN': {
     isZh: true,
@@ -72,6 +81,15 @@ export const CLOUD_COPY = {
     colBalanceAfter: '变动后余额',
     supportLabel: '支持与反馈',
     supportDesc: '如需反馈空间、计费或项目问题，请联系当前部署支持入口。',
+    helpCloudStepTitle: '云端空间与额度管理',
+    helpCloudStepDesc: '可在「设置 -> 空间与额度」查看可用余额、今日消费限额、存储用量与账单流水。',
+    ledgerEntryTypes: {
+      GRANT: '充值 / 赠送',
+      RESERVE: '预扣冻结',
+      SETTLE: '实际结算',
+      RELEASE: '解冻退回',
+      ADJUST: '人工调账',
+    },
   },
 } as const;
 

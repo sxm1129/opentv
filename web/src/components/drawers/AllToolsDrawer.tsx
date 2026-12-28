@@ -16,6 +16,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import type { WorkflowTemplate } from '@shared/types';
 import { buildWorkspacePath } from '@/router/paths';
+import { isCloudDomMarker } from '../../api/transport';
+import { useCloudSession } from '../../store/cloudSession';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { markCanvasPendingTemplateLayout } from '../canvas/useTemplateAutoLayout';
@@ -83,6 +85,8 @@ export const AllToolsDrawer: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [query, setQuery] = useState('');
+  const cloudMode = isCloudDomMarker();
+  const director3dEnabled = useCloudSession((s) => s.session?.capabilities?.director3d === true);
   const isZh = locale === 'zh-CN';
 
   useEffect(() => {
@@ -487,8 +491,9 @@ export const AllToolsDrawer: React.FC = () => {
   const trimmedQuery = query.trim().toLowerCase();
 
   const filteredSections = useMemo(() => {
-    if (!trimmedQuery) return sections;
-    return sections
+    const visible = sections.filter((sec) => sec.id !== '3d-stage' || !cloudMode || director3dEnabled);
+    if (!trimmedQuery) return visible;
+    return visible
       .map((sec) => ({
         ...sec,
         items: sec.items.filter(
@@ -499,7 +504,7 @@ export const AllToolsDrawer: React.FC = () => {
         ),
       }))
       .filter((sec) => sec.items.length > 0);
-  }, [sections, trimmedQuery]);
+  }, [sections, trimmedQuery, cloudMode, director3dEnabled]);
 
   const filteredTemplates = useMemo(() => {
     if (!trimmedQuery) return templates;

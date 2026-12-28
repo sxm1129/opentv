@@ -42,6 +42,7 @@ import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
 import { isCloudDomMarker } from '../../api/transport';
+import { useCloudSession } from '../../store/cloudSession';
 import { CloudWorkspacePillLazy } from '../chrome/CloudWorkspacePillLazy';
 import { CommunityChat } from '../common/CommunityChat';
 import { LazyBoundary } from '../common/RouteBoundary';
@@ -128,13 +129,15 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     syncHomeRoute(matchedTab ?? 'home');
   }, [matchedTab, syncHomeRoute]);
 
+  const cloudMode = isCloudDomMarker();
+  const cloudCaps = useCloudSession((s) => s.session?.capabilities);
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
     { id: 'home', label: t.app.home, icon: RiEditBoxLine },
-    { id: 'remake', label: t.app.adaptDrama, icon: RiFilmLine },
-    { id: 'interactive', label: t.app.interactiveFilm, icon: RiGitBranchLine },
+    ...(!cloudMode || cloudCaps?.remake === true ? [{ id: 'remake' as HomeTab, label: t.app.adaptDrama, icon: RiFilmLine }] : []),
+    ...(!cloudMode || cloudCaps?.interactive === true ? [{ id: 'interactive' as HomeTab, label: t.app.interactiveFilm, icon: RiGitBranchLine }] : []),
     { id: 'projects', label: t.app.projects, icon: RiKanbanView },
     { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
-    ...(!isCloudDomMarker() ? [{ id: 'mcp' as HomeTab, label: t.app.mcp, icon: RiPlugLine }] : []),
+    ...(!cloudMode ? [{ id: 'mcp' as HomeTab, label: t.app.mcp, icon: RiPlugLine }] : []),
     { id: 'plugins', label: t.app.plugins, icon: RiPuzzleLine },
   ];
 

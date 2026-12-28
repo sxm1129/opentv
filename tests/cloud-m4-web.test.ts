@@ -65,9 +65,11 @@ test('cloudScopeKey and clearCloudLocalDrafts purge cloud homeDrafts via prefere
   prefs.set('theme', 'dark');
   storage.setItem(`${storagePrefix}homeDraft`, 'local plain draft');
   prefs.set('homeDraft.cloud:u1:ws1', 'alice draft');
+  prefs.set('homeDraft.adapt.cloud:u1:ws1', 'alice adapt draft');
   prefs.set('homeDraft.local', 'local draft');
   clearCloudLocalDrafts(prefs);
   assert.equal(prefs.get('homeDraft.cloud:u1:ws1'), null);
+  assert.equal(prefs.get('homeDraft.adapt.cloud:u1:ws1'), null);
   assert.equal(prefs.get('homeDraft.local'), 'local draft');
   assert.equal(storage.getItem(`${storagePrefix}homeDraft`), 'local plain draft');
   assert.equal(prefs.get('theme'), 'dark');
@@ -307,6 +309,8 @@ test('clearCloudLocalDrafts clears account-bound shared-browser keys', async () 
   };
   const prefs = localPreferences(mockStorage);
   prefs.set('homeDraft.cloud:u1:ws1', 'secret draft');
+  prefs.set('homeDraft.adapt.cloud:u1:ws1', '{"sourceTab":"story"}');
+  prefs.set('homeDraft.local-keep', 'keep local');
   prefs.set('agent.favorites.v1', '["a"]');
   prefs.set('agent.memory.v1', '{"x":1}');
   store.set('opentv_adapt_active_id', 'ana-1');
@@ -318,6 +322,8 @@ test('clearCloudLocalDrafts clears account-bound shared-browser keys', async () 
 
   clearCloudLocalDrafts(prefs);
   assert.equal(prefs.get('homeDraft.cloud:u1:ws1'), null);
+  assert.equal(prefs.get('homeDraft.adapt.cloud:u1:ws1'), null);
+  assert.equal(prefs.get('homeDraft.local-keep'), 'keep local');
   assert.equal(store.has(`${storagePrefix}agent.favorites.v1`), false);
   assert.equal(store.has(`${storagePrefix}agent.memory.v1`), false);
   assert.equal(store.has('opentv_adapt_active_id'), false);
@@ -346,4 +352,74 @@ test('apiFetch attaches X-CSRF-Token on mutating cloud requests when set', async
   });
   assert.equal(sentPostCsrf, 'csrf-tok-99');
   assert.equal(sentGetCsrf, null);
+
+  // Lazy singleflight CSRF bootstrap before mutating cloud request when token not yet cached
+  resetCloudAuthRedirectForTest();
+  let sessionFetches = 0;
+  let lazyPostCsrf: string | null = null;
+  await withDomCloudMarker(true, async () => {
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/cloud/session')) {
+        sessionFetches += 1;
+        return new Response(JSON.stringify({ csrfToken: 'lazy-csrf-77' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      lazyPostCsrf = new Headers(init?.headers).get('x-csrf-token');
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    await apiFetch('/projects', { method: 'POST', body: '{}' });
+  });
+  assert.equal(sessionFetches, 1);
+  assert.equal(lazyPostCsrf, 'lazy-csrf-77');
+
+  // Stale flight must NOT overwrite token cleared/rotated mid-flight
+  resetCloudAuthRedirectForTest();
+  let resolveOldSession!: (res: Response) => void;
+  let afterRaceCsrf: string | null = null;
+  await withDomCloudMarker(true, async () => {
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/cloud/session')) {
+        return new Promise<Response>((resolve) => { resolveOldSession = resolve; });
+      }
+      afterRaceCsrf = new Headers(init?.headers).get('x-csrf-token');
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const inflightWrite = apiFetch('/projects', { method: 'POST', body: '{}' });
+    await Promise.resolve();
+    setCloudCsrfToken('csrf-rotated');
+    resolveOldSession(new Response(JSON.stringify({ csrfToken: 'csrf-stale-old' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await inflightWrite;
+    await apiFetch('/projects', { method: 'POST', body: '{}' });
+  });
+  assert.equal(afterRaceCsrf, 'csrf-rotated');
+
+  // Lazy /cloud/session returning 401 cloud_auth_required redirects and skips dispatching mutation
+  resetCloudAuthRedirectForTest();
+  const prevWin = (globalThis as { window?: unknown }).window;
+  let redirectTarget = '';
+  let mutationDispatched = false;
+  (globalThis as { window?: unknown }).window = {
+    location: {
+      pathname: '/projects/p1',
+      search: '',
+      assign: (target: string) => { redirectTarget = target; },
+    },
+  };
+  try {
+    await withDomCloudMarker(true, async () => {
+      globalThis.fetch = (async (url: unknown) => {
+        if (String(url).includes('/cloud/session')) {
+          return new Response(JSON.stringify({ code: 'cloud_auth_required' }), { status: 401, headers: { 'content-type': 'application/json' } });
+        }
+        mutationDispatched = true;
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+      const res = await apiFetch('/projects', { method: 'POST', body: '{}' });
+      assert.equal(res.status, 401);
+    });
+  } finally {
+    if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWin;
+  }
+  assert.equal(mutationDispatched, false);
+  assert.match(redirectTarget, /^\/auth\/login\?next=/);
 });

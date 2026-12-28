@@ -171,6 +171,7 @@ export interface CloudBillingReserveInput {
   providerId: string;
   keyId?: string;
   resolution?: string;
+  aspectRatio?: string;
   durationSec?: number;
   quantity?: number;
   maxInputTokens?: number;

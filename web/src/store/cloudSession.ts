@@ -87,6 +87,7 @@ export function formatMicroCnyDisplay(microRaw: string | undefined): string {
 export function clearCloudLocalDrafts(preferences: Preferences | undefined): void {
   try {
     preferences?.clearDraftsByPrefix?.('homeDraft.cloud:');
+    preferences?.clearDraftsByPrefix?.('homeDraft.adapt.cloud:');
     preferences?.clearAccountBoundKeys?.();
   } catch {
     // fail-open: private-mode storage errors must never trap logout.

@@ -2,6 +2,9 @@ import { ModalDialog, ModalTitle } from './ModalDialog';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiQuestionLine from 'open-design-ui/icons/question-line';
 import { IconButton } from 'open-design-ui/icon-button';
+import { isCloudDomMarker } from '../../api/transport';
+import { cloudCopy } from '../../i18n/cloud';
+import { useCloudSession } from '../../store/cloudSession';
 import { CommunityChat } from '../common/CommunityChat';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -10,6 +13,9 @@ export function HelpModal() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
   const closeModal = useAppStore((s) => s.closeModal);
+  const cloudMode = isCloudDomMarker();
+  const supportUrl = useCloudSession((s) => s.session?.supportUrl);
+  const ct = cloudCopy(locale);
 
   return (
     <ModalDialog onDismiss={closeModal} className="otv-modal otv-modal-sm">
@@ -45,16 +51,28 @@ export function HelpModal() {
             </span>
           </div>
           <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}>
-            <strong>3. {locale === 'zh-CN' ? 'Agent 原生协作与 MCP' : 'Agent-Native & MCP'}</strong>
+            <strong>3. {cloudMode ? ct.helpCloudStepTitle : (locale === 'zh-CN' ? 'Agent 原生协作与 MCP' : 'Agent-Native & MCP')}</strong>
             <span className="otv-muted">
-              {locale === 'zh-CN'
-                ? '支持内置创作 Agent 与本地 Codex / Antigravity / Claude Code，输入 @ 可直接引用模型、节点与资产。'
-                : 'Use the built-in Agent or local CLIs with @mentions and built-in MCP tools.'}
+              {cloudMode
+                ? ct.helpCloudStepDesc
+                : locale === 'zh-CN'
+                  ? '支持内置创作 Agent 与本地 Codex / Antigravity / Claude Code，输入 @ 可直接引用模型、节点与资产。'
+                  : 'Use the built-in Agent or local CLIs with @mentions and built-in MCP tools.'}
             </span>
           </div>
         </div>
         <div className="otv-modal-footer">
-          <CommunityChat />
+          {cloudMode ? (
+            supportUrl ? (
+              <a href={supportUrl} target="_blank" rel="noopener noreferrer" className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>
+                {ct.supportLabel}
+              </a>
+            ) : (
+              <span className="otv-muted" style={{ fontSize: 'var(--od-text-sm)' }}>{ct.supportDesc}</span>
+            )
+          ) : (
+            <CommunityChat />
+          )}
         </div>
     </ModalDialog>
   );

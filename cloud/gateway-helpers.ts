@@ -162,10 +162,15 @@ export class BoundedUploadLimiter implements CloudUploadLimiter {
   }
 }
 
-export function resolveCloudBillingResolution(modelId: string, resolution: string | undefined): string | undefined {
+export function resolveCloudBillingResolution(modelId: string, resolution: string | undefined, aspectRatio?: string): string | undefined {
   const id = modelId.trim();
   const normalized = resolution?.trim().toUpperCase();
-  if (id === 'lf/minimax-h3-image-pro') return normalized === '4K' ? '4K' : '2K';
+  if (id === 'lf/minimax-h3-image-pro') {
+    const ar = aspectRatio?.trim().toLowerCase();
+    // Upstream omits size for auto/unspecified aspect ratio and defaults to 4K pixels.
+    if (!ar || ar === 'auto') return '4K';
+    return normalized === '4K' ? '4K' : '2K';
+  }
   if (normalized) return resolution!.trim();
   if (id === 'lf/volcengine-enhance-video-standard') return '1080P';
   return undefined;
@@ -187,4 +192,123 @@ export function computeTextActualMicroFromUsage(
     // fail-open: fall back to estimate_micro if usage cannot be quoted cleanly.
     return undefined;
   }
+}
+
+const PROJECT_META_ROUTE_RE = /^\/(?:projects(?:\/(?:import|from-template|[^/]+(?:\/(?:extract-entities|canvases(?:\/[^/]+)?))?))?|jobs(?:\/[^/]+)?)$/;
+
+function isProjectMetaRoute(pathname: string): boolean {
+  if (!pathname.startsWith(`${API}/`)) return false;
+  return PROJECT_META_ROUTE_RE.test(pathname.slice(API.length));
+}
+
+function redactProjectRootDirsDeep(value: unknown, depth: number): { value: unknown; changed: boolean } {
+  if (depth > 8 || value === null || typeof value !== 'object') return { value, changed: false };
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const r = redactProjectRootDirsDeep(item, depth + 1);
+      if (r.changed) changed = true;
+      return r.value;
+    });
+    return changed ? { value: next, changed: true } : { value, changed: false };
+  }
+  const src = value as Record<string, unknown>;
+  let changed = false;
+  const out: Record<string, unknown> = { ...src };
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'rootDir' && typeof v === 'string' && (v.startsWith('/') || /^[A-Za-z]:[\\/]/.test(v))) {
+      out[k] = typeof src.id === 'string' && src.id ? `cloud://${src.id}` : 'cloud://';
+      changed = true;
+    } else if (v !== null && typeof v === 'object') {
+      const r = redactProjectRootDirsDeep(v, depth + 1);
+      if (r.changed) {
+        out[k] = r.value;
+        changed = true;
+      }
+    }
+  }
+  return changed ? { value: out, changed: true } : { value, changed: false };
+}
+
+export function redactCloudSseLine(line: string): string {
+  const prefix = line.startsWith('data: ') ? 'data: ' : line.startsWith('data:') ? 'data:' : '';
+  if (!prefix) return line;
+  const rawJson = line.slice(prefix.length).trim();
+  if (!rawJson.includes('"rootDir"')) return line;
+  try {
+    const parsed = JSON.parse(rawJson);
+    const redacted = redactProjectRootDirsDeep(parsed, 0);
+    return redacted.changed ? `${prefix}${JSON.stringify(redacted.value)}` : line;
+  } catch {
+    // fail-open: leave non-JSON SSE data lines unchanged.
+    return line;
+  }
+}
+
+export function wrapCloudSseResponse(res: Response, cleanup: () => void): Response {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let pending = '';
+  const wrapped = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          pending += decoder.decode();
+          if (pending.length > 0) {
+            controller.enqueue(encoder.encode(redactCloudSseLine(pending)));
+            pending = '';
+          }
+          cleanup();
+          controller.close();
+          return;
+        }
+        pending += decoder.decode(value, { stream: true });
+        const parts = pending.split('\n');
+        pending = parts.pop() ?? '';
+        if (parts.length > 0) {
+          const out = parts.map((line) => (line.endsWith('\r') ? `${redactCloudSseLine(line.slice(0, -1))}\r` : redactCloudSseLine(line))).join('\n') + '\n';
+          controller.enqueue(encoder.encode(out));
+        }
+      } catch (err) {
+        cleanup();
+        controller.error(err);
+      }
+    },
+    async cancel(reason) {
+      cleanup();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return new Response(wrapped, { status: res.status, headers: res.headers });
+}
+
+export async function redactCloudProjectResponse(res: Response, pathname: string): Promise<Response> {
+  if (!res.ok || !isProjectMetaRoute(pathname)) return res;
+  const ct = res.headers.get('content-type')?.toLowerCase() ?? '';
+  if (!ct.includes('application/json')) return res;
+  const rawText = await res.text();
+  if (!rawText.includes('"rootDir"')) {
+    return new Response(rawText, { status: res.status, statusText: res.statusText, headers: res.headers });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    // fail-open: preserve raw JSON body if it fails to parse.
+    return new Response(rawText, { status: res.status, statusText: res.statusText, headers: res.headers });
+  }
+  const redacted = redactProjectRootDirsDeep(parsed, 0);
+  if (!redacted.changed) {
+    return new Response(rawText, { status: res.status, statusText: res.statusText, headers: res.headers });
+  }
+  const headers = new Headers(res.headers);
+  headers.delete('content-length');
+  headers.delete('etag');
+  return new Response(JSON.stringify(redacted.value), {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
 }

@@ -45,8 +45,10 @@ import {
   needsProjectOwnershipSync,
   normalizeGatewayPathname,
   readBoundedProjectCreateJson,
+  redactCloudProjectResponse,
   resolveCloudBillingResolution,
   trackAbortController,
+  wrapCloudSseResponse,
 } from './gateway-helpers.ts';
 import {
   createPgTenantSettingsAdapter,
@@ -298,7 +300,7 @@ export async function createCloudGateway(
         const opId = input.opId || deriveOpId({ jobId: input.jobId, nodeId: input.nodeId, batchIdx: input.batchIdx, callIdx: input.callIdx });
         const explicitJobId = input.jobId?.trim();
         const jobId = explicitJobId || `direct:${createHash('sha256').update(`${ctx.workspaceId}:${opId}`).digest('hex').slice(0, 32)}`;
-        const resolution = resolveCloudBillingResolution(input.modelId, input.resolution);
+        const resolution = resolveCloudBillingResolution(input.modelId, input.resolution, input.aspectRatio);
         const quote = quoteOperation({
           modelId: input.modelId, modality: input.modality, resolution, durationSec: input.durationSec, quantity: input.quantity,
           maxInputTokens: input.maxInputTokens, maxOutputTokens: input.maxOutputTokens, charCount: input.charCount, upstreamPreflightCny: input.upstreamPreflightCny,
@@ -556,32 +558,10 @@ export async function createCloudGateway(
     try {
       const res = await tenantAls.run(ctx, () => coreHandle.app.fetch(reqToForward, c.env));
       if (releaseSse && res.body && res.headers.get('content-type')?.includes('text/event-stream')) {
-        const reader = res.body.getReader();
-        const cleanup = releaseSse;
-        const wrapped = new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            try {
-              const { done, value } = await reader.read();
-              if (done) {
-                cleanup();
-                controller.close();
-                return;
-              }
-              controller.enqueue(value);
-            } catch (err) {
-              cleanup();
-              controller.error(err);
-            }
-          },
-          async cancel(reason) {
-            cleanup();
-            await reader.cancel(reason).catch(() => undefined);
-          },
-        });
-        return new Response(wrapped, { status: res.status, headers: res.headers });
+        return wrapCloudSseResponse(res, releaseSse);
       }
       releaseSse?.();
-      return res;
+      return redactCloudProjectResponse(res, pathname);
     } catch (error) {
       releaseSse?.();
       throw error;

@@ -7,7 +7,7 @@ import { formatQueuedReason, pendingOrderNotice, queueCopy, videoOrders } from '
 import { classifyNodeError } from '../../utils/monetization';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { PortalContainer } from '../../productRoot';
-import { formatAiapbotGatewayError, formatUserError } from '../../utils/errorDisplay';
+import { isCloudDomMarker } from '../../api/transport'; import { formatAiapbotGatewayError, formatUserError } from '../../utils/errorDisplay';
 import { use, useEffect, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArchiveStackLine from 'open-design-ui/icons/archive-stack-line';
@@ -568,7 +568,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             role="status"
             aria-label={syncLabel}
             data-icon-tooltip={syncLabel}
-            title={project.rootDir}
+            title={isCloudDomMarker() ? undefined : project.rootDir}
           >
             <Badge
               dot
@@ -1016,7 +1016,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           >
             {showSyncInMore && (
               <>
-                <div className="otv-subbar-more-status" title={project.rootDir}>
+                <div className="otv-subbar-more-status" title={isCloudDomMarker() ? undefined : project.rootDir}>
                   <Badge
                     dot
                     size="sm"

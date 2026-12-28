@@ -25,6 +25,7 @@ import { trackUiClick } from '../tracking/tracert';
 import { isCanvasDraftChecking, useAppStore } from '../store/useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
 import { PortalContainer } from '../productRoot';
+import { isCloudDomMarker } from '../api/transport';
 import { isHostChromeMode } from '../utils/hostChrome';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
@@ -491,8 +492,9 @@ export function WorkspaceLayout() {
   }
 
   const hostChrome = !use(PortalContainer) && isHostChromeMode();
-  const showAgentLauncher = !hostChrome && agentDock === 'closed';
-  const showDockedAgent = !hostChrome && agentDock === 'sidebar';
+  const hideAgent = hostChrome || isCloudDomMarker();
+  const showAgentLauncher = !hideAgent && agentDock === 'closed';
+  const showDockedAgent = !hideAgent && agentDock === 'sidebar';
   const rawActiveWidth = dragAgentWidth ?? savedAgentWidth;
   const effectiveAgentWidth =
     panelDock === 'sidebar' && rawActiveWidth !== null
@@ -512,8 +514,8 @@ export function WorkspaceLayout() {
         inert={checkingDraft}
         className="otv-workspace"
         style={workspaceStyle}
-        data-agent-open={!hostChrome && agentDock !== 'closed' ? 'true' : 'false'}
-        data-agent-dock={!hostChrome ? agentDock : 'closed'}
+        data-agent-open={!hideAgent && agentDock !== 'closed' ? 'true' : 'false'}
+        data-agent-dock={!hideAgent ? agentDock : 'closed'}
         data-drawer-pinned={drawerPinned ? 'true' : 'false'}
         data-resizing={isResizing ? 'true' : undefined}
       >
@@ -551,7 +553,7 @@ export function WorkspaceLayout() {
             <span className="otv-workspace-splitter-pill" aria-hidden="true" />
           </div>
         )}
-        {!hostChrome && panelDock !== 'closed' && (
+        {!hideAgent && panelDock !== 'closed' && (
           <LazyBoundary
             variant={panelDock === 'sidebar' ? 'panel' : 'floating-panel'}
             resetKey={`agent:${projectId ?? ''}`}

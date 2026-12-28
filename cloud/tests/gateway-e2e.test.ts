@@ -362,7 +362,15 @@ test('cloud gateway enforces auth, CSRF, route policy, tenant isolation, SSE rev
     body: JSON.stringify({ name: 'Alice Private Film' }),
   });
   assert.equal(created.status, 201, created.body);
-  const projectId = JSON.parse(created.body).project.id as string;
+  const createdJson = JSON.parse(created.body);
+  const projectId = createdJson.project.id as string;
+  assert.equal(createdJson.project.rootDir, `cloud://${projectId}`);
+  const listA = await rawHttp(`${baseUrl}/api/projects`, { headers: { Cookie: userA.cookie } });
+  assert.equal(listA.status, 200);
+  assert.equal(JSON.parse(listA.body).projects[0]?.rootDir, `cloud://${projectId}`);
+  const readA = await rawHttp(`${baseUrl}/api/projects/${encodeURIComponent(projectId)}`, { headers: { Cookie: userA.cookie } });
+  assert.equal(readA.status, 200);
+  assert.equal(JSON.parse(readA.body).project?.rootDir, `cloud://${projectId}`);
 
   // 5b. GET /api/cloud/ledger returns workspace-isolated quota, storage, and entries (3:A)
   const ledgerRes = await rawHttp(`${baseUrl}/api/cloud/ledger`, { headers: { Cookie: userA.cookie } });

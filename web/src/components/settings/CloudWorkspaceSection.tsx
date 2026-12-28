@@ -6,7 +6,23 @@ import { cloudCopy } from '../../i18n/cloud';
 import { formatMicroCnyDisplay } from '../../store/cloudSession';
 import { useAppStore } from '../../store/useAppStore';
 
+function formatDeltaCny(raw: string | undefined): string {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^-?\d+$/.test(trimmed)) return '—';
+  const micro = BigInt(trimmed);
+  if (micro === 0n) return '¥0.00';
+  const abs = micro < 0n ? -micro : micro;
+  if (abs < 100n) return micro > 0n ? '+<¥0.0001' : '-<¥0.0001';
+  const formatted = formatMicroCnyDisplay(trimmed);
+  return micro > 0n ? `+${formatted}` : formatted;
+}
+
+function ledgerTypeLabel(entryTypes: Record<string, string>, entryType: string): string {
+  return entryTypes[entryType] ?? entryType;
+}
+
 function formatBytes(raw: string): string {
+  if (!raw.trim()) return '—';
   const bytes = Number(raw);
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes < 1024) return `${bytes} B`;
@@ -94,9 +110,9 @@ export function CloudWorkspaceSection() {
                   {data.entries.map((entry) => (
                     <tr key={entry.id}>
                       <td style={{ padding: 'var(--od-space-8) var(--od-space-12)', whiteSpace: 'nowrap' }}>{entry.createdAt.slice(0, 19).replace('T', ' ')}</td>
-                      <td style={{ padding: 'var(--od-space-8) var(--od-space-12)' }}>{entry.entryType}</td>
+                      <td style={{ padding: 'var(--od-space-8) var(--od-space-12)' }}>{ledgerTypeLabel(ct.ledgerEntryTypes, entry.entryType)}</td>
                       <td style={{ padding: 'var(--od-space-8) var(--od-space-12)' }}>{entry.modelId ?? entry.modality ?? '—'}</td>
-                      <td style={{ textAlign: 'right', padding: 'var(--od-space-8) var(--od-space-12)', fontVariantNumeric: 'tabular-nums' }}>{formatMicroCnyDisplay(entry.deltaBalanceMicro)}</td>
+                      <td style={{ textAlign: 'right', padding: 'var(--od-space-8) var(--od-space-12)', fontVariantNumeric: 'tabular-nums' }}>{formatDeltaCny(entry.deltaBalanceMicro)}</td>
                       <td style={{ textAlign: 'right', padding: 'var(--od-space-8) var(--od-space-12)', fontVariantNumeric: 'tabular-nums' }}>{formatMicroCnyDisplay(entry.balanceAfterMicro)}</td>
                     </tr>
                   ))}

@@ -1806,7 +1806,7 @@ function createAppStore(
     if (bootstrapPromise) return waitForLocal ? localBootstrap : bootstrapPromise;
 
     const run = (async () => {
-      const cloudBoot = !mountedBuild && !host && isCloudDomMarker(); if (cloudBoot) registerCloudAuthBaseCleanup(() => { try { const p = get().preferences; p.clearDraftsByPrefix?.('homeDraft.cloud:'); p.clearAccountBoundKeys?.(); } catch { /* fail-open: private-mode storage error */ } });
+      const cloudBoot = !mountedBuild && !host && isCloudDomMarker(); if (cloudBoot) registerCloudAuthBaseCleanup(() => { try { const p = get().preferences; p.clearDraftsByPrefix?.('homeDraft.cloud:'); p.clearDraftsByPrefix?.('homeDraft.adapt.cloud:'); p.clearAccountBoundKeys?.(); } catch { /* fail-open: private-mode storage error */ } });
       // Merge projects created while local reads and remote account checks are in flight.
       const projectsPromise = api
         .listProjects((message) => get().pushToast(message, 'error'))
@@ -4210,7 +4210,7 @@ function createAppStore(
   },
 
   loadSessions: async (projectId, canvasId) => {
-    const lifetime = accountLifetime;
+    if (!mountedBuild && isCloudDomMarker()) return; const lifetime = accountLifetime;
     const targetCanvasId = canvasId?.trim() || undefined;
     const beforeTasks = get().agentTasks;
     const projectName = get().projects.find((p) => p.id === projectId)?.name;

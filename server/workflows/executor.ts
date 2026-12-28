@@ -144,7 +144,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     temperature?: number;
     maxTokens?: number;
     responseFormatJson?: boolean;
-    signal?: AbortSignal;
+    signal?: AbortSignal; idempotencyKey?: string;
   }): Promise<{
     text: string;
     model: string;
@@ -2396,7 +2396,7 @@ export class WorkflowExecutor {
             prompt: combinedPrompt,
             systemPrompt:
               `你是 ${BRAND.displayName} 资深影视创意文案，请输出精炼、画面感强的提示词或故事梗概。`,
-            signal: controller.signal,
+            signal: controller.signal, idempotencyKey: executionIdempotencyKey,
           });
           updatePatch.outputText = res.text;
           usedModel = res.model;
@@ -2425,7 +2425,7 @@ export class WorkflowExecutor {
             systemPrompt:
               '你是专业短剧与漫剧分镜编剧。只输出合法 JSON，不要多余解释。',
             responseFormatJson: true,
-            signal: controller.signal,
+            signal: controller.signal, idempotencyKey: executionIdempotencyKey,
           });
           usedModel = res.model;
           usedProviderId = res.providerId ?? usedProviderId;
@@ -2481,7 +2481,7 @@ export class WorkflowExecutor {
           systemPrompt:
             `你是 ${BRAND.displayName} AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。`,
           responseFormatJson: true,
-          signal: controller.signal,
+          signal: controller.signal, idempotencyKey: executionIdempotencyKey,
         });
         usedModel = res.model;
         usedProviderId = res.providerId ?? usedProviderId;

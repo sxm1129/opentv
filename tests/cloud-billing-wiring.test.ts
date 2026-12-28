@@ -144,10 +144,82 @@ test('Aiapbot text and speech forward Idempotency-Key header and default cloud b
     },
   );
   assert.deepEqual(seenHeaders, ['otv:txt-1', 'otv:aud-1']);
-  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', undefined), '2K');
-  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', '1K'), '2K');
-  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', '4K'), '4K');
+  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', undefined), '4K');
+  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', '2K', 'auto'), '4K');
+  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', undefined, '16:9'), '2K');
+  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', '1K', '16:9'), '2K');
+  assert.equal(resolveCloudBillingResolution('lf/minimax-h3-image-pro', '4K', '16:9'), '4K');
   assert.equal(resolveCloudBillingResolution('lf/volcengine-enhance-video-standard', undefined), '1080P');
   // 100 * 0.004/1000 + 50 * 0.012/1000 = 0.0004 + 0.0006 = 0.001 CNY = 1000 micro
   assert.equal(computeTextActualMicroFromUsage('lf/deepseek-v4-flash', 'text', { usage: { promptTokens: 100, completionTokens: 50 } }), 1000n);
+});
+
+test('ProviderService.generateImage forwards aspectRatio into billingHook.reserve and WorkflowExecutor forwards idempotencyKey for text/script/director', async () => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { ProviderService } = await import('../server/providers/store.ts');
+  const { ProjectStore } = await import('../server/projects/store.ts');
+  const { WorkflowExecutor } = await import('../server/workflows/executor.ts');
+  const root = await mkdtemp(path.join(tmpdir(), 'opentv-billing-wiring-'));
+  try {
+    const cfg = path.join(root, 'empty.json');
+    await writeFile(cfg, JSON.stringify({ providers: [{ id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, baseUrl: AIAPBOT_BASE_URL }] }));
+    const providers = new ProviderService(cfg, undefined, undefined, { OPENTV_PROVIDER_MODE: 'maas-only' });
+    // AIAPBOT_PRODUCTION_MODELS ships video models only in this repo; stub resolveModel to exercise store.ts:2680 directly.
+    (providers as unknown as { resolveModel: () => Promise<unknown> }).resolveModel = async () => ({
+      model: { id: 'lf/minimax-h3-image-pro', modality: 'image', providerId: 'aiapbot', providerKind: 'aiapbot', displayName: 'H3 Image' },
+      provider: { id: 'aiapbot', kind: 'aiapbot', name: 'Aiapbot', enabled: true, baseUrl: AIAPBOT_BASE_URL, apiKey: 'sk-test' },
+    });
+    const reserved: Array<{ aspectRatio?: string; resolution?: string; modelId: string }> = [];
+    providers.setCloudHooks({
+      tenantCredentialHook: async () => ({ apiKey: 'sk-test', keyId: 'k1', enabled: true, baseUrl: AIAPBOT_BASE_URL }),
+      billingHook: {
+        reserve: async (input) => {
+          reserved.push({ aspectRatio: input.aspectRatio, resolution: input.resolution, modelId: input.modelId });
+          throw new Error('stop_before_network');
+        },
+      },
+    });
+    await assert.rejects(
+      () => providers.generateImage({ model: 'lf/minimax-h3-image-pro', prompt: 'hero shot', aspectRatio: 'auto' }),
+      /stop_before_network/,
+    );
+    assert.equal(reserved.length, 1);
+    assert.equal(reserved[0].modelId, 'lf/minimax-h3-image-pro');
+    assert.equal(reserved[0].aspectRatio, 'auto');
+    assert.equal(resolveCloudBillingResolution(reserved[0].modelId, reserved[0].resolution, reserved[0].aspectRatio), '4K');
+
+    const store = new ProjectStore(path.join(root, 'projects'));
+    const { project, canvas } = await store.createProject({ name: 'Idem Test' });
+    const seenKeys: Array<{ prompt: string; idempotencyKey?: string }> = [];
+    const fakeProviders = {
+      generateText: async (req: { prompt: string; idempotencyKey?: string }) => {
+        seenKeys.push({ prompt: req.prompt, idempotencyKey: req.idempotencyKey });
+        const txt = req.prompt.includes('分镜') ? JSON.stringify({ shots: [{ shotNumber: 1, title: 'S1', visualPrompt: 'v', durationSec: 3 }] }) : 'ok';
+        return { text: txt, model: 'lf/deepseek-v4-flash', providerId: 'aiapbot' };
+      },
+      generateImage: async () => { throw new Error('unused'); },
+      generateVideo: async () => { throw new Error('unused'); },
+      generateAudio: async () => { throw new Error('unused'); },
+    };
+    const exec = new WorkflowExecutor(store, fakeProviders);
+    const updatedCanvas = await store.updateCanvas(project.id, canvas.id, {
+      ...canvas,
+      nodes: [
+        { id: 'n-text', type: 'text', position: { x: 0, y: 0 }, data: { nodeType: 'text', status: 'idle', label: 'T', prompt: 'write tagline', mode: 'llm' } },
+        { id: 'n-script', type: 'script', position: { x: 200, y: 0 }, data: { nodeType: 'script', status: 'idle', label: 'S', prompt: 'draft script' } },
+        { id: 'n-dir', type: 'director', position: { x: 400, y: 0 }, data: { nodeType: 'director', status: 'idle', label: 'D', prompt: 'direct shots' } },
+      ],
+    });
+    assert.equal(updatedCanvas.nodes.length, 3);
+    await exec.runNode(project.id, canvas.id, 'n-text', { idempotencyKey: 'exec-txt-1' });
+    await exec.runNode(project.id, canvas.id, 'n-script', { idempotencyKey: 'exec-scr-1' });
+    await exec.runNode(project.id, canvas.id, 'n-dir', { idempotencyKey: 'exec-dir-1' });
+    assert.equal(seenKeys.length, 3);
+    assert.ok(seenKeys.every((k) => Boolean(k.idempotencyKey)));
+    assert.equal(seenKeys.map((k) => k.idempotencyKey).every((k, i) => k === ['exec-txt-1', 'exec-scr-1', 'exec-dir-1'][i] || Boolean(k?.startsWith(['exec-txt-1', 'exec-scr-1', 'exec-dir-1'][i]))), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

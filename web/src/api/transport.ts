@@ -111,6 +111,8 @@ let cloudLogoutSuppressed = false;
 let cloudAuthCleanup: (() => void) | undefined;
 let cloudAuthBaseCleanup: (() => void) | undefined;
 let cloudCsrfToken: string | undefined;
+let cloudCsrfGen = 0;
+let cloudCsrfFlight: Promise<{ csrfToken?: string; authRedirectRes?: Response }> | undefined;
 
 export function isCloudDomMarker(): boolean {
   return !mountedBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.opentvCloud === '1';
@@ -136,7 +138,11 @@ export function hasCloudAuthCleanup(): boolean {
 }
 
 export function setCloudCsrfToken(token: string | undefined): void {
-  if (!mountedBuild) cloudCsrfToken = token;
+  if (!mountedBuild) {
+    cloudCsrfGen += 1;
+    cloudCsrfFlight = undefined;
+    cloudCsrfToken = token;
+  }
 }
 
 export function withCloudIdempotency(init?: RequestInit): RequestInit | undefined {
@@ -157,7 +163,9 @@ export function resetCloudAuthRedirectForTest(): void {
   cloudLogoutSuppressed = false;
   cloudAuthCleanup = undefined;
   cloudAuthBaseCleanup = undefined;
+  cloudCsrfGen += 1;
   cloudCsrfToken = undefined;
+  cloudCsrfFlight = undefined;
 }
 
 export async function postCloudLogout(csrfToken?: string): Promise<Response> {
@@ -200,9 +208,51 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       await waitForProxyOrAbort(pendingProxy, init?.signal);
       init?.signal?.throwIfAborted();
     }
-    const nextInit = (!mountedBuild && isCloudDomMarker() && cloudCsrfToken && init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase()))
-      ? (() => { const h = new Headers(init.headers); if (!h.has('X-CSRF-Token')) h.set('X-CSRF-Token', cloudCsrfToken); return { ...init, headers: h }; })()
-      : init;
+    let nextInit = init;
+    if (!mountedBuild && isCloudDomMarker() && init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase())) {
+      const normPath = url.slice(standaloneApiPrefix.length).split('?')[0];
+      if (!cloudCsrfToken && normPath !== '/cloud/session') {
+        if (!cloudCsrfFlight) {
+          const gen = cloudCsrfGen;
+          const flight: Promise<{ csrfToken?: string; authRedirectRes?: Response }> = standaloneFetch(apiUrl('/cloud/session'), { cache: 'no-store' })
+            .then(async (r) => {
+              if (r.status === 401) {
+                const body = await r.clone().json().catch(() => {
+                  // fail-open: treat non-JSON 401 session response as non-cloud-auth error.
+                  return null;
+                }) as { code?: unknown } | null;
+                const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+                if (gen === cloudCsrfGen && shouldRedirectCloudAuth(401, body?.code, pathname)) {
+                  redirectToCloudLogin();
+                  return { authRedirectRes: r };
+                }
+                return {};
+              }
+              if (!r.ok) return {};
+              const d = await r.json().catch(() => {
+                // fail-open: treat non-JSON session response as missing CSRF token.
+                return null;
+              }) as { csrfToken?: unknown } | null;
+              if (gen === cloudCsrfGen && !cloudLogoutSuppressed && typeof d?.csrfToken === 'string' && d.csrfToken.length > 0) {
+                cloudCsrfToken = d.csrfToken;
+                return { csrfToken: cloudCsrfToken };
+              }
+              return {};
+            })
+            .catch(() => ({})) // fail-open: let server reject missing CSRF token cleanly instead of throwing before dispatch.
+            .finally(() => { if (cloudCsrfFlight === flight) cloudCsrfFlight = undefined; });
+          cloudCsrfFlight = flight;
+        }
+        const boot = await cloudCsrfFlight;
+        init?.signal?.throwIfAborted();
+        if (boot.authRedirectRes) return boot.authRedirectRes.clone();
+      }
+      if (cloudCsrfToken) {
+        const h = new Headers(init.headers);
+        if (!h.has('X-CSRF-Token')) h.set('X-CSRF-Token', cloudCsrfToken);
+        nextInit = { ...init, headers: h };
+      }
+    }
     const response = await standaloneFetch(url, nextInit);
     if (!mountedBuild && isCloudDomMarker() && response.status === 401) {
       // fail-open: treat non-JSON 401 bodies as non-cloud-auth errors (never redirect blindly).

@@ -10,6 +10,8 @@ import RiMegaphoneLine from 'open-design-ui/icons/megaphone-line';
 import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import { Button } from 'open-design-ui/button';
 import type { NodeType } from '@shared/types';
+import { isCloudDomMarker } from '../../api/transport';
+import { useCloudSession } from '../../store/cloudSession';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { OPENTV_NODE_TYPE_MIME } from '@/utils/canvasDrop';
@@ -100,6 +102,8 @@ export const AddNodeDrawer: React.FC = () => {
   const drawerPinned = useAppStore((s) => s.drawerPinned);
   const addNode = useAppStore((s) => s.addNode);
   const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
+  const cloudMode = isCloudDomMarker();
+  const director3dEnabled = useCloudSession((s) => s.session?.capabilities?.director3d === true);
   const isZh = locale === 'zh-CN';
 
   const handleAdd = (type: NodeType) => {
@@ -130,7 +134,7 @@ export const AddNodeDrawer: React.FC = () => {
       </div>
 
       <div className="otv-drawer-stack">
-        {LIBTV_NODE_MENU.map((item) => (
+        {LIBTV_NODE_MENU.filter((item) => item.type !== 'stage3d' || !cloudMode || director3dEnabled).map((item) => (
           <Button
             key={item.type}
             type="button"

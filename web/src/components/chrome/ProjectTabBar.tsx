@@ -300,7 +300,7 @@ export function ProjectTabBar() {
       </div>
 
       <div className="otv-row1-right">
-        {isHome && (
+        {isHome && !isCloudDomMarker() && (
           <>
             <CommunityChat header />
             <GitHubStarLink />

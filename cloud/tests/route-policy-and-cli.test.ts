@@ -216,3 +216,55 @@ test('PgTenantSettingsAdapter isolates users/workspaces and admin-cli manages in
   assert.equal(susp.exitCode, 0);
   assert.equal((JSON.parse(susp.output) as { userId: string }).userId, 'u_a');
 });
+
+test('redactCloudProjectResponse redacts job/project metadata, preserves .json asset bytes, and wrapCloudSseResponse redacts chunk-split SSE frames', async () => {
+  const { redactCloudProjectResponse, wrapCloudSseResponse } = await import('../gateway-helpers.ts');
+
+  // Job result containing nested project.rootDir is redacted
+  const jobRes = new Response(
+    JSON.stringify({ job: { id: 'j1', result: { project: { id: 'p-9', rootDir: '/data/opentv/workspaces/ws_1/p-9' } } } }),
+    { status: 200, headers: { 'content-type': 'application/json', etag: '"orig"' } },
+  );
+  const redactedJob = await redactCloudProjectResponse(jobRes, '/api/jobs/j1');
+  assert.equal(redactedJob.headers.get('etag'), null);
+  assert.equal((await redactedJob.json()).job.result.project.rootDir, 'cloud://p-9');
+
+  // Canvas deletion response containing project.rootDir is redacted
+  const delCanvasRes = new Response(
+    JSON.stringify({ ok: true, activeCanvasId: 'c-2', project: { id: 'p-9', rootDir: '/data/opentv/workspaces/ws_1/p-9' } }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+  const redactedDel = await redactCloudProjectResponse(delCanvasRes, '/api/projects/p-9/canvases/c-1');
+  assert.equal((await redactedDel.json()).project.rootDir, 'cloud://p-9');
+
+  // Raw .json asset download is NEVER buffered or rewritten
+  const rawAssetBody = '{"rootDir":"/Users/alice/film"}';
+  const assetRes = new Response(rawAssetBody, {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8', etag: '"asset-etag"' },
+  });
+  const untouchedAsset = await redactCloudProjectResponse(assetRes, '/api/projects/p-9/assets/file');
+  assert.equal(untouchedAsset.headers.get('etag'), '"asset-etag"');
+  assert.equal(await untouchedAsset.text(), rawAssetBody);
+
+  // SSE chunk split mid-JSON still redacts project:updated rootDir and cleans up on close
+  let cleaned = false;
+  const fullEvent = `event: project:updated\ndata: {"project":{"id":"p-9","rootDir":"/data/ws/p-9"}}\n\n`;
+  const encoder = new TextEncoder();
+  const split = 31;
+  const sseStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(fullEvent.slice(0, split)));
+      controller.enqueue(encoder.encode(fullEvent.slice(split)));
+      controller.close();
+    },
+  });
+  const wrapped = wrapCloudSseResponse(
+    new Response(sseStream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    () => { cleaned = true; },
+  );
+  const sseText = await wrapped.text();
+  assert.equal(cleaned, true);
+  assert.match(sseText, /"rootDir":"cloud:\/\/p-9"/);
+  assert.doesNotMatch(sseText, /\/data\/ws\/p-9/);
+});
