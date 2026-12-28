@@ -195,6 +195,9 @@ export function quoteOperation(
   }
 
   if (estimateMicro <= 0n) throw new ModelNotPricedError(modelId);
+  if (estimateMicro > MAX_BIGINT) {
+    throw new InvalidQuoteInputError(`Estimated CNY amount exceeds BIGINT limit for ${modelId}`);
+  }
   return {
     currency: 'CNY',
     estimateMicro,

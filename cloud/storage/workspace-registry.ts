@@ -1,0 +1,181 @@
+import path from 'node:path';
+import type { CloudProjectHooks } from '../../server/cloud-contracts.ts';
+import type { ProjectMetadata } from '../../shared/types.ts';
+import { type PgPool, withTransaction } from '../db.ts';
+import { PgS3AssetStorage } from './asset-storage.ts';
+import type { S3Client } from './s3-client.ts';
+
+function assertSafeWorkspaceId(workspaceId: string): string {
+  const clean = workspaceId.trim();
+  if (!clean || clean === '.' || clean.includes('/') || clean.includes('\\') || clean.includes('..') || clean.includes('\0')) {
+    throw new Error('Invalid tenant workspace ID');
+  }
+  return clean;
+}
+
+export class PgWorkspaceRegistry {
+  private readonly pool: PgPool;
+  private readonly baseProjectsRoot: string;
+  private readonly s3: S3Client;
+  private readonly redirectReadsEnabled: () => boolean;
+  private readonly evictionEnabled: () => boolean;
+  private readonly ownedCache = new Map<string, Set<string>>();
+  private readonly cacheEpoch = new Map<string, number>();
+
+  constructor(options: {
+    pool: PgPool;
+    baseProjectsRoot: string;
+    s3: S3Client;
+    redirectReadsEnabled: () => boolean;
+    evictionEnabled?: () => boolean;
+  }) {
+    this.pool = options.pool;
+    this.baseProjectsRoot = options.baseProjectsRoot;
+    this.s3 = options.s3;
+    this.redirectReadsEnabled = options.redirectReadsEnabled;
+    this.evictionEnabled = options.evictionEnabled ?? (() => false);
+  }
+
+  private bumpEpoch(workspaceId: string): void {
+    this.cacheEpoch.set(workspaceId, (this.cacheEpoch.get(workspaceId) ?? 0) + 1);
+  }
+
+  managedProjectsRoot(workspaceId: string): string {
+    return path.join(this.baseProjectsRoot, 'workspaces', assertSafeWorkspaceId(workspaceId));
+  }
+
+  async refreshOwnedProjects(workspaceId: string): Promise<ReadonlySet<string>> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const startEpoch = this.cacheEpoch.get(workspaceId) ?? 0;
+      const res = await this.pool.query<{ project_id: string }>(
+        `SELECT project_id FROM projects_index
+         WHERE workspace_id = $1 AND publication = 'ready' AND deleted_at IS NULL`,
+        [workspaceId],
+      );
+      const set = new Set(res.rows.map((r) => r.project_id));
+      if ((this.cacheEpoch.get(workspaceId) ?? 0) === startEpoch) {
+        this.ownedCache.set(workspaceId, set);
+        return set;
+      }
+    }
+    const latest = await this.pool.query<{ project_id: string }>(
+      `SELECT project_id FROM projects_index
+       WHERE workspace_id = $1 AND publication = 'ready' AND deleted_at IS NULL`,
+      [workspaceId],
+    );
+    const fallback = new Set(latest.rows.map((r) => r.project_id));
+    this.ownedCache.set(workspaceId, fallback);
+    return fallback;
+  }
+
+  canAccessProjectSync(workspaceId: string, projectId: string): boolean {
+    const set = this.ownedCache.get(workspaceId);
+    return Boolean(set && set.has(projectId));
+  }
+
+  buildProjectHooks(workspaceId: string, userId: string): CloudProjectHooks {
+    const assetStorage = new PgS3AssetStorage({
+      pool: this.pool,
+      s3: this.s3,
+      workspaceId,
+      redirectReadsEnabled: this.redirectReadsEnabled,
+      evictionEnabled: this.evictionEnabled,
+    });
+
+    return {
+      managedProjectsRoot: (wsId) => this.managedProjectsRoot(wsId),
+      listReadyProjectIds: () => this.refreshOwnedProjects(workspaceId),
+      onProjectReserved: async (projectId) => {
+        const res = await this.pool.query<{ project_id: string }>(
+          `INSERT INTO projects_index (project_id, workspace_id, created_by, publication)
+           VALUES ($1, $2, $3, 'preparing')
+           ON CONFLICT (project_id) DO NOTHING
+           RETURNING project_id`,
+          [projectId, workspaceId, userId],
+        );
+        if (res.rowCount !== 1) {
+          throw Object.assign(new Error('Project ID already exists'), { code: 'EEXIST' });
+        }
+      },
+      commitCreation: async (projectId: string, project: ProjectMetadata) => {
+        await withTransaction(this.pool, async (client) => {
+          const updated = await client.query(
+            `UPDATE projects_index
+             SET publication = 'ready', name = $3, updated_at = now()
+             WHERE workspace_id = $1 AND project_id = $2 AND publication = 'preparing'`,
+            [workspaceId, projectId, project.name],
+          );
+          if (updated.rowCount !== 1) {
+            const already = await client.query(
+              `SELECT 1 FROM projects_index
+               WHERE workspace_id = $1 AND project_id = $2 AND publication = 'ready' AND deleted_at IS NULL LIMIT 1`,
+              [workspaceId, projectId],
+            );
+            if (already.rowCount !== 1) {
+              throw new Error(`Cannot commit project ${projectId} from current state`);
+            }
+          }
+        });
+        this.bumpEpoch(workspaceId);
+        // Only update ownedCache if already hydrated so cold-start caches never contain a partial subset.
+        this.ownedCache.get(workspaceId)?.add(projectId);
+      },
+      abortCreation: async (projectId: string) => {
+        // Never abort/mark a project that already committed as 'ready'.
+        await this.pool.query(
+          `UPDATE projects_index
+           SET publication = 'aborted', updated_at = now()
+           WHERE workspace_id = $1 AND project_id = $2 AND publication = 'preparing'`,
+          [workspaceId, projectId],
+        );
+      },
+      onProjectDeleted: async (projectId: string) => {
+        const shouldDeletePrefix = await withTransaction(this.pool, async (client) => {
+          // Match putAssetFile lock order: workspaces -> projects_index -> asset_versions.
+          await client.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [workspaceId]);
+          const res = await client.query<{ publication: string; deleted_at: Date | null }>(
+            `SELECT publication, deleted_at FROM projects_index
+             WHERE workspace_id = $1 AND project_id = $2 FOR UPDATE`,
+            [workspaceId, projectId],
+          );
+          const row = res.rows[0];
+          if (!row) return false;
+          if (row.deleted_at === null) {
+            await client.query(
+              `UPDATE projects_index
+               SET publication = 'deleting', deleted_at = now(), storage_bytes = 0, updated_at = now()
+               WHERE workspace_id = $1 AND project_id = $2`,
+              [workspaceId, projectId],
+            );
+          }
+          const pendingRes = await client.query<{ pending_bytes: string }>(
+            `SELECT COALESCE(sum(size_bytes), 0)::text AS pending_bytes
+             FROM asset_versions
+             WHERE workspace_id = $1 AND project_id = $2 AND state IN ('staged', 'uploaded')`,
+            [workspaceId, projectId],
+          );
+          await client.query(
+            `UPDATE asset_versions SET state = 'purged', updated_at = now()
+             WHERE workspace_id = $1 AND project_id = $2 AND state <> 'purged'`,
+            [workspaceId, projectId],
+          );
+          const pendingBytes = BigInt(pendingRes.rows[0]?.pending_bytes ?? '0');
+          if (pendingBytes > 0n) {
+            await client.query(
+              `UPDATE workspaces SET storage_reserved_bytes = GREATEST(0, storage_reserved_bytes - $2) WHERE id = $1`,
+              [workspaceId, pendingBytes.toString()],
+            );
+          }
+          return row.publication === 'deleting' || row.deleted_at === null;
+        });
+        this.bumpEpoch(workspaceId);
+        this.ownedCache.get(workspaceId)?.delete(projectId);
+        if (shouldDeletePrefix) {
+          await this.s3.deletePrefix(`workspaces/${workspaceId}/projects/${projectId}/`);
+        }
+      },
+      assetStorage,
+      isEvictionEnabled: this.evictionEnabled,
+    };
+  }
+}

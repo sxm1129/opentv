@@ -106,6 +106,15 @@ test('dual-track CNY quote covers preflight + all modalities and rejects unprice
     () => decimalCnyToMicroCeil('999999999999999'),
     (err: unknown) => err instanceof InvalidQuoteInputError,
   );
+  // Post-multiply BIGINT overflow must also reject explicitly
+  assert.throws(
+    () => quoteOperation({ modelId: 'lf/minimax-h3', modality: 'video', resolution: '2K', durationSec: 1e14 }),
+    (err: unknown) => err instanceof InvalidQuoteInputError,
+  );
+  assert.throws(
+    () => quoteOperation({ modelId: 'lf/deepseek-v4-flash', modality: 'text', maxInputTokens: 1e19 }),
+    (err: unknown) => err instanceof InvalidQuoteInputError,
+  );
 });
 
 test('QuotaLedger enforces concurrent reserve races, D2=A overshoot clamping, mutual exclusion, midnight business-date reversal, and conservation audit', async (t) => {

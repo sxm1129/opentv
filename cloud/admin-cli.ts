@@ -3,9 +3,11 @@ import { pathToFileURL } from 'node:url';
 import { CloudAuthService, hashInviteCode } from './auth/service.ts';
 import { decimalCnyToMicroCeil } from './billing/quote.ts';
 import { QuotaLedger } from './billing/ledger.ts';
-import { type CloudEnv, parseMasterKeyRing } from './config.ts';
+import { type CloudEnv, loadCloudConfig, parseMasterKeyRing } from './config.ts';
 import { createPgPool, migrateDatabase, withTransaction } from './db.ts';
 import { PooledSubKeyProvisioner } from './keys/pool.ts';
+import { PgJobScheduler } from './queue/pg-job-scheduler.ts';
+import { S3Client } from './storage/s3-client.ts';
 
 function readFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -46,6 +48,20 @@ export async function runAdminCli(
     if (group === 'migrate') {
       const res = await migrateDatabase(pool);
       return { exitCode: 0, output: JSON.stringify(res) };
+    }
+
+    if (group === 'smoke-s3-cors') {
+      const cfg = loadCloudConfig(env, { requireS3: true });
+      const s3 = new S3Client({
+        endpoint: cfg.s3!.endpoint,
+        region: cfg.s3!.region,
+        bucket: cfg.s3!.bucket,
+        accessKeyId: cfg.s3!.accessKeyId,
+        secretAccessKey: cfg.s3!.secretAccessKey,
+        publicOrigin: cfg.s3!.publicOrigin,
+      });
+      const probe = await s3.probeCorsRedirect(cfg.trustedOrigins);
+      return { exitCode: probe.ok ? 0 : 1, output: JSON.stringify(probe) };
     }
 
     if (group === 'keys') {
@@ -186,6 +202,10 @@ export async function runAdminCli(
             );
         return { exitCode: 0, output: JSON.stringify(res.rows) };
       }
+      if (action === 'recover-orphans') {
+        const scheduler = new PgJobScheduler({ pool });
+        return { exitCode: 0, output: JSON.stringify(await scheduler.recoverOrphans()) };
+      }
       if (action === 'reconcile') {
         const opId = requireFlag(args, '--op');
         const outcome = requireFlag(args, '--outcome');
@@ -215,7 +235,17 @@ export async function runAdminCli(
       }
     }
 
-    const safeCmd = [group, action].filter((s): s is string => typeof s === 'string' && /^[a-z0-9-]+$/i.test(s)).join(' ');
+    const knownGroups = new Set(['migrate', 'smoke-s3-cors', 'keys', 'invites', 'quotas', 'users', 'jobs']);
+    const knownActions: Readonly<Record<string, ReadonlySet<string>>> = {
+      keys: new Set(['import', 'stats', 'rotate']),
+      invites: new Set(['create', 'list', 'revoke']),
+      quotas: new Set(['grant', 'ledger', 'audit']),
+      users: new Set(['list', 'suspend']),
+      jobs: new Set(['list', 'recover-orphans', 'reconcile']),
+    };
+    const safeGroup = group && knownGroups.has(group) ? group : undefined;
+    const safeAction = safeGroup && action && knownActions[safeGroup]?.has(action) ? action : undefined;
+    const safeCmd = [safeGroup, safeAction].filter(Boolean).join(' ');
     return { exitCode: 1, output: JSON.stringify({ error: `Unknown command${safeCmd ? `: ${safeCmd}` : ''}` }) };
   } finally {
     await pool.end();

@@ -136,10 +136,14 @@ test('PgTenantSettingsAdapter isolates users/workspaces and admin-cli manages in
   // Duplicate master key version in LEGACY must fail closed
   assert.throws(() => loadCloudConfig({ ...cliEnv, OPENTV_MASTER_KEYS_LEGACY: `1:${randomBytes(32).toString('base64')}` }));
 
-  // Missing --stdin on keys import must NOT echo raw key argument
+  // Missing --stdin on keys import and unknown action tokens must NOT echo raw key arguments
   const badImport = await runAdminCli(['keys', 'import', 'sk-leaked-cli-arg-999999'], cliEnv);
   assert.equal(badImport.exitCode, 1);
   assert.doesNotMatch(badImport.output, /sk-leaked-cli-arg-999999/);
+  const badAction = await runAdminCli(['keys', 'sk-leaked-action-888888'], cliEnv);
+  assert.equal(badAction.exitCode, 1);
+  assert.doesNotMatch(badAction.output, /sk-leaked-action-888888/);
+  assert.match(badAction.output, /Unknown command: keys/);
 
   const imp = await runAdminCli(['keys', 'import', '--stdin'], cliEnv, 'sk-cli-key-111111\nsk-cli-key-222222\n');
   assert.equal(imp.exitCode, 0);
