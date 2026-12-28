@@ -1,4 +1,4 @@
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import RiChat3Line from 'open-design-ui/icons/chat-3-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
 import RiKeyboardBoxLine from 'open-design-ui/icons/keyboard-box-line';
@@ -13,9 +13,10 @@ import { DarkMode } from 'open-design-ui/dark-mode';
 import { Divider } from 'open-design-ui/divider';
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
-import { getCloudSession } from '../../api/cloud';
+import { getCloudSession, listCloudWorkspaces, switchCloudWorkspace, type CloudWorkspaceSummary } from '../../api/cloud';
+import { abortJobRequests } from '../../api/job-poll';
 import { closeAllApiEvents } from '../../api/sse';
-import { registerCloudAuthCleanup } from '../../api/transport';
+import { registerCloudAuthCleanup, setCloudCsrfToken } from '../../api/transport';
 import { cloudCopy } from '../../i18n/cloud';
 import { PortalContainer } from '../../productRoot';
 import { clearCloudLocalDrafts, cloudSessionToAccountStatus, formatMicroCnyDisplay, performCloudLogout, useCloudSession } from '../../store/cloudSession';
@@ -71,24 +72,46 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [workspaces, setWorkspaces] = useState<CloudWorkspaceSummary[]>([]);
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const switchingRef = useRef(false);
+  const loggingOutRef = useRef(false);
 
-  useEffect(() => registerCloudAuthCleanup(() => {
-    clearCloudLocalDrafts(useAppStore.getState().preferences);
-    clearTenantMemory();
-  }), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    const unregister = registerCloudAuthCleanup(() => {
+      refreshSeqRef.current += 1;
+      clearCloudLocalDrafts(useAppStore.getState().preferences);
+      clearTenantMemory();
+    });
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+      unregister();
+    };
+  }, []);
 
   const handleRefresh = async () => {
+    if (switchingRef.current || loggingOutRef.current) return;
+    const seq = ++refreshSeqRef.current;
     setRefreshing(true);
     try {
-      const next = await getCloudSession();
-      setSession(next);
-      if (next.cloudMode) {
-        useAppStore.setState({ accountStatus: cloudSessionToAccountStatus(next) });
+      const [sessResult, wsResult] = await Promise.allSettled([getCloudSession(), listCloudWorkspaces()]);
+      if (!mountedRef.current || seq !== refreshSeqRef.current || switchingRef.current || loggingOutRef.current) return;
+      if (sessResult.status === 'fulfilled') {
+        const next = sessResult.value;
+        setSession(next);
+        if (next.cloudMode) {
+          useAppStore.setState({ accountStatus: cloudSessionToAccountStatus(next) });
+        }
       }
-    } catch {
-      // fail-open: transport handles 401 cloud_auth_required redirects.
+      if (wsResult.status === 'fulfilled') {
+        setWorkspaces(wsResult.value);
+      }
     } finally {
-      setRefreshing(false);
+      if (mountedRef.current && seq === refreshSeqRef.current) setRefreshing(false);
     }
   };
 
@@ -115,7 +138,9 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
   const initial = (session.user.displayName || session.user.email || 'C').slice(0, 1).toUpperCase();
 
   const handleLogout = async () => {
-    if (loggingOut) return;
+    if (loggingOutRef.current || switchingRef.current) return;
+    loggingOutRef.current = true;
+    refreshSeqRef.current += 1;
     setLoggingOut(true);
     try {
       await performCloudLogout(useAppStore.getState().preferences, clearTenantMemory, () => {
@@ -123,7 +148,40 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
         closeAllApiEvents();
       });
     } finally {
-      setLoggingOut(false);
+      loggingOutRef.current = false;
+      if (mountedRef.current) setLoggingOut(false);
+    }
+  };
+
+  const handleSwitchWorkspace = async (workspaceId: string) => {
+    if (switchingRef.current || loggingOutRef.current || !session || workspaceId === session.workspace.id) return;
+    switchingRef.current = true;
+    refreshSeqRef.current += 1;
+    setSwitching(true);
+    try {
+      await switchCloudWorkspace(workspaceId);
+      abortJobRequests();
+      setCloudCsrfToken(undefined);
+      clearCloudLocalDrafts(useAppStore.getState().preferences);
+      clearTenantMemory();
+      window.location.assign('/');
+    } catch {
+      // fail-open: resync session in case the server committed before the response dropped.
+      useAppStore.getState().pushToast(ct.switchWorkspaceFailed, 'error');
+      const resynced = await getCloudSession().catch(() => {
+        // fail-open: stay interactive if session resync also fails (transport handles 401 redirect).
+        return null;
+      });
+      if (resynced?.cloudMode && (resynced.workspace.id !== session.workspace.id || resynced.csrfToken !== session.csrfToken)) {
+        abortJobRequests();
+        setCloudCsrfToken(undefined);
+        clearCloudLocalDrafts(useAppStore.getState().preferences);
+        clearTenantMemory();
+        window.location.assign('/');
+        return;
+      }
+      switchingRef.current = false;
+      if (mountedRef.current) setSwitching(false);
     }
   };
 
@@ -172,7 +230,7 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
             type="button"
             variant="ghost"
             size="xs"
-            disabled={refreshing}
+            disabled={refreshing || switching}
             title={ct.refreshLabel}
             aria-label={ct.refreshLabel}
             data-testid="cloud-pill-refresh"
@@ -190,6 +248,26 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
           <dt>{ct.dailyRemainingLabel}</dt>
           <dd>{dailyRemaining}</dd>
         </dl>
+        {workspaces.length > 1 && (
+          <>
+            <Divider hairline="subtle" />
+            <div style={{ fontSize: 'var(--od-text-xs)', opacity: 0.72, padding: '0 var(--od-space-4)' }}>{ct.switchWorkspaceLabel}</div>
+            {workspaces.map((ws) => (
+              <Button
+                key={ws.id}
+                type="button"
+                variant="plain"
+                className="otv-nav-item"
+                disabled={ws.active || refreshing || switching || loggingOut}
+                data-testid={`cloud-ws-option-${ws.id}`}
+                onClick={() => void handleSwitchWorkspace(ws.id)}
+              >
+                <span>{ws.name}</span>
+                {ws.kind === 'team' && <span style={{ marginInlineStart: 'auto', fontSize: 'var(--od-text-xs)', opacity: 0.72 }}>{ct.teamBadge}</span>}
+              </Button>
+            ))}
+          </>
+        )}
         <Divider hairline="subtle" />
         <div className="otv-user-pref-row">
           <span className="otv-user-pref-title">
@@ -230,7 +308,7 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
           </>
         )}
         <Divider hairline="subtle" />
-        <Button type="button" variant="plain" className="otv-nav-item" disabled={loggingOut} data-testid="cloud-logout-btn" onClick={() => void handleLogout()}>
+        <Button type="button" variant="plain" className="otv-nav-item" disabled={loggingOut || switching} data-testid="cloud-logout-btn" onClick={() => void handleLogout()}>
           <RiLogoutBoxRLine size={14} aria-hidden="true" />
           <span>{ct.signOut}</span>
         </Button>

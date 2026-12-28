@@ -66,3 +66,30 @@ export async function getCloudLedger(): Promise<CloudLedgerSnapshot> {
   if (!res.ok) throw new Error(`Cloud ledger request failed: ${res.status}`);
   return (await res.json()) as CloudLedgerSnapshot;
 }
+
+export interface CloudWorkspaceSummary {
+  id: string;
+  name: string;
+  kind: 'personal' | 'team';
+  role: 'owner' | 'admin' | 'editor' | 'viewer';
+  balanceMicro: string;
+  reservedMicro: string;
+  active: boolean;
+}
+
+export async function listCloudWorkspaces(): Promise<CloudWorkspaceSummary[]> {
+  const res = await apiFetch('/cloud/workspaces', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Cloud workspaces request failed: ${res.status}`);
+  const data = (await res.json()) as { workspaces?: CloudWorkspaceSummary[] };
+  return Array.isArray(data.workspaces) ? data.workspaces : [];
+}
+
+export async function switchCloudWorkspace(workspaceId: string): Promise<{ workspaceId: string; csrfToken: string }> {
+  const res = await apiFetch('/cloud/workspaces/switch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId }),
+  });
+  if (!res.ok) throw new Error(`Workspace switch failed: ${res.status}`);
+  return (await res.json()) as { workspaceId: string; csrfToken: string };
+}

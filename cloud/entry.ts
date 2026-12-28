@@ -57,6 +57,8 @@ import {
   rejectsProjectRootDir,
 } from './route-policy.ts';
 import { PooledSubKeyProvisioner } from './keys/pool.ts';
+import { renderCloudMetrics, verifyBearerAdminToken } from './metrics.ts';
+import { handleCloudWorkspaceRoute } from './workspaces/service.ts';
 import { isModelPriced, quoteOperation } from './billing/quote.ts';
 import { deriveOpId, QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
@@ -595,10 +597,23 @@ export async function createCloudGateway(
           { 'Cache-Control': 'no-store' },
         );
       }
+      if (decision.handler === 'metrics') {
+        if (!config.adminToken?.trim()) return c.json({ error: 'Metrics disabled', code: 'metrics_disabled' }, 403, { 'Cache-Control': 'no-store' });
+        if (!verifyBearerAdminToken(c.req.raw.headers.get('authorization'), config.adminToken)) return c.json({ error: 'Unauthorized', code: 'unauthorized' }, 401, { 'Cache-Control': 'no-store' });
+        let activeSse = 0; for (const s of activeSseBySession.values()) activeSse += s.size;
+        return new Response(await renderCloudMetrics(pool, { draining, activeSseConnections: activeSse }), { status: 200, headers: { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' } });
+      }
       if (!session) {
         return c.json({ error: 'Authentication required', code: 'cloud_auth_required' }, 401, { 'Cache-Control': 'no-store' });
       }
       if (decision.handler === 'cloud-session') {
+        if (pathname.startsWith(`${API}/cloud/workspaces`)) {
+          if (c.req.method.toUpperCase() !== 'GET') {
+            if (!isTrustedRequestOrigin(c.req.raw, trustedOrigins)) return c.json({ error: 'Forbidden request source', code: 'cross_origin_forbidden' }, 403, { 'Cache-Control': 'no-store' });
+            if (!verifyCsrfToken(session.csrfToken, c.req.raw.headers.get('x-csrf-token') ?? undefined)) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
+          }
+          return handleCloudWorkspaceRoute(c, pool, session, pathname, API, abortSessionStreams);
+        }
         if (pathname === `${API}/cloud/ledger`) {
           const [quota, storageRes, ledgerRes] = await Promise.all([
             ledger.getQuotaSnapshot(session.workspaceId),

@@ -142,7 +142,7 @@ describe('formatUserError', () => {
     );
     assert.equal(
       formatUserError('AtlasCloud HTTP 401: invalid api key', 'zh-CN'),
-      'AtlasCloud API Key 无效或无权限，请在「设置 → 模型服务」核对',
+      'AtlasCloud API Key 无效或无权限，请在「设置 → 模型供应商」核对',
     );
     assert.equal(
       formatUserError('WaveSpeed HTTP 402: insufficient balance', 'zh-CN'),
@@ -362,7 +362,7 @@ describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projec
     }
     assert.equal(
       formatUserError('Aiapbot request failed (HTTP 401): Token expired', 'zh-CN'),
-      'Aiapbot API Key 无效或无权限，请在「设置 → 模型服务」核对',
+      'Aiapbot API Key 无效或无权限，请在「设置 → 模型供应商」核对',
     );
     assert.equal(
       formatUserError('AtlasCloud chat failed (HTTP 403): plan required', 'en-US'),

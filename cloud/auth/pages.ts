@@ -33,6 +33,14 @@ export interface AuthDictionary {
   otpBodyPrefix: string;
   otpBodySuffix: string;
   otpSentNotice?: string;
+  goToReset?: string;
+  resetTitle?: string;
+  resetSubtitle?: string;
+  newPasswordLabel?: string;
+  resetButton?: string;
+  resetSuccessNotice?: string;
+  errorWeakPassword?: string;
+  otpCooldownHint?: string;
 }
 
 const DICTS: Record<AuthLocale, AuthDictionary> = {
@@ -84,6 +92,7 @@ function authErrorText(dict: AuthDictionary, code: string | undefined): string {
     case 'OTP_RATE_LIMIT': return dict.errorOtpRateLimit;
     case 'INVITE_KEY_POOL_EMPTY': return dict.errorKeyPoolEmpty;
     case 'EMAIL_EXISTS': return dict.errorEmailExists;
+    case 'WEAK_PASSWORD': return dict.errorWeakPassword ?? dict.errorGeneric;
     case 'CSRF_INVALID': return dict.errorCsrf;
     default: return code ? dict.errorGeneric : '';
   }
@@ -148,11 +157,13 @@ export function renderLoginPage(options: {
   csrfToken: string;
   nextPath: string;
   errorCode?: string;
+  resetSuccess?: boolean;
 }): string {
   const dict = DICTS[options.locale];
   const nextEsc = escapeHtml(options.nextPath);
   const switchHref = `/auth/login?lang=${dict.switchLocaleValue}&next=${encodeURIComponent(options.nextPath)}`;
   const signupHref = `/auth/signup?lang=${options.locale}&next=${encodeURIComponent(options.nextPath)}`;
+  const resetHref = `/auth/reset?lang=${options.locale}&next=${encodeURIComponent(options.nextPath)}`;
   return renderShell({
     locale: options.locale,
     title: dict.loginTitle,
@@ -160,6 +171,7 @@ export function renderLoginPage(options: {
     nextPath: options.nextPath,
     switchHref,
     errorCode: options.errorCode,
+    notice: options.resetSuccess ? dict.resetSuccessNotice : undefined,
     body: `<form method="post" action="/auth/login">
       <input type="hidden" name="csrf" value="${escapeHtml(options.csrfToken)}" />
       <input type="hidden" name="next" value="${nextEsc}" />
@@ -169,6 +181,7 @@ export function renderLoginPage(options: {
       <input id="password" name="password" type="password" autocomplete="current-password" required />
       <button type="submit">${escapeHtml(dict.loginButton)}</button>
     </form>
+    <a class="link" href="${escapeHtml(resetHref)}">${escapeHtml(dict.goToReset ?? 'Forgot password?')}</a>
     <a class="link" href="${escapeHtml(signupHref)}">${escapeHtml(dict.goToSignup)}</a>`,
   });
 }
@@ -179,11 +192,17 @@ export function renderSignupPage(options: {
   nextPath: string;
   errorCode?: string;
   sent?: boolean;
+  cooldownSec?: number;
+  prefill?: { inviteCode?: string; displayName?: string; email?: string };
 }): string {
   const dict = DICTS[options.locale];
   const nextEsc = escapeHtml(options.nextPath);
   const switchHref = `/auth/signup?lang=${dict.switchLocaleValue}&next=${encodeURIComponent(options.nextPath)}`;
   const loginHref = `/auth/login?lang=${options.locale}&next=${encodeURIComponent(options.nextPath)}`;
+  const cooldownHint = options.cooldownSec && options.cooldownSec > 0 && dict.otpCooldownHint
+    ? ` ${dict.otpCooldownHint.replace('{sec}', String(options.cooldownSec))}`
+    : '';
+  const notice = options.sent ? `${dict.otpSentNotice ?? ''}${cooldownHint}`.trim() : undefined;
   return renderShell({
     locale: options.locale,
     title: dict.signupTitle,
@@ -191,17 +210,17 @@ export function renderSignupPage(options: {
     nextPath: options.nextPath,
     switchHref,
     errorCode: options.errorCode,
-    notice: options.sent ? dict.otpSentNotice : undefined,
+    notice,
     body: `<form method="post" action="/auth/signup">
       <input type="hidden" name="csrf" value="${escapeHtml(options.csrfToken)}" />
       <input type="hidden" name="next" value="${nextEsc}" />
       <label for="inviteCode">${escapeHtml(dict.inviteCodeLabel)}</label>
-      <input id="inviteCode" name="inviteCode" type="text" autocomplete="off" required />
+      <input id="inviteCode" name="inviteCode" type="text" autocomplete="off" value="${escapeHtml(options.prefill?.inviteCode ?? '')}" required />
       <label for="displayName">${escapeHtml(dict.displayNameLabel)}</label>
-      <input id="displayName" name="displayName" type="text" autocomplete="name" maxlength="64" required />
+      <input id="displayName" name="displayName" type="text" autocomplete="name" maxlength="64" value="${escapeHtml(options.prefill?.displayName ?? '')}" required />
       <label for="email">${escapeHtml(dict.emailLabel)}</label>
       <div class="row">
-        <input id="email" name="email" type="email" autocomplete="email" required />
+        <input id="email" name="email" type="email" autocomplete="email" value="${escapeHtml(options.prefill?.email ?? '')}" required />
         <button class="secondary" type="submit" formaction="/auth/otp" formnovalidate>${escapeHtml(dict.sendOtpButton)}</button>
       </div>
       <label for="otpCode">${escapeHtml(dict.otpLabel)}</label>
@@ -209,6 +228,49 @@ export function renderSignupPage(options: {
       <label for="password">${escapeHtml(dict.passwordLabel)}</label>
       <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" required />
       <button type="submit">${escapeHtml(dict.signupButton)}</button>
+    </form>
+    <a class="link" href="${escapeHtml(loginHref)}">${escapeHtml(dict.goToLogin)}</a>`,
+  });
+}
+
+export function renderResetPage(options: {
+  locale: AuthLocale;
+  csrfToken: string;
+  nextPath: string;
+  errorCode?: string;
+  sent?: boolean;
+  cooldownSec?: number;
+  prefillEmail?: string;
+}): string {
+  const dict = DICTS[options.locale];
+  const nextEsc = escapeHtml(options.nextPath);
+  const switchHref = `/auth/reset?lang=${dict.switchLocaleValue}&next=${encodeURIComponent(options.nextPath)}`;
+  const loginHref = `/auth/login?lang=${options.locale}&next=${encodeURIComponent(options.nextPath)}`;
+  const cooldownHint = options.cooldownSec && options.cooldownSec > 0 && dict.otpCooldownHint
+    ? ` ${dict.otpCooldownHint.replace('{sec}', String(options.cooldownSec))}`
+    : '';
+  const notice = options.sent ? `${dict.otpSentNotice ?? ''}${cooldownHint}`.trim() : undefined;
+  return renderShell({
+    locale: options.locale,
+    title: dict.resetTitle ?? 'Reset password',
+    subtitle: dict.resetSubtitle ?? 'Verify your email to set a new password',
+    nextPath: options.nextPath,
+    switchHref,
+    errorCode: options.errorCode,
+    notice,
+    body: `<form method="post" action="/auth/reset">
+      <input type="hidden" name="csrf" value="${escapeHtml(options.csrfToken)}" />
+      <input type="hidden" name="next" value="${nextEsc}" />
+      <label for="email">${escapeHtml(dict.emailLabel)}</label>
+      <div class="row">
+        <input id="email" name="email" type="email" autocomplete="email" value="${escapeHtml(options.prefillEmail ?? '')}" required />
+        <button class="secondary" type="submit" formaction="/auth/reset/otp" formnovalidate>${escapeHtml(dict.sendOtpButton)}</button>
+      </div>
+      <label for="otpCode">${escapeHtml(dict.otpLabel)}</label>
+      <input id="otpCode" name="otpCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required />
+      <label for="password">${escapeHtml(dict.newPasswordLabel ?? dict.passwordLabel)}</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" minlength="10" required />
+      <button type="submit">${escapeHtml(dict.resetButton ?? 'Update password')}</button>
     </form>
     <a class="link" href="${escapeHtml(loginHref)}">${escapeHtml(dict.goToLogin)}</a>`,
   });

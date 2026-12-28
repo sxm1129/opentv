@@ -23,7 +23,8 @@ test('migrations are idempotent, detect checksum drift, enforce append-only quot
   const rerun = await migrateDatabase(db.bootstrapPool);
   assert.deepEqual(rerun.applied, []);
   assert.ok(rerun.skipped.includes('001_init.sql'));
-  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '001_init.sql');
+  assert.ok(rerun.skipped.includes('002_pg_project_repo.sql'));
+  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '002_pg_project_repo.sql');
 
   // Tampering schema_migrations checksum must fail closed
   await db.bootstrapPool.query(`UPDATE schema_migrations SET checksum = 'bad' WHERE version = '001_init.sql'`);

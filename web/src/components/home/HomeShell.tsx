@@ -261,7 +261,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
             </Button>
           ))}
 
-          {!maasOnly && !accountStatus?.signedIn && (
+          {!cloudMode && !maasOnly && !accountStatus?.signedIn && (
             <Button
               type="button"
               variant="primary"

@@ -31,6 +31,19 @@ import {
 } from './lazyPages';
 import { buildWorkspacePath } from './paths';
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedRouterBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+const LazyCloudRouteGuard = mountedRouterBuild
+  ? null
+  : lazy(() => import('../components/common/CloudRouteGuard').then((m) => ({ default: m.CloudRouteGuard })));
+
+const cloudGuard = (children: React.ReactNode, capability?: 'remake' | 'interactive' | 'director3d') => {
+  if (mountedRouterBuild || !LazyCloudRouteGuard || typeof document === 'undefined' || document.documentElement?.dataset?.opentvCloud !== '1') {
+    return children;
+  }
+  return <Suspense fallback={null}><LazyCloudRouteGuard capability={capability}>{children}</LazyCloudRouteGuard></Suspense>;
+};
+
 const LazyRootRouteErrorBoundary = lazy(() =>
   import('../components/common/RootRouteErrorBoundary').then((m) => ({
     default: m.RootRouteErrorBoundary,
@@ -81,18 +94,18 @@ export const appRoutes: RouteObject[] = [
           { index: true, element: <ProjectIndexRedirect /> },
           { path: 'canvas/:canvasId?', element: <CanvasPage /> },
           { path: 'storyboard/:canvasId?', element: <StoryboardPage /> },
-          { path: 'interactive/:canvasId?', element: <InteractiveWorkspacePage /> },
+          { path: 'interactive/:canvasId?', element: mountedRouterBuild ? <InteractiveWorkspacePage /> : cloudGuard(<InteractiveWorkspacePage />, 'interactive') },
         ],
       },
       {
         element: <HomeShell />,
         children: [
           { index: true, element: <HomePage /> },
-          { path: 'remake', element: <RemakePage /> },
-          { path: 'interactive', element: <InteractiveHubPage /> },
+          { path: 'remake', element: mountedRouterBuild ? <RemakePage /> : cloudGuard(<RemakePage />, 'remake') },
+          { path: 'interactive', element: mountedRouterBuild ? <InteractiveHubPage /> : cloudGuard(<InteractiveHubPage />, 'interactive') },
           { path: 'projects', element: <ProjectsPage /> },
           { path: 'assets', element: <AssetsPage /> },
-          { path: 'mcp-hub', element: <McpPage /> },
+          { path: 'mcp-hub', element: mountedRouterBuild ? <McpPage /> : cloudGuard(<McpPage />) },
           { path: 'plugins', element: <PluginsPage /> },
           { path: 'pricing', element: <PricingRoute /> },
           { path: 'usage', element: <UsagePage /> },

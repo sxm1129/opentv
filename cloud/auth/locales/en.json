@@ -28,5 +28,13 @@
   "otpSubject": "OpenTV Cloud verification code",
   "otpBodyPrefix": "Your verification code is: ",
   "otpBodySuffix": " (valid for 10 minutes).",
-  "otpSentNotice": "Verification code sent. Please check your inbox."
+  "otpSentNotice": "Verification code sent. Please check your inbox.",
+  "goToReset": "Forgot password?",
+  "resetTitle": "Reset password",
+  "resetSubtitle": "Verify your email to set a new password",
+  "newPasswordLabel": "New password",
+  "resetButton": "Update password",
+  "resetSuccessNotice": "Password updated. Please sign in with your new password.",
+  "errorWeakPassword": "Password must be between 10 and 256 characters.",
+  "otpCooldownHint": "Wait about {sec}s before resending."
 }

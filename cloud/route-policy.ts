@@ -19,7 +19,7 @@ export interface CloudCapabilities {
 }
 
 export type RouteDecision =
-  | { action: 'allow'; handler: 'auth' | 'health' | 'cloud-session' | 'settings' | 'core' }
+  | { action: 'allow'; handler: 'auth' | 'health' | 'metrics' | 'cloud-session' | 'settings' | 'core' }
   | { action: 'deny'; status: 403 | 404; code: string; message: string };
 
 const API = standaloneApiPrefix;
@@ -90,7 +90,13 @@ export function evaluateCloudRoute(
   if (pathname === `${API}/health` && (upperMethod === 'GET' || upperMethod === 'HEAD')) {
     return { action: 'allow', handler: 'health' };
   }
+  if (pathname === `${API}/cloud/metrics` && upperMethod === 'GET') {
+    return { action: 'allow', handler: 'metrics' };
+  }
   if ((pathname === `${API}/cloud/session` || pathname === `${API}/cloud/ledger`) && upperMethod === 'GET') {
+    return { action: 'allow', handler: 'cloud-session' };
+  }
+  if (matchesPrefix(pathname, `${API}/cloud/workspaces`)) {
     return { action: 'allow', handler: 'cloud-session' };
   }
   if (matchesPrefix(pathname, `${API}/cloud/admin`)) {

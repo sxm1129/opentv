@@ -187,9 +187,20 @@ export class CloudAuthService {
         throw new CloudAuthError(400, 'INVITE_INVALID', 'Invitation code is invalid, expired, or already used');
       }
     }
+    let shouldSend = true;
+    if (input.purpose === 'reset_password') {
+      const exists = await this.pool.query<{ ok: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM users WHERE email = $1 AND status = 'active') AS ok`,
+        [email],
+      );
+      if (!exists.rows[0]?.ok) {
+        // Anti-enumeration: run identical locks, cooldown, and DB IP rate limits, but skip SMTP send.
+        shouldSend = false;
+      }
+    }
     const ip = input.requesterIp?.trim() || null;
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
-    const codeHash = hashOtp(email, input.purpose, code, this.otpPepper);
+    const codeHash = shouldSend ? hashOtp(email, input.purpose, code, this.otpPepper) : sha256Hex(randomBytes(32).toString('hex'));
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
     await withTransaction(this.pool, async (client) => {
@@ -229,12 +240,13 @@ export class CloudAuthService {
         [email, input.purpose],
       );
       await client.query(
-        `INSERT INTO email_verifications (email, purpose, code_sha256, requester_ip, expires_at)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [email, input.purpose, codeHash, ip, expiresAt],
+        `INSERT INTO email_verifications (email, purpose, code_sha256, requester_ip, expires_at, consumed_at)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [email, input.purpose, codeHash, ip, expiresAt, shouldSend ? null : new Date()],
       );
     });
 
+    if (!shouldSend) return;
     const dict = getAuthDictionary(input.locale ?? 'en');
     await this.sendEmail({
       to: email,
@@ -540,6 +552,61 @@ export class CloudAuthService {
       await this.pool.query('DELETE FROM sessions WHERE token_sha256 = $1', [sha256Hex(rawToken)]);
     }
     return buildClearSessionCookie(this.publicOrigin);
+  }
+
+  async resetPassword(input: {
+    email: string;
+    otpCode: string;
+    newPassword: string;
+  }): Promise<{ userId: string; revokedSessions: string[] }> {
+    const email = normalizeEmail(input.email);
+    if (!isValidEmail(email)) {
+      throw new CloudAuthError(400, 'INVALID_EMAIL', 'Invalid email address');
+    }
+    if (input.newPassword.length < 10 || input.newPassword.length > MAX_PASSWORD_LENGTH) {
+      throw new CloudAuthError(400, 'WEAK_PASSWORD', 'Password must be between 10 and 256 characters');
+    }
+    const otpId = await this.verifyAndConsumeOtp(email, 'reset_password', input.otpCode);
+    const passwordHash = await hashPassword(input.newPassword);
+    return withTransaction(this.pool, async (client) => {
+      const otpConsumed = await client.query<{ id: string }>(
+        `UPDATE email_verifications SET consumed_at = now()
+         WHERE id = $1 AND consumed_at IS NULL AND expires_at > now() AND attempts < $2
+         RETURNING id`,
+        [otpId, OTP_MAX_ATTEMPTS],
+      );
+      if (!otpConsumed.rows[0]) {
+        throw new CloudAuthError(400, 'INVALID_OTP', 'Invalid or expired verification code');
+      }
+      const userRes = await client.query<{ id: string }>(
+        `UPDATE users SET password_hash = $1 WHERE email = $2 AND status = 'active' RETURNING id`,
+        [passwordHash, email],
+      );
+      const userId = userRes.rows[0]?.id;
+      if (!userId) {
+        throw new CloudAuthError(400, 'INVALID_OTP', 'Invalid or expired verification code');
+      }
+      const del = await client.query<{ id: string }>(
+        'DELETE FROM sessions WHERE user_id = $1 RETURNING id',
+        [userId],
+      );
+      const sessionIds = del.rows.map((r) => r.id);
+      if (sessionIds.length === 0) {
+        await client.query(
+          'SELECT pg_notify($1, $2)',
+          ['cloud_session_revoked', JSON.stringify({ userId, sessionIds: [] })],
+        );
+      } else {
+        for (let i = 0; i < sessionIds.length; i += NOTIFY_SESSION_BATCH_SIZE) {
+          const chunk = sessionIds.slice(i, i + NOTIFY_SESSION_BATCH_SIZE);
+          await client.query(
+            'SELECT pg_notify($1, $2)',
+            ['cloud_session_revoked', JSON.stringify({ userId, sessionIds: chunk })],
+          );
+        }
+      }
+      return { userId, revokedSessions: sessionIds };
+    });
   }
 
   async suspendUser(email: string): Promise<{ userId: string; revokedSessions: number } | undefined> {

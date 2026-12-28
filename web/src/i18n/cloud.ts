@@ -38,6 +38,10 @@ export const CLOUD_COPY = {
     supportDesc: 'Contact your deployment administrator for workspace, billing, or project issues.',
     helpCloudStepTitle: 'Cloud workspace & billing',
     helpCloudStepDesc: 'Check your CNY balance, daily cap, storage usage, and ledger records in Settings > Workspace & Quota.',
+    helpCloudDagDesc: 'Double-click to add nodes (text, script, image, video, audio, editor), wire handles together, and run nodes or workflows.',
+    switchWorkspaceLabel: 'Switch workspace',
+    switchWorkspaceFailed: 'Failed to switch workspace. Please try again.',
+    teamBadge: 'Team',
     ledgerEntryTypes: {
       GRANT: 'Grant',
       RESERVE: 'Hold',
@@ -83,6 +87,10 @@ export const CLOUD_COPY = {
     supportDesc: '如需反馈空间、计费或项目问题，请联系当前部署支持入口。',
     helpCloudStepTitle: '云端空间与额度管理',
     helpCloudStepDesc: '可在「设置 -> 空间与额度」查看可用余额、今日消费限额、存储用量与账单流水。',
+    helpCloudDagDesc: '双击画布添加节点（文本/脚本/图片/视频/音频/剪辑器），拖拽连线后点击节点运行，或一键运行整条工作流。',
+    switchWorkspaceLabel: '切换空间',
+    switchWorkspaceFailed: '切换空间失败，请稍后重试。',
+    teamBadge: '团队',
     ledgerEntryTypes: {
       GRANT: '充值 / 赠送',
       RESERVE: '预扣冻结',

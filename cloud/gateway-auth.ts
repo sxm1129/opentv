@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import { httpOrigin } from '../server/request-guard.ts';
 import {
   renderLoginPage,
+  renderResetPage,
   renderSignupPage,
   resolveAuthLocale,
   safeNextPath,
@@ -83,6 +84,59 @@ export function readCsrfCookie(cookieHeader: string | null | undefined, publicOr
 }
 
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
+const AUTH_DRAFT_COOKIE = 'opentv_auth_draft';
+
+interface AuthDraft {
+  inviteCode?: string;
+  displayName?: string;
+  email?: string;
+  sentAt?: number;
+}
+
+function buildAuthDraftCookie(draft: AuthDraft, publicOrigin: string, maxAgeSec = 600): string {
+  const secure = publicOrigin.startsWith('https://') ? '; Secure' : '';
+  const payload = Buffer.from(JSON.stringify({
+    inviteCode: (draft.inviteCode ?? '').slice(0, 64),
+    displayName: (draft.displayName ?? '').slice(0, 64),
+    email: (draft.email ?? '').slice(0, 254),
+    ...(typeof draft.sentAt === 'number' ? { sentAt: draft.sentAt } : {}),
+  }), 'utf8').toString('base64url');
+  return `${AUTH_DRAFT_COOKIE}=${payload}; HttpOnly${secure}; SameSite=Lax; Path=/auth; Max-Age=${maxAgeSec}`;
+}
+
+function clearAuthDraftCookie(publicOrigin: string): string {
+  const secure = publicOrigin.startsWith('https://') ? '; Secure' : '';
+  return `${AUTH_DRAFT_COOKIE}=; HttpOnly${secure}; SameSite=Lax; Path=/auth; Max-Age=0`;
+}
+
+function readAuthDraftCookie(cookieHeader: string | null | undefined): AuthDraft | undefined {
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0 || part.slice(0, idx).trim() !== AUTH_DRAFT_COOKIE) continue;
+    const raw = part.slice(idx + 1).trim();
+    if (!raw || raw.length > 2048) return undefined;
+    try {
+      const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Record<string, unknown>;
+      return {
+        inviteCode: typeof parsed.inviteCode === 'string' ? parsed.inviteCode.slice(0, 64) : undefined,
+        displayName: typeof parsed.displayName === 'string' ? parsed.displayName.slice(0, 64) : undefined,
+        email: typeof parsed.email === 'string' ? parsed.email.slice(0, 254) : undefined,
+        sentAt: typeof parsed.sentAt === 'number' && Number.isFinite(parsed.sentAt) ? parsed.sentAt : undefined,
+      };
+    } catch {
+      // fail-open: ignore corrupted auth draft cookie and render blank inputs.
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function remainingCooldownSec(sentAt: number | undefined): number {
+  if (typeof sentAt !== 'number') return 0;
+  const left = Math.ceil((sentAt + 60_000 - Date.now()) / 1000);
+  return left > 0 ? Math.min(left, 60) : 0;
+}
 
 class AuthBodyTooLargeError extends Error {}
 
@@ -238,13 +292,35 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
   }
   if (pathname === '/auth/login' && method === 'GET') {
     const { token, setCookie } = ensureCsrf();
-    return htmlResponse(renderLoginPage({ locale: pickLocale(c), csrfToken: token, nextPath }), 200, setCookie);
+    return htmlResponse(renderLoginPage({ locale: pickLocale(c), csrfToken: token, nextPath, resetSuccess: c.req.query('reset') === '1' }), 200, setCookie);
   }
   if (pathname === '/auth/signup' && method === 'GET') {
     const { token, setCookie } = ensureCsrf();
-    return htmlResponse(renderSignupPage({ locale: pickLocale(c), csrfToken: token, nextPath, sent: c.req.query('sent') === '1' }), 200, setCookie);
+    const draft = readAuthDraftCookie(c.req.raw.headers.get('cookie'));
+    const sent = c.req.query('sent') === '1';
+    return htmlResponse(renderSignupPage({
+      locale: pickLocale(c),
+      csrfToken: token,
+      nextPath,
+      sent,
+      cooldownSec: sent ? remainingCooldownSec(draft?.sentAt) : 0,
+      prefill: draft,
+    }), 200, setCookie);
   }
-  if (pathname === '/auth/otp' && method === 'POST') {
+  if (pathname === '/auth/reset' && method === 'GET') {
+    const { token, setCookie } = ensureCsrf();
+    const draft = readAuthDraftCookie(c.req.raw.headers.get('cookie'));
+    const sent = c.req.query('sent') === '1';
+    return htmlResponse(renderResetPage({
+      locale: pickLocale(c),
+      csrfToken: token,
+      nextPath,
+      sent,
+      cooldownSec: sent ? remainingCooldownSec(draft?.sentAt) : 0,
+      prefillEmail: draft?.email,
+    }), 200, setCookie);
+  }
+  if (pathname === '/auth/reset/otp' && method === 'POST') {
     let fields: Record<string, string>;
     try { fields = await readBodyFields(c.req.raw); } catch (err) { if (err instanceof AuthBodyTooLargeError) return c.json({ error: 'Payload too large', code: 'PAYLOAD_TOO_LARGE' }, 413, { 'Cache-Control': 'no-store' }); throw err; }
     const jsonMode = wantsJson(c.req.raw);
@@ -255,23 +331,102 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
       return jsonMode
         ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID' }), 403, csrfCookie);
+        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', prefillEmail: fields.email }), 403, csrfCookie);
+    }
+    const ip = deps.getClientIp(c);
+    if (!deps.otpLimiter.allow(`rotp:${ip}`, 10, 60_000)) {
+      return jsonMode
+        ? c.json({ error: 'Too many verification requests', code: 'OTP_RATE_LIMIT' }, 429, { 'Cache-Control': 'no-store' })
+        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', prefillEmail: fields.email }), 429, csrfCookie);
+    }
+    try {
+      await deps.authService.requestOtp({ email: fields.email ?? '', purpose: 'reset_password', requesterIp: ip, locale });
+      if (jsonMode) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+      const draftCookie = buildAuthDraftCookie({ email: fields.email, sentAt: Date.now() }, deps.publicOrigin);
+      return redirectResponse(`/auth/reset?lang=${locale}&sent=1&next=${encodeURIComponent(targetNext)}`, 303, [...csrfCookie, draftCookie]);
+    } catch (error) {
+      const code = error instanceof CloudAuthError ? error.code : 'INTERNAL';
+      const status = error instanceof CloudAuthError ? error.status : 500;
+      if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Failed to send code', code }, status as 400, { 'Cache-Control': 'no-store' });
+      const draftCookie = buildAuthDraftCookie({ email: fields.email }, deps.publicOrigin);
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefillEmail: fields.email }), status, [...csrfCookie, draftCookie]);
+    }
+  }
+  if (pathname === '/auth/reset' && method === 'POST') {
+    let fields: Record<string, string>;
+    try { fields = await readBodyFields(c.req.raw); } catch (err) { if (err instanceof AuthBodyTooLargeError) return c.json({ error: 'Payload too large', code: 'PAYLOAD_TOO_LARGE' }, 413, { 'Cache-Control': 'no-store' }); throw err; }
+    const jsonMode = wantsJson(c.req.raw);
+    const targetNext = safeNextPath(fields.next ?? nextRaw, deps.publicOrigin);
+    const locale = pickLocale(c, fields.lang);
+    const csrfToken = existingCsrf ?? generateCsrfToken();
+    const csrfCookie = existingCsrf ? [] : [buildCsrfCookie(csrfToken, deps.publicOrigin)];
+    if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
+      return jsonMode
+        ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
+        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', prefillEmail: fields.email }), 403, csrfCookie);
+    }
+    const ip = deps.getClientIp(c);
+    if (!deps.loginLimiter.allow(`rst1m:${ip}`, 10, 60_000) || !deps.loginLimiter.allow(`rst15m:${ip}`, 30, 900_000)) {
+      return jsonMode
+        ? c.json({ error: 'Too many reset attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' })
+        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', prefillEmail: fields.email }), 429, csrfCookie);
+    }
+    try {
+      const result = await deps.authService.resetPassword({
+        email: fields.email ?? '',
+        otpCode: fields.otpCode ?? '',
+        newPassword: fields.password ?? '',
+      });
+      for (const sid of result.revokedSessions) deps.onSessionRevoked(sid);
+      const clearSession = await deps.authService.logout(undefined);
+      const clearCsrf = buildCsrfCookie('', deps.publicOrigin, 0);
+      const clearDraft = clearAuthDraftCookie(deps.publicOrigin);
+      if (jsonMode) {
+        const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        headers.append('Set-Cookie', clearSession);
+        headers.append('Set-Cookie', clearCsrf);
+        headers.append('Set-Cookie', clearDraft);
+        return new Response(JSON.stringify({ ok: true, revokedSessions: result.revokedSessions.length }), { status: 200, headers });
+      }
+      return redirectResponse(`/auth/login?lang=${locale}&reset=1&next=${encodeURIComponent(targetNext)}`, 303, [clearSession, clearCsrf, clearDraft]);
+    } catch (error) {
+      const code = error instanceof CloudAuthError ? error.code : 'INTERNAL';
+      const status = error instanceof CloudAuthError ? error.status : 500;
+      if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Reset failed', code }, status as 400, { 'Cache-Control': 'no-store' });
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefillEmail: fields.email }), status, csrfCookie);
+    }
+  }
+  if (pathname === '/auth/otp' && method === 'POST') {
+    let fields: Record<string, string>;
+    try { fields = await readBodyFields(c.req.raw); } catch (err) { if (err instanceof AuthBodyTooLargeError) return c.json({ error: 'Payload too large', code: 'PAYLOAD_TOO_LARGE' }, 413, { 'Cache-Control': 'no-store' }); throw err; }
+    const jsonMode = wantsJson(c.req.raw);
+    const targetNext = safeNextPath(fields.next ?? nextRaw, deps.publicOrigin);
+    const locale = pickLocale(c, fields.lang);
+    const csrfToken = existingCsrf ?? generateCsrfToken();
+    const csrfCookie = existingCsrf ? [] : [buildCsrfCookie(csrfToken, deps.publicOrigin)];
+    const prefill = { inviteCode: fields.inviteCode, displayName: fields.displayName, email: fields.email };
+    if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
+      return jsonMode
+        ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
+        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', prefill }), 403, csrfCookie);
     }
     const ip = deps.getClientIp(c);
     if (!deps.otpLimiter.allow(`otp:${ip}`, 10, 60_000)) {
       return jsonMode
         ? c.json({ error: 'Too many verification requests', code: 'OTP_RATE_LIMIT' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT' }), 429, csrfCookie);
+        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', prefill }), 429, csrfCookie);
     }
     try {
       await deps.authService.requestOtp({ email: fields.email ?? '', purpose: 'signup', inviteCode: fields.inviteCode ?? '', requesterIp: ip, locale });
       if (jsonMode) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
-      return redirectResponse(`/auth/signup?lang=${locale}&sent=1&next=${encodeURIComponent(targetNext)}`, 303, csrfCookie);
+      const draftCookie = buildAuthDraftCookie({ ...prefill, sentAt: Date.now() }, deps.publicOrigin);
+      return redirectResponse(`/auth/signup?lang=${locale}&sent=1&next=${encodeURIComponent(targetNext)}`, 303, [...csrfCookie, draftCookie]);
     } catch (error) {
       const code = error instanceof CloudAuthError ? error.code : 'INTERNAL';
       const status = error instanceof CloudAuthError ? error.status : 500;
       if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Failed to send code', code }, status as 400, { 'Cache-Control': 'no-store' });
-      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code }), status, csrfCookie);
+      const draftCookie = buildAuthDraftCookie(prefill, deps.publicOrigin);
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefill }), status, [...csrfCookie, draftCookie]);
     }
   }
   if (pathname === '/auth/signup' && method === 'POST') {
@@ -304,18 +459,21 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
         userAgent: c.req.raw.headers.get('user-agent') ?? undefined,
       });
       const clearCsrf = buildCsrfCookie('', deps.publicOrigin, 0);
+      const clearDraft = clearAuthDraftCookie(deps.publicOrigin);
       if (jsonMode) {
         const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         headers.append('Set-Cookie', result.cookie);
         headers.append('Set-Cookie', clearCsrf);
+        headers.append('Set-Cookie', clearDraft);
         return new Response(JSON.stringify({ ok: true, session: sanitizeAuthSession(result.session) }), { status: 201, headers });
       }
-      return redirectResponse(targetNext, 303, [result.cookie, clearCsrf]);
+      return redirectResponse(targetNext, 303, [result.cookie, clearCsrf, clearDraft]);
     } catch (error) {
       const code = error instanceof CloudAuthError ? error.code : 'INTERNAL';
       const status = error instanceof CloudAuthError ? error.status : 500;
+      const prefill = { inviteCode: fields.inviteCode, displayName: fields.displayName, email: fields.email };
       if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Signup failed', code }, status as 400, { 'Cache-Control': 'no-store' });
-      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code }), status, csrfCookie);
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefill }), status, csrfCookie);
     }
   }
   if (pathname === '/auth/login' && method === 'POST') {

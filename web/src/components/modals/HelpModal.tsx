@@ -37,9 +37,11 @@ export function HelpModal() {
           <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}>
             <strong>1. {locale === 'zh-CN' ? '无限画布 DAG 创作' : 'Infinite Canvas DAG'}</strong>
             <span className="otv-muted">
-              {locale === 'zh-CN'
-                ? '双击画布添加节点（文本/脚本/AI导演台/图片/视频/音频/剪辑器），拖拽连线后点击节点运行，或一键运行整条工作流。'
-                : 'Double-click to add nodes, wire handles together, and run individual nodes or the full workflow.'}
+              {cloudMode
+                ? ct.helpCloudDagDesc
+                : locale === 'zh-CN'
+                  ? '双击画布添加节点（文本/脚本/AI导演台/图片/视频/音频/剪辑器），拖拽连线后点击节点运行，或一键运行整条工作流。'
+                  : 'Double-click to add nodes, wire handles together, and run individual nodes or the full workflow.'}
             </span>
           </div>
           <div className="otv-card otv-card-pad" style={{ background: 'var(--otv-surface-2)', gap: 'var(--od-space-6)' }}>
