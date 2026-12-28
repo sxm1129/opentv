@@ -32,6 +32,8 @@ import {
 import { canOpenPricingPage } from '../billing/Billing';
 import { CommunityChat } from '../common/CommunityChat';
 import { OpenTvMark } from '../common/OpenTvMark';
+import { isCloudDomMarker } from '../../api/transport';
+import { CloudWorkspacePillLazy } from './CloudWorkspacePillLazy';
 import { GlobalAccountMenu } from './GlobalAccountMenu';
 import { HomeCampaignBanner, HomeCampaignDialog } from './HomeCampaignDialog';
 import { useHomePlacements } from './useHomePlacements';
@@ -320,7 +322,7 @@ export function ProjectTabBar() {
               icon={<RiChat3Line size={14} aria-hidden="true" />}
             />
             <Divider orientation="vertical" style={{ height: 14, margin: '0 var(--od-space-2)' }} />
-            <GlobalAccountMenu />
+            {isCloudDomMarker() ? <CloudWorkspacePillLazy /> : <GlobalAccountMenu />}
           </>
         )}
       </div>

@@ -1,5 +1,6 @@
 import { localH3WeightMessage } from '../../../shared/media-limit.ts';
 import { byokErrorCopy } from '../i18n/byok-errors.ts';
+import { cloudErrorCopy } from '../i18n/cloud.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
 import { contentPolicyCategory } from '../../../shared/content-policy.ts';
@@ -223,6 +224,68 @@ export function scultaOutputError(input: unknown, t: Pick<TranslationDict, 'inva
   return match[1] === 'empty' ? t.emptyScultaOutput(match[2]) : t.invalidScultaOutput(match[2]);
 }
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedErrorBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
+
+function extractApiErrorCode(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object' || !('body' in input)) return undefined;
+  const body = (input as { body?: unknown }).body;
+  if (body && typeof body === 'object' && 'code' in body && typeof (body as { code?: unknown }).code === 'string') {
+    return (body as { code: string }).code;
+  }
+  return undefined;
+}
+
+function formatCloudErrorCode(code: string, locale: Locale): string | undefined {
+  const copy = cloudErrorCopy(locale);
+  switch (code) {
+    case 'QUOTA_EXCEEDED':
+    case 'DAILY_QUOTA_EXCEEDED':
+    case 'MODEL_NOT_PRICED':
+    case 'STORAGE_QUOTA_EXCEEDED':
+    case 'queue_capacity_reached':
+    case 'upload_capacity_reached':
+    case 'idempotency_conflict':
+    case 'payload_too_large':
+    case 'root_dir_forbidden':
+    case 'route_disabled_in_cloud':
+    case 'catalog_read_only':
+    case 'catalog_refresh_disabled':
+    case 'capability_disabled':
+    case 'cloud_async_required':
+    case 'cloud_auth_required':
+    case 'CSRF_INVALID':
+    case 'RATE_LIMITED':
+      return copy[code];
+    case 'PAYLOAD_TOO_LARGE':
+      return copy.payload_too_large;
+    case 'OTP_RATE_LIMIT':
+      return copy.RATE_LIMITED;
+    default:
+      return undefined;
+  }
+}
+
+function formatCloudErrorMessage(raw: string, locale: Locale): string | undefined {
+  if (/\bjob\s+(?:queue\s+)?capacity\s+reached\b|\bqueue_capacity_reached\b/i.test(raw)) return formatCloudErrorCode('queue_capacity_reached', locale);
+  if (/too many concurrent uploads|\bupload_capacity_reached\b/i.test(raw)) return formatCloudErrorCode('upload_capacity_reached', locale);
+  if (/storage quota exceeded|\bSTORAGE_QUOTA_EXCEEDED\b/i.test(raw)) return formatCloudErrorCode('STORAGE_QUOTA_EXCEEDED', locale);
+  if (/daily.{0,12}quota exceeded|\bDAILY_QUOTA_EXCEEDED\b/i.test(raw)) return formatCloudErrorCode('DAILY_QUOTA_EXCEEDED', locale);
+  if (/\bQUOTA_EXCEEDED\b/i.test(raw)) return formatCloudErrorCode('QUOTA_EXCEEDED', locale);
+  if (/\bMODEL_NOT_PRICED\b/i.test(raw)) return formatCloudErrorCode('MODEL_NOT_PRICED', locale);
+  if (/idempotency key reused|\bidempotency_conflict\b/i.test(raw)) return formatCloudErrorCode('idempotency_conflict', locale);
+  if (/global catalog refresh is disabled|\bcatalog_refresh_disabled\b/i.test(raw)) return formatCloudErrorCode('catalog_refresh_disabled', locale);
+  if (/catalog mutations are disabled|\bcatalog_read_only\b/i.test(raw)) return formatCloudErrorCode('catalog_read_only', locale);
+  if (/endpoint disabled in cloud mode|\broute_disabled_in_cloud\b/i.test(raw)) return formatCloudErrorCode('route_disabled_in_cloud', locale);
+  if (/not enabled in this deployment|\bcapability_disabled\b/i.test(raw)) return formatCloudErrorCode('capability_disabled', locale);
+  if (/cloud_async_required|must run asynchronously/i.test(raw)) return formatCloudErrorCode('cloud_async_required', locale);
+  if (/\bcloud_auth_required\b/i.test(raw)) return formatCloudErrorCode('cloud_auth_required', locale);
+  if (/\broot_dir_forbidden\b/i.test(raw)) return formatCloudErrorCode('root_dir_forbidden', locale);
+  if (/\bCSRF_INVALID\b/i.test(raw)) return formatCloudErrorCode('CSRF_INVALID', locale);
+  if (/\bOTP_RATE_LIMIT\b/i.test(raw)) return formatCloudErrorCode('OTP_RATE_LIMIT', locale);
+  return undefined;
+}
+
 export function formatUserError(
   input: unknown,
   locale: UserErrorLocale = 'zh-CN',
@@ -238,11 +301,23 @@ export function formatUserError(
     return formatByErrorCode(opts.errorCode, raw, locale);
   }
 
+  if (!mountedErrorBuild) {
+    const apiCode = extractApiErrorCode(input);
+    const skipForAiapbot = apiCode === 'PAYLOAD_TOO_LARGE' && (detectByokProvider(raw) === 'Aiapbot' || /video\s+upscale|enhance-video|flashvsr|200\s*MB|209,?715,?200/i.test(raw));
+    const cloudByCode = apiCode && !skipForAiapbot ? formatCloudErrorCode(apiCode, locale) : undefined;
+    if (cloudByCode) return cloudByCode;
+  }
+
   if (!raw) {
     if (context === 'node') {
       return isZh ? '生成失败，请稍后重试' : 'Generation failed. Please try again.';
     }
     return isZh ? '操作未能完成，请稍后重试' : 'Something went wrong. Please try again.';
+  }
+
+  if (!mountedErrorBuild) {
+    const cloudByMsg = formatCloudErrorMessage(raw, locale);
+    if (cloudByMsg) return cloudByMsg;
   }
 
   const byokProvider = detectByokProvider(raw);

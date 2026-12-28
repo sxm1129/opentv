@@ -32,6 +32,7 @@ export interface AuthDictionary {
   otpSubject: string;
   otpBodyPrefix: string;
   otpBodySuffix: string;
+  otpSentNotice?: string;
 }
 
 const DICTS: Record<AuthLocale, AuthDictionary> = {
@@ -95,6 +96,7 @@ function renderShell(options: {
   nextPath: string;
   switchHref: string;
   errorCode?: string;
+  notice?: string;
   body: string;
 }): string {
   const dict = DICTS[options.locale];
@@ -121,6 +123,7 @@ function renderShell(options: {
   button { width: 100%; margin-top: 18px; padding: 11px 14px; border: 0; border-radius: 8px; background: #3b6ef6; color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; }
   button.secondary { margin-top: 0; width: auto; white-space: nowrap; background: #232833; color: #dce1ea; }
   .error { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #3a1a20; border: 1px solid #6e2934; color: #ffb5c0; font-size: 13px; }
+  .notice { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #142b22; border: 1px solid #245c44; color: #9ae6be; font-size: 13px; }
   .link { display: block; margin-top: 16px; text-align: center; font-size: 13px; color: #8fb1ff; text-decoration: none; }
 </style>
 </head>
@@ -132,6 +135,7 @@ function renderShell(options: {
   </div>
   <h1>${escapeHtml(options.title)}</h1>
   <p class="sub">${escapeHtml(options.subtitle)}</p>
+  ${options.notice ? `<div class="notice" role="status">${escapeHtml(options.notice)}</div>` : ''}
   ${err ? `<div class="error" role="alert">${escapeHtml(err)}</div>` : ''}
   ${options.body}
 </main>
@@ -174,6 +178,7 @@ export function renderSignupPage(options: {
   csrfToken: string;
   nextPath: string;
   errorCode?: string;
+  sent?: boolean;
 }): string {
   const dict = DICTS[options.locale];
   const nextEsc = escapeHtml(options.nextPath);
@@ -186,6 +191,7 @@ export function renderSignupPage(options: {
     nextPath: options.nextPath,
     switchHref,
     errorCode: options.errorCode,
+    notice: options.sent ? dict.otpSentNotice : undefined,
     body: `<form method="post" action="/auth/signup">
       <input type="hidden" name="csrf" value="${escapeHtml(options.csrfToken)}" />
       <input type="hidden" name="next" value="${nextEsc}" />

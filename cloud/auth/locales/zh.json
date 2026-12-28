@@ -27,5 +27,6 @@
   "errorCsrf": "安全校验失败，请刷新页面后重试。",
   "otpSubject": "OpenTV 云端验证码",
   "otpBodyPrefix": "您的验证码为：",
-  "otpBodySuffix": "（10 分钟内有效）。"
+  "otpBodySuffix": "（10 分钟内有效）。",
+  "otpSentNotice": "验证码已发送，请查收邮箱。"
 }

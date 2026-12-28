@@ -104,7 +104,15 @@ export function registerAssetUploadRoutes(api: Hono, deps: AssetUploadRouteDeps)
 
     let releaseLimit: (() => void) | undefined;
     if (uploadLimiter) {
-      releaseLimit = await uploadLimiter.acquire(scopeKey, MAX_VIDEO_ASSET_UPLOAD_BYTES, c.req.raw.signal);
+      try {
+        releaseLimit = await uploadLimiter.acquire(scopeKey, MAX_VIDEO_ASSET_UPLOAD_BYTES, c.req.raw.signal);
+      } catch (error) {
+        const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: number }).status : undefined;
+        if (status === 429) {
+          return c.json({ error: error instanceof Error ? error.message : 'Too many concurrent uploads', code: 'upload_capacity_reached' }, 429, { 'Retry-After': '2' });
+        }
+        throw error;
+      }
     }
 
     const cleanups: Array<() => Promise<void>> = [];

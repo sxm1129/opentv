@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  -v app_pw="$OPENTV_DB_APP_PASSWORD" -v pg_user="$POSTGRES_USER" <<-'EOSQL'
+  SELECT format('CREATE ROLE opentv LOGIN PASSWORD %L', :'app_pw')
+  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'opentv')
+  \gexec
+  REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+  GRANT USAGE ON SCHEMA public TO opentv;
+  ALTER DEFAULT PRIVILEGES FOR ROLE :"pg_user" IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO opentv;
+  ALTER DEFAULT PRIVILEGES FOR ROLE :"pg_user" IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO opentv;
+EOSQL

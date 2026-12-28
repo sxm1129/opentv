@@ -17,6 +17,7 @@ import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import { Menu } from 'open-design-ui/menu';
+import { isCloudDomMarker } from '../../api/transport';
 import { maasCopy } from '../../i18n/maas';
 import { settingsNavFor } from '../../i18n/settings-nav';
 import { isMaasOnly, useAppStore, type SettingsSection } from '../../store/useAppStore';
@@ -93,9 +94,11 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
 
   const filteredGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
-    const groups = voiceEnabled ? NAV_GROUPS : NAV_GROUPS.map(group => ({
+    const groups = (voiceEnabled ? NAV_GROUPS : NAV_GROUPS.map(group => ({
       ...group, items: group.items.filter(item => item.id !== 'openskydive'),
-    }));
+    }))).map(group => isCloudDomMarker()
+      ? { ...group, items: group.items.filter(item => !['account', 'usage', 'local-h3', 'openskydive', 'local', 'mcp'].includes(item.id)) }
+      : group);
     if (!q) return groups;
     return groups.map((g) => {
       const groupTitle = t.nav.groups[g.id].toLowerCase();

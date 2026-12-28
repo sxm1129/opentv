@@ -222,11 +222,27 @@ test('invite signup enforces concurrent single-use race, 503 INVITE_KEY_POOL_EMP
   const listener = new pg.Client({ connectionString: db.appUrl });
   await listener.connect();
   try {
+    // Seed one queued and one running job + queued work_unit to verify suspendUser cancels jobs and notifies cloud_job_freed.
+    await db.appPool.query(
+      `INSERT INTO cloud_jobs (id, workspace_id, user_id, project_id, job_kind, status, submission_key, request_digest, job_json)
+       VALUES
+         ('j-susp-q', $1, $2, 'p1', 'node', 'queued', 'sk-q', 'dq', '{"id":"j-susp-q","status":"queued"}'::jsonb),
+         ('j-susp-r', $1, $2, 'p1', 'node', 'running', 'sk-r', 'dr', '{"id":"j-susp-r","status":"running"}'::jsonb)`,
+      [winner.session.workspaceId, winner.session.userId],
+    );
+    await db.appPool.query(
+      `INSERT INTO work_units (id, workspace_id, job_id, resource_class, status)
+       VALUES ('u-susp-q', $1, 'j-susp-q', 'remote', 'queued')`,
+      [winner.session.workspaceId],
+    );
     const payloads: Array<{ userId: string; sessionIds: string[] }> = [];
+    const freed: string[] = [];
     listener.on('notification', (msg) => {
-      if (msg.payload) payloads.push(JSON.parse(msg.payload) as { userId: string; sessionIds: string[] });
+      if (msg.channel === 'cloud_session_revoked' && msg.payload) payloads.push(JSON.parse(msg.payload) as { userId: string; sessionIds: string[] });
+      if (msg.channel === 'cloud_job_freed' && msg.payload) freed.push(msg.payload);
     });
     await listener.query('LISTEN cloud_session_revoked');
+    await listener.query('LISTEN cloud_job_freed');
     const suspended = await auth.suspendUser(winner.session.email);
     assert.equal(suspended?.revokedSessions, 361);
     await new Promise((r) => setTimeout(r, 50));
@@ -235,6 +251,15 @@ test('invite signup enforces concurrent single-use race, 503 INVITE_KEY_POOL_EMP
     assert.ok(receivedIds.includes(winner.session.sessionId));
     assert.ok(payloads.every((p) => p.userId === winner.session.userId));
     assert.ok(payloads.length >= 2, 'Expected chunked pg_notify across 361 sessions');
+    assert.ok(freed.includes('remote'), 'Expected cloud_job_freed notify on suspendUser');
+    const jobsAfter = await db.appPool.query<{ id: string; status: string; cancel_requested_at: Date | null }>(
+      `SELECT id, status, cancel_requested_at FROM cloud_jobs WHERE user_id = $1 ORDER BY id`,
+      [winner.session.userId],
+    );
+    assert.equal(jobsAfter.rows.find((r) => r.id === 'j-susp-q')?.status, 'cancelled');
+    assert.ok(jobsAfter.rows.find((r) => r.id === 'j-susp-r')?.cancel_requested_at);
+    const unitAfter = await db.appPool.query<{ status: string }>(`SELECT status FROM work_units WHERE id = 'u-susp-q'`);
+    assert.equal(unitAfter.rows[0]?.status, 'cancelled');
     assert.equal(await auth.getSessionByToken(winner.rawToken), undefined);
   } finally {
     await listener.end();

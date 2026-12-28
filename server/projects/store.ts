@@ -36,7 +36,7 @@ import type {
 } from '../../shared/types.ts';
 import { reconcileAiapbotCanvasImageAspects } from '../providers/aiapbot-canvas-aspect.ts';
 import type { CloudProjectHooks } from '../cloud-contracts.ts';
-import { readCloudProjectAssets, resolveManagedRoot, syncAssetMetadata, syncUploadedAsset } from './store-cloud.ts';
+import { readCloudProjectAssets, resolveManagedRoot, syncAssetMetadata, syncOrCleanupAsset, syncUploadedAsset } from './store-cloud.ts';
 import { removeAssetThumbnails } from '../media/thumbnails.ts';
 import { extractVideoPosterFrame } from '../media/ffmpeg.ts';
 import {
@@ -1691,7 +1691,7 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    const synced = await syncUploadedAsset(this.cloudHooks?.assetStorage, project.id, item.relativePath, absPath, item, opts.signal);
+    const synced = await syncOrCleanupAsset(this.cloudHooks?.assetStorage, project.id, item.relativePath, absPath, item, opts.signal);
     await this.updateAssetIndex(project, (index) => { index[synced.relativePath] = synced; });
     await this.ensureProjectCover(project, kind, relativePath, absPath, opts.signal);
     return synced;
@@ -1814,7 +1814,7 @@ export class ProjectStore {
       createdAt: new Date().toISOString(),
     };
 
-    const synced = await syncUploadedAsset(this.cloudHooks?.assetStorage, project.id, item.relativePath, absPath, item, opened?.signal ?? opts.signal);
+    const synced = await syncOrCleanupAsset(this.cloudHooks?.assetStorage, project.id, item.relativePath, absPath, item, opened?.signal ?? opts.signal);
     await this.updateAssetIndex(project, (index) => { index[synced.relativePath] = synced; });
     const publish = () => this.ensureProjectCover(project, kind, relativePath, absPath, opened?.signal ?? opts.signal);
     if (opts.deferCover) opts.deferCover(publish); else await publish();

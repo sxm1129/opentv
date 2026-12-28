@@ -4,12 +4,16 @@ import {
   UI_PREFERENCES_SYNCED_STORAGE_KEY,
 } from '../../../shared/ui-preferences.ts';
 
+declare const __OPENTV_MOUNTED__: boolean;
+const mountedPrefBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 export const storagePrefix = `od.${manifest.name}.v${manifest.od.storage.schemaVersion}.`;
 
 export interface Preferences {
   hasStoredData?(): boolean;
   get(key: string): string | null;
   set(key: string, value: string): void;
+  clearDraftsByPrefix?(prefix: string): void;
+  clearAccountBoundKeys?(): void;
 }
 
 function legacyCandidateKeys(key: string): string[] {
@@ -85,5 +89,32 @@ export function localPreferences(storage?: Pick<Storage, 'getItem' | 'setItem' |
       if (drafts.size) target.setItem(draftRecord, JSON.stringify([...drafts]));
       else target.removeItem(draftRecord);
     },
+    ...(!mountedPrefBuild ? {
+      clearDraftsByPrefix(prefix: string) {
+        const target = getStorage(), drafts = readDrafts();
+        for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key);
+        if (drafts.size) target.setItem(draftRecord, JSON.stringify([...drafts]));
+        else target.removeItem(draftRecord);
+        if ('homeDraft'.startsWith(prefix)) target.removeItem(physical('homeDraft'));
+      },
+      clearAccountBoundKeys() {
+        const target = getStorage();
+        for (const key of [
+          physical('agent.favorites.v1'), physical('agent.memory.v1'),
+          'agent.favorites.v1', 'agent.memory.v1',
+          'opentv_adapt_active_id', 'opentv.agent.readTurnIds.v1', 'opentv.agent.lastSelection.v1', 'opentv.firstExportUpgradeDismissed',
+          'od.opentv.v1.defaultModel.text', 'od.opentv.v1.defaultModel.image',
+          'od.opentv.v1.defaultModel.video', 'od.opentv.v1.defaultModel.audio',
+        ]) target.removeItem(key);
+      },
+    } : {}),
   };
+}
+
+export function clearLastAgentSelection(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem('opentv.agent.lastSelection.v1');
+  } catch {
+    // fail-open: ignore private-mode storage errors when clearing remembered selection on logout.
+  }
 }

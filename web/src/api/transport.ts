@@ -106,6 +106,78 @@ export function fetchHomePlacements(language: Locale, signal: AbortSignal) {
 
 let pendingProxy: Promise<void> | undefined;
 let waitForProxy = !mountedBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.proxyPending !== undefined;
+let cloudAuthRedirecting = false;
+let cloudLogoutSuppressed = false;
+let cloudAuthCleanup: (() => void) | undefined;
+let cloudAuthBaseCleanup: (() => void) | undefined;
+
+export function isCloudDomMarker(): boolean {
+  return !mountedBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.opentvCloud === '1';
+}
+
+export function suppressCloudAuthRedirect(): void {
+  if (!mountedBuild) cloudLogoutSuppressed = true;
+}
+
+export function registerCloudAuthCleanup(fn: (() => void) | undefined): () => void {
+  if (mountedBuild) return () => {};
+  cloudAuthCleanup = fn;
+  if (!fn) return () => {};
+  return () => { if (cloudAuthCleanup === fn) cloudAuthCleanup = undefined; };
+}
+
+export function registerCloudAuthBaseCleanup(fn: (() => void) | undefined): void {
+  if (!mountedBuild) cloudAuthBaseCleanup = fn;
+}
+
+export function hasCloudAuthCleanup(): boolean {
+  return !mountedBuild && Boolean(cloudAuthCleanup || cloudAuthBaseCleanup);
+}
+
+export function withCloudIdempotency(init?: RequestInit): RequestInit | undefined {
+  if (!isCloudDomMarker()) return init;
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Idempotency-Key') && typeof globalThis.crypto?.randomUUID === 'function') {
+    headers.set('Idempotency-Key', globalThis.crypto.randomUUID());
+  }
+  return { ...init, headers: Object.fromEntries(headers) };
+}
+
+export function shouldRedirectCloudAuth(status: number, code: unknown, pathname: string): boolean {
+  return status === 401 && code === 'cloud_auth_required' && !pathname.startsWith('/auth/');
+}
+
+export function resetCloudAuthRedirectForTest(): void {
+  cloudAuthRedirecting = false;
+  cloudLogoutSuppressed = false;
+  cloudAuthCleanup = undefined;
+  cloudAuthBaseCleanup = undefined;
+}
+
+export async function postCloudLogout(csrfToken?: string): Promise<Response> {
+  if (mountedBuild) return new Response(null, { status: 204 });
+  return standaloneFetch('/auth/logout', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      Accept: 'application/json',
+      ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+    },
+  });
+}
+
+function redirectToCloudLogin(): void {
+  if (mountedBuild || cloudAuthRedirecting || cloudLogoutSuppressed || typeof window === 'undefined') return;
+  cloudAuthRedirecting = true;
+  abortJobRequests();
+  try {
+    (cloudAuthCleanup ?? cloudAuthBaseCleanup)?.();
+  } catch {
+    // fail-open: never block redirecting an expired cloud session to login.
+  }
+  const next = `${window.location.pathname}${window.location.search}`;
+  window.location.assign(`/auth/login?next=${encodeURIComponent(next)}`);
+}
 
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
@@ -122,7 +194,17 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       await waitForProxyOrAbort(pendingProxy, init?.signal);
       init?.signal?.throwIfAborted();
     }
-    return standaloneFetch(url, init);
+    const response = await standaloneFetch(url, init);
+    if (!mountedBuild && isCloudDomMarker() && response.status === 401) {
+      // fail-open: treat non-JSON 401 bodies as non-cloud-auth errors (never redirect blindly).
+      const body = await response.clone().json().catch(() => null);
+      const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+      if (shouldRedirectCloudAuth(response.status, body?.code, pathname)) {
+        // Never replay writes or redirect on provider 401 / 402 / 503.
+        redirectToCloudLogin();
+      }
+    }
+    return response;
   }
   if (host === null) throw new DOMException(`${BRAND.displayName} API unmounted`, 'AbortError');
   const signal = init?.signal ? AbortSignal.any([host.requests.signal, init.signal]) : host.requests.signal;

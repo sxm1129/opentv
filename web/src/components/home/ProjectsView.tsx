@@ -1,3 +1,4 @@
+import { isCloudDomMarker } from '../../api/transport';
 import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
@@ -64,7 +65,7 @@ export function ProjectsView() {
     if (kindFilter !== 'all' && p.kind !== kindFilter) return false;
     if (!query.trim()) return true;
     const q = query.toLowerCase();
-    return p.name.toLowerCase().includes(q) || p.rootDir.toLowerCase().includes(q);
+    return p.name.toLowerCase().includes(q) || (!isCloudDomMarker() && p.rootDir.toLowerCase().includes(q));
   });
 
   return (
@@ -112,19 +113,21 @@ export function ProjectsView() {
         <h1 className="otv-page-title">{t.home.allProjects}</h1>
 
         <div className="otv-project-header-actions">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            aria-description={t.home.linkFolder}
-            icon={<RiFolderAddLine size={14} aria-hidden="true" />}
-            onClick={() => {
-              trackUiClick('project_import', 'link_folder', { page: 'projects' });
-              openModal('link-folder');
-            }}
-          >
-            <span>{t.home.projectActions.linkFolder}</span>
-          </Button>
+          {!isCloudDomMarker() && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              aria-description={t.home.linkFolder}
+              icon={<RiFolderAddLine size={14} aria-hidden="true" />}
+              onClick={() => {
+                trackUiClick('project_import', 'link_folder', { page: 'projects' });
+                openModal('link-folder');
+              }}
+            >
+              <span>{t.home.projectActions.linkFolder}</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="secondary"
@@ -231,7 +234,7 @@ export function ProjectsView() {
                 <Link
                   className="otv-project-open"
                   to={buildWorkspacePath(p.id, 'canvas', p.activeCanvasId ?? p.canvases?.[0]?.id)}
-                  title={`${p.name}\n${p.rootDir}`}
+                  title={isCloudDomMarker() ? p.name : `${p.name}\n${p.rootDir}`}
                   aria-label={`${t.app.open} ${label}`}
                 >
                   <div className="otv-media-stage">
@@ -244,7 +247,7 @@ export function ProjectsView() {
                       {p.totalCostUsd > 0 && <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>}
                     </div>
                     <div className="otv-project-meta">
-                      <time dateTime={p.updatedAt} title={p.rootDir}>
+                      <time dateTime={p.updatedAt} title={isCloudDomMarker() ? undefined : p.rootDir}>
                         {locale === 'zh-CN' ? '更新于' : 'Updated'} {timestamp}
                       </time>
                       {p.canvases?.length > 1 && (

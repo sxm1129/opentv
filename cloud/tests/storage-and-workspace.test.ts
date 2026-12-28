@@ -185,6 +185,10 @@ test('PgS3AssetStorage enforces quota atomically, rolls back failed PUT, dedupes
   await storage.putAssetFile({ projectId: 'p1', rel: spoofRel, sourcePath: srcSmall, item: makeItem('p1', spoofRel, 'text/html', 'video', 25) });
   assert.equal(await storage.getReadRedirectUrl({ projectId: 'p1', rel: spoofRel, contentType: 'video/mp4', sizeBytes: 25 }), null);
   assert.equal(await storage.getReadRedirectUrl({ projectId: 'p1', rel: 'assets/files/doc.pdf', contentType: 'application/pdf', sizeBytes: 5_000_000 }), null);
+  for (const blockedRel of ['assets/files/a.svgz', 'assets/files/b.xht', 'assets/files/c.wasm', 'assets/files/d.mhtml', 'assets/files/e.unknown']) {
+    await storage.putAssetFile({ projectId: 'p1', rel: blockedRel, sourcePath: srcSmall, item: makeItem('p1', blockedRel, 'application/octet-stream', 'other', 25) });
+    assert.equal(await storage.getReadRedirectUrl({ projectId: 'p1', rel: blockedRel, contentType: 'application/octet-stream', sizeBytes: 5_000_000 }), null, `Expected no redirect for ${blockedRel}`);
+  }
 
   // HEAD never redirects and reports exact metadata
   const head = await storage.headAsset({ projectId: 'p1', rel: vidRel });

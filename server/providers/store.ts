@@ -106,7 +106,7 @@ import {
 } from './compatible.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import { AIAPBOT_BASE_URL, assertAiapbotBaseUrl, pickUnpinnedAiapbotModel } from '../../shared/aiapbot-models.ts';
-import type { AiapbotClock } from './aiapbot.ts';
+import type { AiapbotClock } from './aiapbot.ts'; import { clearAiapbotImageSizeCache } from './aiapbot-image-size.ts';
 import { falCatalogUrl } from './byok-defaults.ts';
 import { runFalOrWaveSpeedMedia } from './byok-dispatch.ts';
 import type { FrameReviewRequest } from '../remake/keyframe-review.ts'; import { READER } from '../remake/episode-video.ts'; import type { TakeReviewer } from '../remake/take-observer.ts';
@@ -664,7 +664,7 @@ export class ProviderService {
     this.modelCatalogEpoch += 1;
     this.modelCatalogCache.clear();
     this.modelCatalogInFlight.clear();
-    clearCompatibleModelsCache();
+    clearCompatibleModelsCache(); clearAiapbotImageSizeCache();
   }
 
   private async readConfigFileState(): Promise<{ config: OpenTvConfigFile; unreadable: boolean }> {

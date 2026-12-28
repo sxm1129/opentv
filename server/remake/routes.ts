@@ -6,6 +6,7 @@ import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { LinkPreviews } from './link-preview.ts';
+import type { CloudUploadLimiter } from '../cloud-contracts.ts';
 import { checkSize, MAX_UPLOAD_BYTES, RemakeError } from './url-ingest.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { ProviderService } from '../providers/store.ts';
@@ -23,6 +24,8 @@ export interface RegisterRemakeRoutesOptions {
   remakeService?: RemakeService;
   adaptService?: AdaptService;
   tracker?: OpenTvTracker;
+  uploadLimiter?: CloudUploadLimiter;
+  getUploadScopeKey?: (request: Request) => string;
   onProjectCreated?: (projectId: string) => void | Promise<void>;
 }
 
@@ -77,6 +80,7 @@ async function streamLocalFile(
         'Content-Length': String(chunkSize),
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -90,6 +94,7 @@ async function streamLocalFile(
       'Content-Length': String(fileSize),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }
@@ -248,6 +253,23 @@ async function input(c: Context, creating: boolean) {
   return { fields, videoFile, actorPhotoFile };
 }
 
+async function withMultipartUploadLimit<T>(
+  c: Context,
+  opts: RegisterRemakeRoutesOptions,
+  fn: () => Promise<T>,
+): Promise<T | Response> {
+  if (!opts.uploadLimiter || mediaType(c) !== 'multipart/form-data') return fn();
+  let release: (() => void) | undefined;
+  try {
+    release = await opts.uploadLimiter.acquire(opts.getUploadScopeKey?.(c.req.raw) ?? 'global', MAX_UPLOAD_BYTES, c.req.raw.signal);
+  } catch (error) {
+    const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: number }).status : undefined;
+    if (status === 429) return c.json({ error: error instanceof Error ? error.message : 'Too many concurrent uploads', code: 'upload_capacity_reached' }, 429, { 'Retry-After': '2' });
+    throw error;
+  }
+  try { return await fn(); } finally { release(); }
+}
+
 export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOptions): RemakeService {
   const service = opts.remakeService ?? new RemakeService(opts.store, opts.providers, opts.tracker);
   const adaptService = opts.adaptService ?? new AdaptService(opts.store, opts.providers, service, { tracker: opts.tracker });
@@ -316,7 +338,7 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
   api.post('/adapt/lookup', async c => {
     return c.json(await adaptService.lookupReuse(lookupSchema.parse(await json(c))));
   });
-  api.post('/adapt/analyze', async c => {
+  api.post('/adapt/analyze', async c => withMultipartUploadLimit(c, opts, async () => {
     const { fields, videoFile } = await input(c, true);
     const { previewId, ...parsed } = analyzeAdaptSchema.extend({ previewId: z.string().uuid().optional() }).parse(fields);
     if (previewId && !parsed.videoUrl) throw new RemakeError(400, 'INVALID_INPUT', 'Missing preview URL.');
@@ -324,7 +346,7 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     if (previewId && !previews) return c.json({ code: 'PREVIEW_UNAVAILABLE' }, 403);
     const result = previewId && previews ? await previews.consume(previewId, parsed.videoUrl!, analyze) : await analyze();
     return c.json(result, result.reused ? 200 : 201);
-  });
+  }));
   api.get('/adapt/:analysisId', async c => {
     return c.json(await adaptService.getSession(c.req.param('analysisId'), c.req.query('runId')));
   });
@@ -364,12 +386,12 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     const draft = await adaptService.draftScript(body);
     return c.json({ draft }, 201);
   });
-  api.post('/adapt/:analysisId/upload-cast', async c => {
+  api.post('/adapt/:analysisId/upload-cast', async c => withMultipartUploadLimit(c, opts, async () => {
     const { actorPhotoFile } = await input(c, false);
     if (!actorPhotoFile) throw new RemakeError(400, 'INVALID_UPLOAD', '请上传一张角色图片。');
     const result = await adaptService.uploadCastImage(c.req.param('analysisId'), actorPhotoFile);
     return c.json(result, 201);
-  });
+  }));
   api.post('/adapt/build-workflow', async c => {
     const body = buildAdaptWorkflowSchema.parse(await json(c));
     const workflow = await adaptService.buildWorkflow(body, {

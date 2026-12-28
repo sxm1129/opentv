@@ -144,6 +144,8 @@ export class PgJobScheduler implements JobSchedulerAdapter {
     spec: unknown,
   ): Promise<{ snapshot: JobSnapshot; created: boolean }> {
     const out = await withTransaction(this.pool, async (client) => {
+      // Serialize capacity enforcement across concurrent fresh Idempotency-Key submissions.
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('opentv:cloud_jobs:accept_cap'))`);
       const existingRes = await client.query<{
         request_digest: string;
         status: WorkflowJob['status'];
@@ -251,11 +253,13 @@ export class PgJobScheduler implements JobSchedulerAdapter {
            FROM work_units u
            JOIN workspaces w ON w.id = u.workspace_id
            JOIN cloud_jobs j ON j.workspace_id = u.workspace_id AND j.id = u.job_id
+           JOIN users usr ON usr.id = j.user_id
            JOIN resource_limits r ON r.resource_class = u.resource_class
            WHERE u.resource_class = $1
              AND u.status = 'queued'
              AND u.id = $3
              AND w.status = 'active'
+             AND usr.status = 'active'
              AND j.status IN ('queued', 'running')
              AND j.cancel_requested_at IS NULL
              AND j.worker_id = $2

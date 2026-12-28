@@ -121,6 +121,15 @@ export function evaluateCloudRoute(
       : { action: 'deny', status: 403, code: 'capability_disabled', message: 'Remake is not enabled in this deployment' };
   }
   if (matchesPrefix(pathname, `${API}/interactive`)) {
+    if (!capabilities.interactive) {
+      return { action: 'deny', status: 403, code: 'capability_disabled', message: 'Interactive mode is not enabled in this deployment' };
+    }
+    if (matchesPrefix(pathname, `${API}/interactive/templates`) && searchParams.getAll('refresh').some((v) => v === 'true' || v === '1')) {
+      return { action: 'deny', status: 403, code: 'catalog_refresh_disabled', message: 'Global catalog refresh is disabled in cloud mode' };
+    }
+    return { action: 'allow', handler: 'core' };
+  }
+  if (/^\/projects\/[^/]+\/interactive(?:\/|$)/.test(pathname.slice(API.length)) && pathname.startsWith(`${API}/`)) {
     return capabilities.interactive
       ? { action: 'allow', handler: 'core' }
       : { action: 'deny', status: 403, code: 'capability_disabled', message: 'Interactive mode is not enabled in this deployment' };

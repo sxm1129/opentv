@@ -27,5 +27,6 @@
   "errorCsrf": "Security check failed. Reload the page and try again.",
   "otpSubject": "OpenTV Cloud verification code",
   "otpBodyPrefix": "Your verification code is: ",
-  "otpBodySuffix": " (valid for 10 minutes)."
+  "otpBodySuffix": " (valid for 10 minutes).",
+  "otpSentNotice": "Verification code sent. Please check your inbox."
 }

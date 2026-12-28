@@ -898,19 +898,17 @@ export class AdaptService {
     await this.getAnalysis(id);
     const dir = path.join(this.adaptRoot, id);
     checkSize(file.buffer.length);
-    const rawPath = path.join(dir, `upload-${randomUUID().slice(0, 8)}${path.extname(file.filename || '.png') || '.png'}`);
+    const rawExt = path.extname(file.filename || '').toLowerCase();
+    const ext = rawExt === '.png' || rawExt === '.jpg' || rawExt === '.jpeg' || rawExt === '.webp' ? rawExt : '.png';
+    const rawPath = path.join(dir, `upload-${randomUUID().slice(0, 8)}${ext}`);
     const outName = `cast-${randomUUID().slice(0, 10)}.png`;
     const outPath = path.join(dir, outName);
     await writeFile(rawPath, file.buffer);
-    await probeRemakeInput(rawPath, 'image').catch(() => {
-      throw new RemakeError(422, 'INVALID_MEDIA', '请上传有效的 PNG/JPG/WebP 角色参考图。');
-    });
-    await convertRemakePortrait(rawPath, outPath).catch(() => {
-      throw new RemakeError(422, 'INVALID_MEDIA', '无法解析角色参考图，请换一张清晰的正面人像图。');
-    });
-    return {
-      photoUrl: `/api/remake/adapt/${encodeURIComponent(id)}/media/${outName}`,
-    };
+    try {
+      await probeRemakeInput(rawPath, 'image').catch(() => { throw new RemakeError(422, 'INVALID_MEDIA', '请上传有效的 PNG/JPG/WebP 角色参考图。'); });
+      await convertRemakePortrait(rawPath, outPath).catch(() => { throw new RemakeError(422, 'INVALID_MEDIA', '无法解析角色参考图，请换一张清晰的正面人像图。'); });
+    } finally { try { await rm(rawPath, { force: true }); } catch { /* fail-open: temp upload cleanup */ } }
+    return { photoUrl: `/api/remake/adapt/${encodeURIComponent(id)}/media/${outName}` };
   }
 
   async regenerateSuggestions(
@@ -1409,6 +1407,7 @@ export class AdaptService {
       tags: ['adaptation', '爆款改编', draft.genreTag || chosenSuggestion?.genreTag || '短剧改编'],
       initialCanvasName: '改编工作流画布',
     });
+    try {
     this.tracker?.trackWorkCreated({
       workId: project.id,
       source: 'adapt',
@@ -1731,21 +1730,11 @@ export class AdaptService {
       draft: { ...saved, characters: cast },
       production: { imageModel, videoModel, audioModel, audioSyncMode, burnSubtitles: workflowResult.burnSubtitles, shots },
     };
-    try {
       await writeJsonAtomic(path.join(project.rootDir, 'sessions', 'adapt', 'snapshot.json'), snapshot);
       await writeJsonAtomic(path.join(this.runDir(analysis.id, runId), 'workflow.json'), workflowResult);
-    } catch (error) {
-      // The new project has not been published. Keep the draft retryable without an orphaned binding.
-      await this.store.deleteProject(project.id);
-      throw error;
-    }
-    emitEvent({
-      type: 'canvas:updated',
-      projectId: project.id,
-      canvasId: canvas.id,
-      payload: { canvas: updatedCanvas },
-    });
-
-    return workflowResult;
+      await this.store.commitProjectCreation(project);
+      emitEvent({ type: 'canvas:updated', projectId: project.id, canvasId: canvas.id, payload: { canvas: updatedCanvas } });
+      return workflowResult;
+    } catch (error) { await this.store.deleteProject(project.id); throw error; }
   }
 }

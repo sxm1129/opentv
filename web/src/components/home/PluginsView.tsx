@@ -1,3 +1,5 @@
+import { isCloudDomMarker } from '../../api/transport';
+import { cloudCopy } from '../../i18n/cloud';
 import { PROJECT_IMPORT_ACCEPT } from '@shared/asset-drop';
 import { BRAND } from '@shared/brand';
 import { useScopedTimeout } from '../common/useScopedTimeout';
@@ -240,27 +242,31 @@ export function PluginsView() {
                 </span>
               </div>
               <div className="otv-plugins-ext-desc">
-                {isZh
-                  ? '挂载任意本地目录实时双向同步画布与素材，或导入单文件 .opendesign-tv.zip 项目包。'
-                  : 'Mount any local folder for live canvas/asset sync, or import a portable .opendesign-tv.zip archive.'}
+                {isCloudDomMarker()
+                  ? cloudCopy(locale).pluginsCloudDesc
+                  : isZh
+                    ? '挂载任意本地目录实时双向同步画布与素材，或导入单文件 .opendesign-tv.zip 项目包。'
+                    : 'Mount any local folder for live canvas/asset sync, or import a portable .opendesign-tv.zip archive.'}
               </div>
             </div>
           </div>
 
           <div className="otv-plugins-ext-actions">
-            <Button
-              type="button"
-              variant="primary"
-              size="lg"
-              icon={<RiFolderAddLine size={14} aria-hidden="true" />}
-              onClick={() => {
-                trackUiClick('project_import', 'link_folder', { page: 'plugins' });
-                openModal('link-folder');
-              }}
-              data-testid="plugins-link-folder-btn"
-            >
-              <span>{t.home.linkFolder}</span>
-            </Button>
+            {!isCloudDomMarker() && (
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                icon={<RiFolderAddLine size={14} aria-hidden="true" />}
+                onClick={() => {
+                  trackUiClick('project_import', 'link_folder', { page: 'plugins' });
+                  openModal('link-folder');
+                }}
+                data-testid="plugins-link-folder-btn"
+              >
+                <span>{t.home.linkFolder}</span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="secondary"

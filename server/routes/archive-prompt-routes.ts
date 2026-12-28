@@ -1,6 +1,7 @@
 import type { Hono, Context } from 'hono';
 import type { Readable } from 'node:stream';
 import type { AspectRatio, ImportedBlockedNode, NodeType, ProjectExportOptions } from '../../shared/types.ts';
+import type { CloudUploadLimiter } from '../cloud-contracts.ts';
 import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
 import { ArchiveTooLarge } from '../projects/archive-errors.ts';
 import type { ProjectStore } from '../projects/store.ts';
@@ -18,6 +19,8 @@ export interface ArchivePromptRouteDeps {
   enableWatcher: boolean;
   watchProject: (project: Awaited<ReturnType<ProjectStore['getProject']>>) => void;
   allowed: (c: Context, projectId: string) => boolean;
+  uploadLimiter?: CloudUploadLimiter;
+  getUploadScopeKey?: (request: Request) => string;
   messages: {
     importingProject: string;
     extractingArchive: string;
@@ -29,20 +32,35 @@ export interface ArchivePromptRouteDeps {
 }
 
 export function registerArchiveRoutes(api: Hono, deps: ArchivePromptRouteDeps): void {
-  const { store, providers, jobs, tracker, enableWatcher, watchProject, allowed, messages } = deps;
+  const { store, providers, jobs, tracker, enableWatcher, watchProject, allowed, uploadLimiter, getUploadScopeKey, messages } = deps;
 
   api.post('/projects/import', async (c) => {
-    const { receiveArchive } = await import('../projects/archive-upload.ts');
+    let releaseLimit: (() => void) | undefined;
+    if (uploadLimiter) {
+      try {
+        releaseLimit = await uploadLimiter.acquire(getUploadScopeKey?.(c.req.raw) ?? 'global', MAX_ARCHIVE_BYTES, c.req.raw.signal);
+      } catch (error) {
+        const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: number }).status : undefined;
+        if (status === 429) return c.json({ error: error instanceof Error ? error.message : 'Too many concurrent uploads', code: 'upload_capacity_reached' }, 429, { 'Retry-After': '2' });
+        throw error;
+      }
+    }
     let upload;
     try {
+      const { receiveArchive } = await import('../projects/archive-upload.ts');
       const incoming = (c.env as { incoming?: Readable } | undefined)?.incoming;
       upload = await receiveArchive(c.req.raw, MAX_ARCHIVE_BYTES, incoming);
     } catch (error) {
+      releaseLimit?.();
       if (error instanceof ArchiveTooLarge) return c.json({ error: error.message }, 413);
       return c.json({ error: 'Failed to receive ZIP file' }, 400);
     }
+    const disposeAll = async () => {
+      try { await upload.dispose(); } finally { releaseLimit?.(); releaseLimit = undefined; }
+    };
     const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'import', message: messages.importingProject, dispose: upload.dispose }, async ({ progress, signal }) => {
+    try {
+      return await jobs.run(c, { kind: 'import', message: messages.importingProject, dispose: disposeAll }, async ({ progress, signal }) => {
       const result = await store.withProjectCreation(async () => {
         const imported = await (await import('../projects/archive.ts')).importProjectZip(store, upload.file, {
           name: upload.name, signal,
@@ -79,7 +97,12 @@ export function registerArchiveRoutes(api: Hono, deps: ArchivePromptRouteDeps): 
         // fail-open: import must still succeed if provider catalog check fails
       }
       return { ...result, ...(blockedNodes ? { blockedNodes } : {}) };
-    }, 201);
+      }, 201);
+    } catch (error) {
+      releaseLimit?.();
+      releaseLimit = undefined;
+      throw error;
+    }
   });
 
   api.on(['POST', 'GET'], '/projects/:id/export', async (c) => {

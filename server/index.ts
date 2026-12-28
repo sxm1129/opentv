@@ -791,7 +791,7 @@ export async function createServer(
 
   registerArchiveRoutes(api, {
     store, providers, jobs, tracker, enableWatcher: options.enableWatcher !== false,
-    watchProject: project => watcher.watchProject(project), allowed,
+    watchProject: project => watcher.watchProject(project), allowed, uploadLimiter: options.cloud?.uploadLimiter, getUploadScopeKey: (req) => options.getUserDataScope?.(req)?.workspaceId ?? 'global',
     messages: {
       importingProject: '正在导入项目包', extractingArchive: '正在解压项目包', savingProject: '正在保存项目',
       registeringProject: '正在注册项目', packingProject: '正在打包项目', compressingProject: '正在压缩项目',
@@ -3379,7 +3379,7 @@ export async function createServer(
     }
   };
 
-  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, onProjectCreated: watchCreatedProject });
+  const remake = lazyRemake({ hosted: !!options.canAccessProject, store, providers, tracker, uploadLimiter: options.cloud?.uploadLimiter, getUploadScopeKey: (req) => options.getUserDataScope?.(req)?.workspaceId ?? 'global', onProjectCreated: watchCreatedProject });
   app.all('/mcp', async (c) => {
     const { handleMcpHttp } = await import('./mcp/http.ts');
     const { adaptService } = await remake();

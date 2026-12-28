@@ -160,8 +160,8 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   const [inspectingId, setInspectingId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const preferences = useAppStore(s => s.preferences);
-  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites(preferences));
-  const [memory, setMemory] = useState<Record<string, AgentMemory>>(() => readAgentMemory(preferences));
+  const [favorites, setFavorites] = useState<FavoriteItem[]>(() => readFavorites(preferences)); const [memory, setMemory] = useState<Record<string, AgentMemory>>(() => readAgentMemory(preferences));
+  useEffect(() => { setFavorites(readFavorites(preferences)); setMemory(readAgentMemory(preferences)); }, [accountStatus?.accountScope, preferences]);
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
 
   const rootRef = useRef<HTMLDivElement>(null);

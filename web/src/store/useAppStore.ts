@@ -100,7 +100,7 @@ import type {
 } from '@shared/types';
 import { safeRechargeUrl, type LinkBilling } from '@shared/link-billing';
 import { pricingPageAreas, type OpenPricingPage } from '../tracking/pricing';
-import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client';
+import { api, ApiError, JobCancelledError, observeJobs, type AgentTurnInput, type HealthResponse, type McpConfigResponse } from '../api/client'; import { isCloudDomMarker, registerCloudAuthBaseCleanup } from '../api/transport';
 import { matchLanguage, systemLocale, type LanguagePreference, type Locale } from '../i18n/locale';
 import { pricingUnavailable, workspaceUnavailable } from '../i18n/pricing';
 import { buildSettingsPath, buildWorkspacePath, homeTabToPath, type HomeTab, type ViewMode } from '../router/paths';
@@ -1151,7 +1151,7 @@ export const ACCOUNT_CHANGE_KEY = 'opentv.accountChanged';
 // A re-authorization restores the same person's draft, but never resumes the send.
 export function agentDraftScope(account: AccountStatus | null) {
   if (!account?.signedIn) return 'local';
-  return JSON.stringify([account.userId || account.email || account.accountScope, account.workspaceId]);
+  return account.accountScope?.startsWith('cloud:') ? account.accountScope : JSON.stringify([account.userId || account.email || account.accountScope, account.workspaceId]);
 }
 
 // The hosted shell stores these logical draft slots in one session-only record.
@@ -1806,6 +1806,7 @@ function createAppStore(
     if (bootstrapPromise) return waitForLocal ? localBootstrap : bootstrapPromise;
 
     const run = (async () => {
+      const cloudBoot = !mountedBuild && !host && isCloudDomMarker(); if (cloudBoot) registerCloudAuthBaseCleanup(() => { try { const p = get().preferences; p.clearDraftsByPrefix?.('homeDraft.cloud:'); p.clearAccountBoundKeys?.(); } catch { /* fail-open: private-mode storage error */ } });
       // Merge projects created while local reads and remote account checks are in flight.
       const projectsPromise = api
         .listProjects((message) => get().pushToast(message, 'error'))
@@ -1824,7 +1825,7 @@ function createAppStore(
       const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
       const settingsVersion = permissionVersion;
-      const account = Promise.allSettled([accountSnapshot(capabilities)]);
+      const account = cloudBoot ? import('./cloudSession').then(m => m.bootstrapCloudAccount(get().preferences)) : Promise.allSettled([accountSnapshot(capabilities)]);
       const local = Promise.allSettled([api.getHealth(), api.getSettings(), api.listProviders()]).then(([healthR, settingsR, providersR]) => {
         set((state) => {
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
@@ -1851,11 +1852,11 @@ function createAppStore(
       });
       if (!mountedBuild) localBootstrap = Promise.allSettled([projectsPromise, local]).then(() => undefined);
       const accountReady = Promise.all([local, account]).then(([settingsR, [accountR]]) => {
-        if (accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest) {
+        if (accountR && accountR.status === 'fulfilled' && accountR.value.ok && accountAtStart === accountRequest) {
           const { accountStatus, billing } = accountR.value.data;
           set(billingAtStart === billingVersion ? { accountStatus, billing } : { accountStatus });
         }
-        if (mountedBuild || host) return;
+        if (mountedBuild || host || cloudBoot) return;
         const currentState = get();
         if (accountAtStart === accountRequest && currentState.accountStatus?.loginPending) {
           startLoginPoll(currentState.accountStatus);
@@ -1873,11 +1874,7 @@ function createAppStore(
 
       // Probe slow endpoints (including cold local CLI discovery) in background so Canvas renders immediately.
       const bootTemplatesSeq = templatesRequest === 0 ? ++templatesRequest : -1;
-      void Promise.allSettled([
-        get().refreshModels(),
-        get().refreshAgents(),
-        get().loadAgentTasks(),
-        get().refreshMcpConfig('boot'),
+      void Promise.allSettled([get().refreshModels(), cloudBoot ? Promise.resolve(false) : get().refreshAgents(), cloudBoot ? Promise.resolve() : get().loadAgentTasks(), cloudBoot ? Promise.resolve(null) : get().refreshMcpConfig('boot'),
         bootTemplatesSeq > 0
           ? api.listTemplates({ locale: get().locale }).then((templates) => {
               if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
@@ -3644,7 +3641,7 @@ function createAppStore(
     }
   },
 
-  refreshUsageAnalytics: async () => {
+  refreshUsageAnalytics: async () => { if (!mountedBuild && isCloudDomMarker()) return;
     try {
       const usageAnalytics = await api.getUsageAnalytics();
       if (!signal.aborted) set({ usageAnalytics });
@@ -3988,7 +3985,7 @@ function createAppStore(
     await get().refreshModels();
   },
 
-  refreshAgents: async (refresh) => {
+  refreshAgents: async (refresh) => { if (!mountedBuild && isCloudDomMarker()) return false;
     try {
       const { refreshAgents } = await import('./agentInspect');
       return await refreshAgents(store, selectableAgents, refresh);
@@ -4005,7 +4002,7 @@ function createAppStore(
     await deleteCustomAgent(store, agentId);
   },
 
-  refreshMcpConfig: async (reason) => {
+  refreshMcpConfig: async (reason) => { if (!mountedBuild && isCloudDomMarker()) return;
     if (!mountedBuild && reason === 'recovered') {
       mcpSession++;
       set({ mcpConfig: null });
@@ -4140,7 +4137,7 @@ function createAppStore(
     void import('./agentInspect').then(({ cancelAgentInspect }) => cancelAgentInspect(store, agentId, normalizeAgentId));
   },
 
-  loadAgentTasks: async () => {
+  loadAgentTasks: async () => { if (!mountedBuild && isCloudDomMarker()) return;
     const lifetime = accountLifetime;
     const before = get().agentTasks;
     try {
@@ -5070,7 +5067,7 @@ function createAppStore(
         ...(before?.signedIn && state.modal?.kind === 'provider-setup' ? { modal: null } : {}),
       });
       if (state.activeProjectId) void state.loadSessions(state.activeProjectId, state.activeCanvasId ?? undefined);
-      void state.loadAgentTasks();
+      if (!isCloudDomMarker()) void state.loadAgentTasks();
     }
     if (state.canvases === previous.canvases) return;
     const current = state.getActiveCanvas();

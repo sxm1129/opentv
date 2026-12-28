@@ -18,7 +18,7 @@ import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs'
 import { isModelAvailable } from '@shared/model-capabilities';
 import { formatProviderTestFailureMessage } from '@shared/provider-errors';
 import type { ModelCatalogWarning, ModelDescriptor, ModelModality, ProviderConfig, ProviderKind, ProviderTestInput } from '@shared/types';
-import { api } from '../../api/client';
+import { api } from '../../api/client'; import { isCloudDomMarker } from '../../api/transport'; import { CloudProvidersReadonly } from './CloudProvidersReadonly';
 import { modelKey } from '../../platform/models';
 import { useI18n } from '../../store/useI18n';
 import { buildProviderProtocolOptions, formatProviderInlineError, formatProviderTestInlineError } from './providerProtocolOptions';
@@ -439,8 +439,8 @@ export function ModelProvidersSection() {
   const isBuiltinProvider = (id: string) =>
     ['opendesign-account', 'aiapbot', 'atlascloud', 'fal', 'wavespeed', 'openrouter', 'new-api', 'openai', 'gemini', 'deepseek', 'comfyui', 'local-minimax-h3'].includes(id);
 
-  return (
-    <div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
+  if (isCloudDomMarker()) return <CloudProvidersReadonly />;
+  return (<div className="otv-sc-split otv-sc-providers" data-testid="settings-providers-panel">
       {/* Middle Column: Searchable Provider List */}
       <div className="otv-sc-list-col">
         <div className="otv-sc-list-top">

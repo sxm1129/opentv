@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AIAPBOT_BASE_URL } from '../../shared/aiapbot-models.ts';
 import type { ModelDescriptor } from '../../shared/types.ts';
 import { aiapbotHeaders, cancelResponseBody, readJson, type AiapbotFetch } from './aiapbot-http.ts';
@@ -14,6 +15,7 @@ import type { ImageGenerationRequest } from './store.ts';
 export { aiapbotH3ImageAspectRatios, aiapbotUndeclaredImageAspectRatios, isAiapbotH3ImageModel };
 
 const SIZE_CACHE_TTL_MS = 10 * 60_000;
+const SIZE_CACHE_MAX_ENTRIES = 512;
 const sizeCache = new Map<string, { expiresAt: number; sizes: string[] }>();
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -148,7 +150,8 @@ export async function loadAiapbotImageSizes(opts: {
   signal?: AbortSignal;
 }): Promise<string[]> {
   const baseUrl = (opts.baseUrl?.trim() || AIAPBOT_BASE_URL).replace(/\/+$/, '');
-  const cacheKey = `${baseUrl}\n${opts.modelId}`;
+  const accountHash = createHash('sha256').update(opts.apiKey.trim()).digest('hex');
+  const cacheKey = `${baseUrl}\n${accountHash}\n${opts.modelId}`;
   const cached = sizeCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.sizes;
   const request = opts.request ?? fetch;
@@ -163,7 +166,13 @@ export async function loadAiapbotImageSizes(opts: {
       return [];
     }
     const sizes = declaredAiapbotImageSizes(await readJson(response, opts.apiKey));
-    sizeCache.set(cacheKey, { expiresAt: Date.now() + SIZE_CACHE_TTL_MS, sizes });
+    if (sizes.length > 0) {
+      if (sizeCache.size >= SIZE_CACHE_MAX_ENTRIES) {
+        const oldest = sizeCache.keys().next().value;
+        if (oldest !== undefined) sizeCache.delete(oldest);
+      }
+      sizeCache.set(cacheKey, { expiresAt: Date.now() + SIZE_CACHE_TTL_MS, sizes });
+    }
     return sizes;
   } catch (error) {
     opts.signal?.throwIfAborted();

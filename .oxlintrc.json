@@ -43,7 +43,7 @@
       }
     },
     {
-      "files": ["cloud/admin-cli.ts"],
+      "files": ["cloud/admin-cli.ts", "cloud/entry.ts"],
       "rules": {
         "od/no-process-env": "off"
       }

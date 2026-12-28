@@ -3,6 +3,7 @@ import RiAddLine from 'open-design-ui/icons/add-line';
 import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiKanbanView from 'open-design-ui/icons/kanban-view';
 import { PortalContainer } from '../../productRoot';
+import { isCloudDomMarker } from '../../api/transport';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
@@ -53,15 +54,17 @@ export function ProjectSwitcher({ trigger, creating, handleQuickNew, navigateToP
         >
           {t.app.newProject}
         </DropdownItem>
-        <DropdownItem
-          icon={<RiFolderAddLine size={14} aria-hidden="true" />}
-          onClick={() => {
-            trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
-            openModal('link-folder');
-          }}
-        >
-          {t.home.linkFolder}
-        </DropdownItem>
+        {!isCloudDomMarker() && (
+          <DropdownItem
+            icon={<RiFolderAddLine size={14} aria-hidden="true" />}
+            onClick={() => {
+              trackUiClick('project_import', 'link_folder', { trigger: 'project_switcher' });
+              openModal('link-folder');
+            }}
+          >
+            {t.home.linkFolder}
+          </DropdownItem>
+        )}
         {projects.length > 0 && (
           <>
             <DropdownSeparator />

@@ -19,7 +19,16 @@ export class StorageQuotaExceededError extends Error {
   }
 }
 
-const ACTIVE_EXTENSIONS = new Set(['.htm', '.html', '.xhtml', '.svg', '.xml', '.xsl', '.xslt', '.js', '.mjs']);
+const SAFE_REDIRECT_EXTENSIONS = new Set([
+  '.mp4', '.mov', '.webm', '.m4v', '.mkv', '.avi',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif',
+  '.mp3', '.wav', '.aac', '.m4a', '.ogg', '.flac',
+  '.glb', '.gltf',
+]);
+const ACTIVE_EXTENSIONS = new Set([
+  '.htm', '.html', '.xhtml', '.xht', '.shtml', '.mht', '.mhtml',
+  '.svg', '.svgz', '.xml', '.xsl', '.xslt', '.js', '.mjs', '.cjs', '.wasm', '.hta', '.htc',
+]);
 const NON_REDIRECT_EXTENSIONS = new Set(['.json', '.srt', '.vtt', '.txt', '.md', '.csv', '.yaml', '.yml', '.pdf']);
 const ACTIVE_MIMES = new Set([
   'text/html',
@@ -29,8 +38,12 @@ const ACTIVE_MIMES = new Set([
   'application/xml',
   'application/javascript',
   'text/javascript',
+  'text/ecmascript',
+  'application/ecmascript',
+  'application/x-javascript',
   'application/xslt+xml',
   'text/xsl',
+  'application/wasm',
 ]);
 const NON_REDIRECT_MIMES = new Set([
   'application/json',
@@ -53,7 +66,7 @@ function normalizedMime(raw: string | undefined): string | undefined {
 
 function isRedirectBlocked(rel: string, contentType: string | undefined): boolean {
   const ext = path.extname(rel.trim()).toLowerCase();
-  if (ACTIVE_EXTENSIONS.has(ext) || NON_REDIRECT_EXTENSIONS.has(ext)) return true;
+  if (!SAFE_REDIRECT_EXTENSIONS.has(ext) || ACTIVE_EXTENSIONS.has(ext) || NON_REDIRECT_EXTENSIONS.has(ext)) return true;
   const mime = normalizedMime(contentType);
   if (!mime) return false;
   if (ACTIVE_MIMES.has(mime) || NON_REDIRECT_MIMES.has(mime) || mime.startsWith('text/')) return true;

@@ -1,5 +1,5 @@
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
-import { use } from 'react';
+import { use } from 'react'; import { formatUserError } from '@/utils/errorDisplay';
 import { buildExportTimeline } from '@/components/workbenches/videoeditor/timelineUtils';
 import { PortalContainer } from '../../productRoot';
 import { isArkVideoModel } from '@shared/compatible-provider';
@@ -2238,8 +2238,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             : 'Translated prompt to Chinese',
         'success',
       );
-    } catch {
-      pushToast(isZh ? '提示词翻译失败，请稍后重试' : 'Prompt translation failed. Try again.', 'error');
+    } catch (err) {
+      pushToast(formatUserError(err, locale, { context: 'toast' }), 'error');
     } finally {
       setTranslating(false);
     }
@@ -2301,8 +2301,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           : 'Prompt refined for this node',
         'success',
       );
-    } catch {
-      pushToast(isZh ? '提示词优化失败，请稍后重试' : 'Prompt optimization failed. Try again.', 'error');
+    } catch (err) {
+      pushToast(formatUserError(err, locale, { context: 'toast' }), 'error');
     } finally {
       setOptimizing(false);
     }

@@ -29,7 +29,7 @@ import { DarkMode } from 'open-design-ui/dark-mode';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
-import { api } from '../../api/client';
+import { api } from '../../api/client'; import { isCloudDomMarker } from '../../api/transport';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { maasCopy } from '../../i18n/maas';
 import { MaasAccountSettingsPage } from './MaasAccountSettingsPage';
@@ -69,7 +69,7 @@ export function SettingsCenter() {
   const isZh = locale === 'zh-CN';
   const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
   const theme = useAppStore((s) => s.theme);
-  const section = useAppStore(s => s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
+  const section = useAppStore(s => isCloudDomMarker() && ['account', 'usage', 'local-h3', 'openskydive', 'local', 'mcp'].includes(s.settingsSection) ? 'providers' : s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
   const closeSettings = useAppStore((s) => s.closeSettings);
 
@@ -761,14 +761,9 @@ export function SettingsCenter() {
                       : 'Preferred Agent when creating new projects or running natural-language drama builds.'}
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSettingsSection('local')}
-                >
+                {!isCloudDomMarker() && <Button type="button" variant="secondary" size="sm" onClick={() => setSettingsSection('local')}>
                   <span>{isZh ? '管理 Agent' : 'Manage Agents'}</span>
-                </Button>
+                </Button>}
               </div>
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
@@ -1063,24 +1058,10 @@ export function SettingsCenter() {
                 <LanguageSelect />
               </div>
 
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '连接 Agent' : 'Connect Agent'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh
-                      ? '将你常用的本地编码或导演 Agent 连接到当前工作区'
-                      : 'Connect your preferred local Agent to this workspace.'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSettingsSection('local')}
-                >
-                  <span>{isZh ? '配置连接' : 'Set up connection'}</span>
-                </Button>
-              </div>
+              {!isCloudDomMarker() && <div className="otv-sc-row">
+                <div className="otv-sc-row-info"><div className="otv-sc-row-label">{isZh ? '连接 Agent' : 'Connect Agent'}</div><div className="otv-sc-row-desc">{isZh ? '将你常用的本地编码或导演 Agent 连接到当前工作区' : 'Connect your preferred local Agent to this workspace.'}</div></div>
+                <Button type="button" variant="secondary" size="sm" onClick={() => setSettingsSection('local')}><span>{isZh ? '配置连接' : 'Set up connection'}</span></Button>
+              </div>}
               {host.surface === 'desktop' && <LocalIntegrationCleanup isZh={isZh} />}
             </div>
 
@@ -1382,39 +1363,11 @@ export function SettingsCenter() {
             <TelemetrySettings />
 
             <div className="otv-sc-card">
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '导出诊断包' : 'Diagnostic bundle'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh
-                      ? '下载脱敏后的系统状态、已配置供应商（不含密钥）与本地 Agent 报告，便于反馈问题。'
-                      : 'Download a redacted ZIP containing health, Agent discovery, and job logs for bug reports. API keys are stripped.'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={exportingDiagnostics}
-                  onClick={() => { void downloadDiagnostics(); }}
-                >
-                  <RiDownload2Line size={13} aria-hidden="true" />
-                  <span>
-                    {exportingDiagnostics
-                      ? (isZh ? '正在导出…' : 'Exporting…')
-                      : (isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP')}
-                  </span>
-                </Button>
-              </div>
-
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '本地项目目录' : 'Local projects directory'}</div>
-                  <div className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
-                    {health?.projectsDir || '~/.opentv/projects'}
-                  </div>
-                </div>
-              </div>
+              {!isCloudDomMarker() && <div className="otv-sc-row">
+                <div className="otv-sc-row-info"><div className="otv-sc-row-label">{isZh ? '导出诊断包' : 'Diagnostic bundle'}</div><div className="otv-sc-row-desc">{isZh ? '下载脱敏后的系统状态、已配置供应商（不含密钥）与本地 Agent 报告，便于反馈问题。' : 'Download a redacted ZIP containing health, Agent discovery, and job logs for bug reports. API keys are stripped.'}</div></div>
+                <Button type="button" variant="secondary" size="sm" disabled={exportingDiagnostics} onClick={() => { void downloadDiagnostics(); }}><RiDownload2Line size={13} aria-hidden="true" /><span>{exportingDiagnostics ? (isZh ? '正在导出…' : 'Exporting…') : (isZh ? '导出诊断 ZIP' : 'Export diagnostic ZIP')}</span></Button>
+              </div>}
+              {!isCloudDomMarker() && <div className="otv-sc-row"><div className="otv-sc-row-info"><div className="otv-sc-row-label">{isZh ? '本地项目目录' : 'Local projects directory'}</div><div className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>{health?.projectsDir || '~/.opentv/projects'}</div></div></div>}
               {health && (
                 <>
                   <div className="otv-sc-row">
@@ -1507,28 +1460,10 @@ export function SettingsCenter() {
                   </Button>
                 </div>
               )}
-              <div className="otv-sc-row">
-                <div className="otv-sc-row-info">
-                  <div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div>
-                  <div className="otv-sc-row-desc">
-                    {isZh ? '提交问题时可附上脱敏后的诊断压缩包' : 'Attach a redacted diagnostics archive when reporting an issue.'}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={exportingDiagnostics}
-                  onClick={() => { void downloadDiagnostics(); }}
-                >
-                  <RiDownload2Line size={13} aria-hidden="true" />
-                  <span>
-                    {exportingDiagnostics
-                      ? (isZh ? '正在导出…' : 'Exporting…')
-                      : (isZh ? '导出 ZIP' : 'Export ZIP')}
-                  </span>
-                </Button>
-              </div>
+              {!isCloudDomMarker() && <div className="otv-sc-row">
+                <div className="otv-sc-row-info"><div className="otv-sc-row-label">{isZh ? '下载诊断日志' : 'Export diagnostic ZIP'}</div><div className="otv-sc-row-desc">{isZh ? '提交问题时可附上脱敏后的诊断压缩包' : 'Attach a redacted diagnostics archive when reporting an issue.'}</div></div>
+                <Button type="button" variant="secondary" size="sm" disabled={exportingDiagnostics} onClick={() => { void downloadDiagnostics(); }}><RiDownload2Line size={13} aria-hidden="true" /><span>{exportingDiagnostics ? (isZh ? '正在导出…' : 'Exporting…') : (isZh ? '导出 ZIP' : 'Export ZIP')}</span></Button>
+              </div>}
             </div>
           </div>
         </div>

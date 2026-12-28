@@ -41,6 +41,8 @@ import { trackUiClick } from '../../tracking/tracert';
 import { canOpenPricingPage, useDisplayedWallet } from '../billing/Billing';
 import { isHostChromeMode } from '../../utils/hostChrome';
 import { formatUsd, formatWorkspaceScope } from '../../utils/accountBilling';
+import { isCloudDomMarker } from '../../api/transport';
+import { CloudWorkspacePillLazy } from '../chrome/CloudWorkspacePillLazy';
 import { CommunityChat } from '../common/CommunityChat';
 import { LazyBoundary } from '../common/RouteBoundary';
 import { LazyStyle } from '../common/LazyStyle';
@@ -132,7 +134,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
     { id: 'interactive', label: t.app.interactiveFilm, icon: RiGitBranchLine },
     { id: 'projects', label: t.app.projects, icon: RiKanbanView },
     { id: 'assets', label: t.app.assets, icon: RiMultiImageLine },
-    { id: 'mcp', label: t.app.mcp, icon: RiPlugLine },
+    ...(!isCloudDomMarker() ? [{ id: 'mcp' as HomeTab, label: t.app.mcp, icon: RiPlugLine }] : []),
     { id: 'plugins', label: t.app.plugins, icon: RiPuzzleLine },
   ];
 
@@ -274,6 +276,11 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
           <Divider hairline="subtle" className="my-1.5 otv-sidebar-divider" />
 
+          {isCloudDomMarker() ? (
+            <div className="otv-sidebar-account">
+              <CloudWorkspacePillLazy compact />
+            </div>
+          ) : (
           <Popover
             open={showUserMenu}
             onOpenChange={(nextOpen) => {
@@ -516,6 +523,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               )}
             </PopoverContent>
           </Popover>
+          )}
         </div>
       </aside>
       )}

@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/dist
+**/.env*
+.opentv.json
+docker/data
+**/*.log
+.e2e-artifacts
+examples/image.png
+examples/source.mp4

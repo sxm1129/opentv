@@ -13,7 +13,9 @@ function eventStream(path: string) {
 
 // A socket closing only means the client went away. Keep the handler alive
 // through the write and lock release even when there is no response to flush.
-export function httpShutdown(server: Server) {
+export function httpShutdown(server: Server, options?: { readGraceMs?: number; maxDrainMs?: number }) {
+  const effectiveReadGraceMs = options?.readGraceMs ?? readGraceMs;
+  const effectiveMaxDrainMs = options?.maxDrainMs ?? maxDrainMs;
   const writes = new Set<Promise<void>>();
   type Requests = Map<ServerResponse, 'read' | 'write'>;
   const connections = new Map<Socket, Requests>();
@@ -31,6 +33,9 @@ export function httpShutdown(server: Server) {
   const guard: MiddlewareHandler = async (c, next) => {
     const read = c.req.method === 'GET' || c.req.method === 'HEAD';
     if (shutdown.signal.aborted) {
+      if (read && (c.req.path === `${standaloneApiPrefix}/health` || c.req.path === `${hostedApiPrefix}/health`)) {
+        return c.json({ ok: false }, 503, { 'Cache-Control': 'no-store', Connection: 'close' });
+      }
       return c.body(null, read && eventStream(c.req.path) ? 204 : 503, { Connection: 'close' });
     }
     if (read) return next();
@@ -87,7 +92,7 @@ export function httpShutdown(server: Server) {
         server.close(error => error ? reject(error) : resolve());
       }) : Promise.resolve();
       shutdown.abort();
-      const deadline = performance.now() + maxDrainMs;
+      const deadline = performance.now() + effectiveMaxDrainMs;
       const progress = new WeakMap<ServerResponse, number>();
       for (const [socket, active] of connections) {
         if (!active.size && !socket.bytesRead) socket.destroy();
@@ -101,7 +106,7 @@ export function httpShutdown(server: Server) {
       // Give partial headers and reads a short grace period. Destroying a
       // stalled response cancels the adaptor's reader, including file streams.
       const saved = Promise.allSettled(writes);
-      let timer = setTimeout(checkReads, readGraceMs);
+      let timer = setTimeout(checkReads, effectiveReadGraceMs);
       function checkReads() {
         graceExpired = true;
         const remaining = deadline - performance.now();
@@ -117,7 +122,7 @@ export function httpShutdown(server: Server) {
           if (!active.size) socket.destroy();
           else cancelStalledRead(socket, active);
         }
-        if (draining) timer = setTimeout(checkReads, Math.min(readGraceMs, remaining));
+        if (draining) timer = setTimeout(checkReads, Math.min(effectiveReadGraceMs, remaining));
       }
       try {
         await Promise.all([stopped, saved]);

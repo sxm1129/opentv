@@ -1,3 +1,4 @@
+import { isCloudDomMarker } from '../../api/transport';
 import { getHost, menu, projectShortcuts } from '../../host';
 import { projectShortcut } from '../../utils/projectShortcuts';
 import { createContext, useContext, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
@@ -54,7 +55,7 @@ export function ProjectActionsProvider({ children }: { children: ReactNode }) {
       store.closeModal();
       void actions.handleQuickNew();
     }
-    if (action === 'link-folder') store.openModal('link-folder');
+    if (action === 'link-folder' && !isCloudDomMarker()) store.openModal('link-folder');
     if (action === 'open-settings') store.openSettings();
   });
 

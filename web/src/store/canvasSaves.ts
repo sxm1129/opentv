@@ -17,6 +17,7 @@ const backoff = [1000, 2000, 4000];
 export function createCanvasSaves() {
   const pending = new Map<string, Save>();
   const listeners = new Set<() => void>();
+  let generation = 0;
   const notify = () => listeners.forEach(listener => listener());
 
   function schedule(key: string, save: Save, delay: number) {
@@ -27,11 +28,13 @@ export function createCanvasSaves() {
   async function drain(key: string, save: Save) {
     // Each closure captures one immutable document. Only its own acknowledgement
     // can clear it. A newer edit supersedes even a failed write.
+    const gen = mounted ? 0 : generation;
     while (true) {
       const write = save.write;
       try {
         await write();
       } catch {
+        if (!mounted && gen !== generation) return;
         if (write !== save.write) continue;
         save.inFlight = undefined;
         const delay = backoff[save.failures++];
@@ -39,6 +42,7 @@ export function createCanvasSaves() {
         notify();
         return;
       }
+      if (!mounted && gen !== generation) return;
       if (write !== save.write) continue;
       save.finished?.();
       if (!mounted) save.retireDraft?.();
@@ -171,9 +175,17 @@ export function createCanvasSaves() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    ...(!mounted ? {
+      cancelAll() {
+        generation += 1;
+        for (const save of pending.values()) clearTimeout(save.timer);
+        pending.clear();
+        notify();
+      },
+    } : {}),
   } as const;
 }
 
 // Shared with embedded hosts. Subscribe and re-read hasUnsavedChanges on change.
 export const canvasSaves = createCanvasSaves();
-export const { hasUnsavedChanges, subscribe: subscribeCanvasSaves, flushAll: flushCanvasSaves } = canvasSaves;
+export const { hasUnsavedChanges, subscribe: subscribeCanvasSaves, flushAll: flushCanvasSaves, cancelAll: cancelAllCanvasSaves } = canvasSaves;

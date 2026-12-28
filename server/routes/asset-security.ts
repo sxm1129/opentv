@@ -6,6 +6,12 @@ const ACTIVE_ASSET_TYPES = new Set([
   'application/xml',
   'application/javascript',
   'text/javascript',
+  'text/ecmascript',
+  'application/ecmascript',
+  'application/x-javascript',
+  'application/xslt+xml',
+  'text/xsl',
+  'application/wasm',
 ]);
 
 export function assetFileSecurityHeaders(contentType: string): Record<string, string> {

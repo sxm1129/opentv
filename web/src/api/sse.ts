@@ -1,17 +1,22 @@
 import { getHost } from '../host';
 import { connectJobEvents, notifyJobProgress } from './job-poll';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { apiFetch, apiUrl, canOpenEvents, isApiMounted, watchApiSession } from './transport';
+import { apiFetch, apiUrl, canOpenEvents, isApiMounted, isCloudDomMarker, watchApiSession } from './transport';
 import type { AppEvent, WorkflowJob } from '@shared/types';
 
 type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
+const activeCleanups = new Set<() => void>();
+
+export function closeAllApiEvents(): void {
+  for (const stop of Array.from(activeCleanups)) stop();
+}
 
 export function openApiEvents(projectId?: string | null): ApiEvents {
   if (!canOpenEvents()) {
     return Object.assign(new EventTarget(), { readyState: EventSource.CLOSED, close() {} });
   }
   const path = projectId ? `/events?projectId=${encodeURIComponent(projectId)}` : '/events';
-  if (!isApiMounted()) return new EventSource(apiUrl(path));
+  if (!isApiMounted() && !isCloudDomMarker()) return new EventSource(apiUrl(path));
 
   // Native EventSource cannot use the shell's fetch or surface an HTTP status.
   const controller = new AbortController();
@@ -119,7 +124,7 @@ export function subscribeEvents(
       disconnect();
       if (!closed && reconnectTimer === null) {
         let delay = 2500;
-        if (isApiMounted() || getHost().surface === 'desktop') {
+        if (isApiMounted() || isCloudDomMarker() || getHost().surface === 'desktop') {
           // Add jitter even at the cap so tabs do not resynchronize.
           const ceiling = Math.min(30_000, delay * 1.25 * 2 ** failures);
           delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
@@ -163,12 +168,14 @@ export function subscribeEvents(
   function cleanup() {
     if (closed) return;
     closed = true;
+    activeCleanups.delete(cleanup);
     unwatch?.();
     disconnect();
     if (options?.pauseWhenHidden) document.removeEventListener('visibilitychange', onVisibility);
     window.removeEventListener('opentv:service-recovered', reconnect);
     window.removeEventListener('pagehide', cleanup);
   }
+  activeCleanups.add(cleanup);
   // A cancelled beforeunload must keep the current editor subscribed.
   if (options?.pauseWhenHidden) document.addEventListener('visibilitychange', onVisibility);
   if (!isApiMounted()) window.addEventListener('opentv:service-recovered', reconnect);

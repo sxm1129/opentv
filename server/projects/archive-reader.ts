@@ -4,13 +4,14 @@ import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
-import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { fromBufferPromise, openPromise, type Entry, type ZipFile } from 'yauzl';
 
 export { MAX_ARCHIVE_BYTES };
 const MAX_METADATA_BYTES = 32 * 1024 * 1024;
+export const MAX_EXTRACTED_BYTES = 4 * 1024 ** 3;
+export interface ExtractionBudget { expandedBytes: number; maxBytes?: number; }
 
 export function isSafeArchiveRelativePath(rel: string): boolean {
   if (!rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
@@ -88,17 +89,45 @@ function projectPrefix(entries: Entry[]) {
   return folders[0] ?? entries[0].fileName.split('/')[0] + '/';
 }
 
-export async function readDocument(zip: ZipFile, entry: Entry) {
+export async function readDocument(zip: ZipFile, entry: Entry, budget?: ExtractionBudget) {
   if (entry.uncompressedSize > MAX_METADATA_BYTES) throw new Error('Archive document exceeds maximum allowed size');
-  const bytes = await buffer(await zip.openReadStreamPromise(entry));
+  const maxTotal = budget?.maxBytes ?? MAX_EXTRACTED_BYTES;
+  const stream = await zip.openReadStreamPromise(entry);
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_METADATA_BYTES) {
+      stream.destroy();
+      throw new Error('Archive document exceeds maximum allowed size');
+    }
+    if (budget) {
+      budget.expandedBytes += buf.length;
+      if (budget.expandedBytes > maxTotal) {
+        stream.destroy();
+        throw new Error('Archive exceeds extraction limits');
+      }
+    }
+    chunks.push(buf);
+  }
+  const bytes = Buffer.concat(chunks, total);
   if (crc32(bytes) !== entry.crc32) throw new Error('Corrupt archive document');
   return bytes;
 }
 
-export async function extractFile(zip: ZipFile, entry: Entry, target: string, signal?: AbortSignal) {
+export async function extractFile(zip: ZipFile, entry: Entry, target: string, signal?: AbortSignal, budget?: ExtractionBudget) {
   let checksum = 0;
+  const maxTotal = budget?.maxBytes ?? MAX_EXTRACTED_BYTES;
   await pipeline(await zip.openReadStreamPromise(entry), new Transform({
     transform(chunk, _, done) {
+      if (budget) {
+        budget.expandedBytes += chunk.length;
+        if (budget.expandedBytes > maxTotal) {
+          done(new Error('Archive exceeds extraction limits'));
+          return;
+        }
+      }
       checksum = crc32(chunk, checksum);
       done(null, chunk);
     },

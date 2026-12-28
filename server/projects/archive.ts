@@ -2,7 +2,7 @@ import { compression, compressedStream } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
-import { archiveEntries, extractFile, isSafeArchiveRelativePath, readDocument, withArchive } from './archive-reader.ts';
+import { archiveEntries, extractFile, isSafeArchiveRelativePath, readDocument, withArchive, type ExtractionBudget } from './archive-reader.ts';
 import { addHiddenInteractivePosterFiles, collectInteractiveArchiveRecords, extractInteractiveArchiveStories, writeInteractiveArchiveStory } from './archive-interactive.ts';
 export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
 import { randomUUID } from 'node:crypto';
@@ -26,9 +26,10 @@ import type {
   ProjectMetadata,
 } from '../../shared/types.ts';
 import { isExternalAssetUrl, isSafeRelativeAssetPath, timelineThumbnailUrl } from '../../shared/asset-urls.ts';
+import { extractAndSyncCanvasAssets, rollbackSyncedAssets, syncArchiveAsset } from './store-cloud.ts';
 import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './session-files.ts';
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
-import { ProjectStore, isCanonicalProjectId, sanitizeFilename, writeJsonAtomic } from './store.ts';
+import { ProjectStore, inferAssetKindFromFilename, isCanonicalProjectId, mimeTypeFromFilename, sanitizeFilename, writeJsonAtomic } from './store.ts';
 import {
   assetIndexDocument,
   MalformedProjectFileError,
@@ -634,12 +635,20 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
   // A published template's archive ID is shared across installations.
   const preferredId = opts.fromTemplate ? `proj-${randomUUID()}` : parsedMeta.id;
   const { id: newProjectId, rootDir: destRoot } = await store.reserveImportRoot(preferredId);
+  const syncedRels: string[] = [];
   // Keep the exclusive mkdir reservation across platforms. Only project.json
   // publishes a project to readers, so atomically install that file last.
   try {
     await store.ensureProjectLayout(destRoot);
 
     const now = new Date().toISOString();
+    const extractionBudget: ExtractionBudget = { expandedBytes: 0 };
+    const rewritten: Record<string, AssetItem> = {};
+    if (parsedIndex) {
+      for (const [key, item] of Object.entries(parsedIndex)) {
+        rewritten[key] = { ...item, projectId: newProjectId, projectName: opts.name?.trim() || parsedMeta.name };
+      }
+    }
 
     let extracted = 0;
     let reported = 0;
@@ -666,22 +675,20 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
       if (await writeInteractiveArchiveStory(interactiveStories, relName, targetPath, newProjectId)) continue;
 
       if (SESSION_DIRECTORIES.some((dir) => relName.startsWith(`${dir}/`)) && relName.endsWith('.json')) {
-        const session = sessionDocument(await readDocument(zip, data), newProjectId);
+        const session = sessionDocument(await readDocument(zip, data, extractionBudget), newProjectId);
         if (session !== undefined) await writeJsonAtomic(targetPath, session);
         continue;
       }
-      await extractFile(zip, data, targetPath, opts.signal);
+      await extractFile(zip, data, targetPath, opts.signal, extractionBudget);
+      const synced = await syncArchiveAsset(store.cloudHooks?.assetStorage, {
+        projectId: newProjectId, projectName: opts.name?.trim() || parsedMeta.name, rel: relName, absPath: targetPath,
+        existing: rewritten[relName], kind: rewritten[relName]?.kind ?? inferAssetKindFromFilename(relName),
+        mimeType: mimeTypeFromFilename(relName), now, signal: opts.signal,
+      });
+      if (synced) { rewritten[relName] = synced; syncedRels.push(relName); }
     }
 
-    if (parsedIndex) {
-      const rewritten: Record<string, AssetItem> = {};
-      for (const [key, item] of Object.entries(parsedIndex)) {
-        rewritten[key] = {
-          ...item,
-          projectId: newProjectId,
-          projectName: opts.name?.trim() || parsedMeta.name,
-        };
-      }
+    if (parsedIndex || Object.keys(rewritten).length > 0) {
       await writeJsonAtomic(path.join(destRoot, 'assets-index.json'), assetIndexDocument(rewritten));
     }
 
@@ -728,6 +735,7 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
     await writeJsonAtomic(path.join(destRoot, 'project.json'), importedMeta);
     return { project: importedMeta, canvas, ...(missingAssets.length > 0 && { missingAssets }) };
   } catch (error) {
+    await rollbackSyncedAssets(store.cloudHooks?.assetStorage, newProjectId, syncedRels);
     await rm(destRoot, { recursive: true, force: true, maxRetries: 3 });
     throw error;
   }
@@ -742,19 +750,20 @@ export async function importCanvasFromZip(
   return withArchive(zipBuffer, zip => importCanvas(store, projectId, zip, opts));
 }
 
-async function publishCanvasAsset(temporary: string, target: string) {
+async function publishCanvasAsset(temporary: string, target: string): Promise<boolean> {
   try {
     await link(temporary, target);
+    return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return;
+    if (code === 'EEXIST') return false;
     if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) throw error;
-    // External volumes may lack hard links. An exclusive copy of the verified
-    // file cannot overwrite another import that won the race to this name.
     try {
       await copyFile(temporary, target, constants.COPYFILE_EXCL);
+      return true;
     } catch (copyError) {
       if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') throw copyError;
+      return false;
     }
   }
 }
@@ -776,31 +785,24 @@ async function importCanvas(
   }
 
   // Copy bundle assets into the target project directory without clobbering existing files.
-  for (const [relName, data] of fileMap.entries()) {
-    if (!relName.startsWith('assets/')) continue;
-    const targetPath = await store.resolveAssetAbsolutePath(project.id, relName);
-    if (existsSync(targetPath)) continue;
-    await mkdir(path.dirname(targetPath), { recursive: true });
-    const temporary = targetPath + '.tmp-' + randomUUID();
-    try {
-      await extractFile(zip, data, temporary);
-      await publishCanvasAsset(temporary, targetPath);
-    } finally {
-      await rm(temporary, { force: true });
-    }
-  }
+  const canvasBudget: ExtractionBudget = { expandedBytes: 0 };
+  const { synced: syncedCanvasAssets, rollback } = await extractAndSyncCanvasAssets({
+    storage: store.cloudHooks?.assetStorage, projectId: project.id, projectName: project.name,
+    fileMap, parsedIndex, alreadyExists: existsSync, ensureDir: (d) => mkdir(d, { recursive: true }).then(() => undefined),
+    resolveTarget: (rel) => store.resolveAssetAbsolutePath(project.id, rel, { materialize: false }),
+    extractEntry: (entry, tmp) => extractFile(zip, entry, tmp, undefined, canvasBudget),
+    publishFile: publishCanvasAsset, inferKind: inferAssetKindFromFilename, inferMime: mimeTypeFromFilename,
+  });
 
-  if (parsedIndex && Object.keys(parsedIndex).length > 0) {
+  try {
+  if ((parsedIndex && Object.keys(parsedIndex).length > 0) || syncedCanvasAssets.size > 0) {
     await store.updateAssetIndex(project, (currentIndex) => {
       let changed = false;
-      for (const [key, item] of Object.entries(parsedIndex)) {
-        if (currentIndex[key]) continue;
-        currentIndex[key] = {
-          ...item,
-          projectId: project.id,
-          projectName: project.name,
-        };
-        changed = true;
+      for (const [key, item] of Object.entries(parsedIndex ?? {})) {
+        if (!currentIndex[key]) { currentIndex[key] = syncedCanvasAssets.get(key) ?? { ...item, projectId: project.id, projectName: project.name }; changed = true; }
+      }
+      for (const [key, synced] of syncedCanvasAssets) {
+        if (!currentIndex[key]) { currentIndex[key] = synced; changed = true; }
       }
       return changed;
     });
@@ -826,10 +828,8 @@ async function importCanvas(
       animated: false,
     }));
 
-  return store.createCanvas(projectId, {
+  return await store.createCanvas(projectId, {
     name: opts.name?.trim() || sourceCanvas.name || parsedMeta.name || '模板画布',
-    nodes: remappedNodes,
-    edges: remappedEdges,
-    agentSource: opts.agentSource, preserveLipsyncConflicts: true,
-  });
+    nodes: remappedNodes, edges: remappedEdges, agentSource: opts.agentSource, preserveLipsyncConflicts: true,
+  }); } catch (error) { await rollback(); throw error; }
 }

@@ -172,4 +172,31 @@ test('PgJobScheduler prevents concurrent slot oversell, decouples detached waiti
   assert.equal((await scheduler.lookupPersistedJob(scopeB, 'job-exp'))?.job.status, 'waiting');
   const chargeRow = await db.appPool.query<{ state: string }>(`SELECT state FROM charge_operations WHERE workspace_id = 'wsA' AND op_id = 'op-pend'`);
   assert.equal(chargeRow.rows[0]?.state, 'pending', 'recoverOrphans must never auto-refund unverified charges');
+
+  // Concurrent fresh accept() calls MUST NOT bypass workspaceQueueLimit (serialized via pg_advisory_xact_lock)
+  await db.appPool.query(`DELETE FROM work_units WHERE workspace_id = 'wsB'; DELETE FROM cloud_jobs WHERE workspace_id = 'wsB'`);
+  const wsRace = new PgJobScheduler({ pool: db.appPool, workerId: 'w-cap', globalQueueLimit: 100, workspaceQueueLimit: 2, pollIntervalMs: 50 });
+  const raceAccepted = await Promise.allSettled(
+    Array.from({ length: 6 }, (_, i) => wsRace.accept(scopeB, makeJob(`job-race-cap-${i}`, 'pB'), `idem-cap-${i}`, `dcap-${i}`, {})),
+  );
+  assert.equal(raceAccepted.filter((r) => r.status === 'fulfilled').length, 2);
+  assert.equal(raceAccepted.filter((r) => r.status === 'rejected' && r.reason instanceof QueueCapacityError).length, 4);
+
+  // Suspended user's queued unit MUST NOT be acquired by tryAcquireUnit
+  await db.appPool.query(`DELETE FROM work_units WHERE workspace_id = 'wsB'; DELETE FROM cloud_jobs WHERE workspace_id = 'wsB'`);
+  await db.appPool.query(`UPDATE users SET status = 'suspended' WHERE id = 'u2'`);
+  const jSusp = makeJob('job-susp-u', 'pB');
+  await wsRace.accept(scopeB, jSusp, 'idem-susp-u', 'dsusp', {});
+  const suspAc = new AbortController();
+  const suspWait = wsRace.enqueueAndAcquire({
+    scope: scopeB, job: jSusp, unitId: 'u-susp', resourceClass: 'remote',
+    signal: suspAc.signal, onQueuePosition: () => {},
+  });
+  await new Promise((r) => setTimeout(r, 120));
+  suspAc.abort();
+  await assert.rejects(() => suspWait);
+  const unitState = await db.appPool.query<{ status: string }>(`SELECT status FROM work_units WHERE id = 'u-susp'`);
+  assert.notEqual(unitState.rows[0]?.status, 'running');
+  await db.appPool.query(`UPDATE users SET status = 'active' WHERE id = 'u2'`);
+  wsRace.close();
 });

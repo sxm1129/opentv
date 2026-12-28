@@ -50,6 +50,11 @@ test('CloudRoutePolicy enforces allowlist, 403 blocklist, 404 unknown, capabilit
   assert.equal(evaluateCloudRoute('GET', `${API}/models`, new URLSearchParams('refresh=false&refresh=true'), off).action, 'deny');
   assert.equal(evaluateCloudRoute('GET', `${API}/remake/sources`, new URLSearchParams(), off).action, 'deny');
   assert.equal(evaluateCloudRoute('GET', `${API}/remake/sources`, new URLSearchParams(), on).action, 'allow');
+  assert.equal(evaluateCloudRoute('GET', `${API}/projects/p1/interactive/story`, new URLSearchParams(), off).action, 'deny');
+  assert.equal(evaluateCloudRoute('GET', `${API}/projects/p1/interactive/story`, new URLSearchParams(), on).action, 'allow');
+  assert.equal(evaluateCloudRoute('GET', `${API}/interactive/templates`, new URLSearchParams('refresh=1'), on).action, 'deny');
+  assert.equal(evaluateCloudRoute('GET', `${API}/interactive/templates`, new URLSearchParams('refresh=true'), on).action, 'deny');
+  assert.equal(evaluateCloudRoute('GET', `${API}/interactive/templates`, new URLSearchParams(), on).action, 'allow');
   assert.equal(evaluateCloudRoute('GET', `${API}/projects/p1/3d/scene`, new URLSearchParams(), off).action, 'deny');
   assert.equal(evaluateCloudRoute('GET', `${API}/projects/p1/3d/scene`, new URLSearchParams(), on).action, 'allow');
 

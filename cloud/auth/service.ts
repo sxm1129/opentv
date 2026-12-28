@@ -534,6 +534,28 @@ export class CloudAuthService {
         'DELETE FROM sessions WHERE user_id = $1 RETURNING id',
         [userId],
       );
+      const activeJobs = await client.query<{ id: string; resource_class: string }>(
+        `UPDATE cloud_jobs
+         SET cancel_requested_at = COALESCE(cancel_requested_at, now()),
+             status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+             finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END,
+             lease_until = CASE WHEN status = 'queued' THEN NULL ELSE lease_until END
+         WHERE user_id = $1 AND status IN ('queued', 'running')
+         RETURNING id, resource_class`,
+        [userId],
+      );
+      const cancelledUnits = await client.query<{ resource_class: string }>(
+        `UPDATE work_units u
+         SET status = 'cancelled', lease_until = NULL
+         FROM cloud_jobs j
+         WHERE u.status = 'queued' AND j.workspace_id = u.workspace_id AND j.id = u.job_id AND j.user_id = $1
+         RETURNING u.resource_class`,
+        [userId],
+      );
+      const freedClasses = new Set([...activeJobs.rows, ...cancelledUnits.rows].map((r) => r.resource_class));
+      for (const rc of freedClasses) {
+        await client.query('SELECT pg_notify($1, $2)', ['cloud_job_freed', rc]);
+      }
       const sessionIds = del.rows.map((r) => r.id);
       if (sessionIds.length === 0) {
         await client.query(

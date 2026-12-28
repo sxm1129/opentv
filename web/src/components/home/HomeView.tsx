@@ -1,4 +1,4 @@
-import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react'; import { isCloudDomMarker } from '../../api/transport';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowUpLine from 'open-design-ui/icons/arrow-up-line';
 import RiAtLine from 'open-design-ui/icons/at-line';
@@ -1035,16 +1035,10 @@ export function HomeView() {
                       <RiStackLine size={15} aria-hidden="true" />
                       {t.home.importFilesMenuItem}
                     </DropdownItem>
-                    <DropdownItem
-                      data-testid="link-folder-btn"
-                      onClick={() => {
-                        trackUiClick('home_composer', 'link_folder');
-                        openModal('link-folder');
-                      }}
-                    >
+                    {!isCloudDomMarker() && <DropdownItem data-testid="link-folder-btn" onClick={() => { trackUiClick('home_composer', 'link_folder'); openModal('link-folder'); }}>
                       <RiFolderAddLine size={15} aria-hidden="true" />
                       {t.home.linkFolder}
-                    </DropdownItem>
+                    </DropdownItem>}
                     <DropdownItem
                       data-testid="home-import-zip"
                       onClick={() => {

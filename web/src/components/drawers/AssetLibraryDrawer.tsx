@@ -1,3 +1,5 @@
+import { isCloudDomMarker } from '../../api/transport';
+import { cloudCopy } from '../../i18n/cloud';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
@@ -357,9 +359,11 @@ export const AssetLibraryDrawer: React.FC = () => {
               ? isZh
                 ? '在画布运行图片、视频或音频节点后，生成结果会自动保存在这里。'
                 : 'Generated images, videos, and audio from canvas nodes appear here.'
-              : isZh
-                ? '上传本地图片、视频、音频、脚本或 3D 模型，或连接本地文件夹随时取用。'
-                : 'Upload local images, videos, audio, scripts, or 3D models, or link a local folder.'}
+              : isCloudDomMarker()
+                ? cloudCopy(locale).assetsEmptyCloudDesc
+                : isZh
+                  ? '上传本地图片、视频、音频、脚本或 3D 模型，或连接本地文件夹随时取用。'
+                  : 'Upload local images, videos, audio, scripts, or 3D models, or link a local folder.'}
           </div>
           {(tab === 'local' || tab === 'upload') && !query.trim() && (
             <div className="otv-asset-empty-actions">
@@ -373,15 +377,17 @@ export const AssetLibraryDrawer: React.FC = () => {
               >
                 <span>{isZh ? '上传本地文件' : 'Upload Local Files'}</span>
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                icon={<RiFolderAddLine size={13} aria-hidden="true" />}
-                onClick={() => openModal('link-folder')}
-              >
-                <span>{isZh ? '连接本地文件夹' : 'Link Local Folder'}</span>
-              </Button>
+              {!isCloudDomMarker() && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  icon={<RiFolderAddLine size={13} aria-hidden="true" />}
+                  onClick={() => openModal('link-folder')}
+                >
+                  <span>{isZh ? '连接本地文件夹' : 'Link Local Folder'}</span>
+                </Button>
+              )}
             </div>
           )}
         </div>

@@ -298,7 +298,7 @@ export class HttpJobs {
       }
       if (!rawIdemKey && !await scheduler.hasQueueCapacity(jobScope)) {
         await dispose?.();
-        return c.json({ error: 'Job capacity reached' }, 429, { 'Retry-After': '2' });
+        return c.json({ error: 'Job capacity reached', code: 'queue_capacity_reached' }, 429, { 'Retry-After': '2' });
       }
     } else if (!this.hasCapacityFor(spec.kind)) {
       await dispose?.();
@@ -364,8 +364,9 @@ export class HttpJobs {
         this.active.delete(controller);
         this.activeNodes.delete(controller);
         await dispose?.();
-        const conflict = error && typeof error === 'object' && 'status' in error && (error as { status?: number }).status === 409;
-        if (conflict) return c.json({ error: error instanceof Error ? error.message : 'Idempotency conflict', code: 'idempotency_conflict' }, 409);
+        const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: number }).status : undefined;
+        if (status === 409) return c.json({ error: error instanceof Error ? error.message : 'Idempotency conflict', code: 'idempotency_conflict' }, 409);
+        if (status === 429) return c.json({ error: error instanceof Error ? error.message : 'Job capacity reached', code: 'queue_capacity_reached' }, 429, { 'Retry-After': '2' });
         return c.json({ error: 'Job scheduler unavailable' }, 503);
       }
       if (!accepted.created) {
@@ -379,7 +380,12 @@ export class HttpJobs {
       }
       let queued: WorkflowJob;
       try { queued = this.executor.submitJob(accepted.snapshot.job, controller); }
-      catch (error) { this.active.delete(controller); this.activeNodes.delete(controller); await dispose?.(); throw error; }
+      catch (error) {
+        this.active.delete(controller); this.activeNodes.delete(controller);
+        // fail-open: release accepted PG slot when local submit throws; preserve original submit error.
+        await scheduler.failAccepted?.(jobScope, accepted.snapshot.job.id, { job: { ...accepted.snapshot.job, status: 'error', error: error instanceof Error ? error.message : 'Failed to submit job', finishedAt: new Date().toISOString() } }).catch(() => undefined);
+        await dispose?.(); throw error;
+      }
       this.owners.set(queued.id, jobScope.userId);
       setImmediate(() => void this.execute(queued, controller, work, exportOptions, { scope: jobScope, scheduler }).finally(() => dispose?.().catch(() => {})));
       return c.json({ jobId: queued.id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });

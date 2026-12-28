@@ -2,7 +2,7 @@ import type { CreateSessionInput, UpdateAgentSessionPatch } from '@shared/agent-
 import type { StitchOptions } from './stitch-options';
 import { BRAND } from '../../../shared/brand.ts';
 import type { RunConfirmation, RunReview } from '@shared/run-review';
-import { apiFetch, apiUrl } from './transport';
+import { apiFetch, apiUrl, withCloudIdempotency } from './transport';
 import { ApiError, pollJob } from './job-poll';
 export { ApiError, JobCancelledError } from './job-poll';
 import { buildAssetUrl } from '@shared/asset-urls';
@@ -271,16 +271,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const surface = detectClientSurface();
   const suppressTracking = shouldSuppressServerTracking();
   const trackingHeaders = suppressTracking ? {} : getTrackingRequestHeaders();
-  const res = await apiFetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}),
-      ...(suppressTracking ? { 'X-OpenTV-DNT': '1' } : {}),
-      ...trackingHeaders,
-      ...(init?.headers ?? {}),
-    },
-  });
+  const base = { ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}), ...(suppressTracking ? { 'X-OpenTV-DNT': '1' } : {}), ...trackingHeaders };
+  const merged = !(typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) && init?.headers ? new Headers(base) : undefined;
+  if (merged) new Headers(init!.headers).forEach((v, k) => merged.set(k, v));
+  const res = await apiFetch(path, { ...init, headers: merged ?? { ...base, ...(init?.headers ?? {}) } });
 
   const text = await res.text();
   let parsed: unknown = undefined;
@@ -316,7 +310,7 @@ export function observeJobs(observer: typeof reportJob) {
 }
 
 function requestJob<T>(url: string, init?: RequestInit, onSubmitted?: (job: WorkflowJob) => void): Promise<T> {
-  return pollJob<T>(request, url, init, reportJob, undefined, onSubmitted);
+  return pollJob<T>(request, url, withCloudIdempotency(init), reportJob, undefined, onSubmitted);
 }
 
 function unwrap<T>(data: unknown, key: string): T {
@@ -1209,11 +1203,11 @@ export const api = {
     payload: AgentTurnRequest,
     onAccepted?: () => void,
   ): Promise<{ session: AgentSession }> {
-    return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    return pollJob(request, `/projects/${encodeURIComponent(projectId)}/agent/sessions/${encodeURIComponent(sessionId)}/messages`, withCloudIdempotency({
       method: 'POST',
       headers: payload.expectedAccountScope ? { 'X-OpenTV-Account-Scope': payload.expectedAccountScope } : undefined,
       body: JSON.stringify(payload),
-    }, reportJob, undefined, onAccepted);
+    }), reportJob, undefined, onAccepted);
   },
 
   async getMcpConfig(): Promise<McpConfigResponse> {

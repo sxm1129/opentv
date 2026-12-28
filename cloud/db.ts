@@ -148,6 +148,28 @@ export async function assertSchemaCurrent(
   return latest.version;
 }
 
+export async function assertRuntimeDbRole(pool: PgPool): Promise<void> {
+  const res = await pool.query<{
+    rolsuper: boolean;
+    rolbypassrls: boolean;
+    can_update_ledger: boolean;
+    can_delete_ledger: boolean;
+  }>(
+    `SELECT r.rolsuper, r.rolbypassrls,
+            has_table_privilege(current_user, 'quota_ledger', 'UPDATE') AS can_update_ledger,
+            has_table_privilege(current_user, 'quota_ledger', 'DELETE') AS can_delete_ledger
+     FROM pg_roles r WHERE r.rolname = current_user LIMIT 1`,
+  );
+  const row = res.rows[0];
+  if (!row) throw new MigrationError('Unable to verify current PostgreSQL runtime role');
+  if (row.rolsuper || row.rolbypassrls) {
+    throw new MigrationError('Runtime DB role must not be SUPERUSER or BYPASSRLS');
+  }
+  if (row.can_update_ledger || row.can_delete_ledger) {
+    throw new MigrationError('Runtime DB role must not hold UPDATE/DELETE privileges on quota_ledger');
+  }
+}
+
 export function computeBusinessDate(now: Date, timeZone: string): string {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone,
