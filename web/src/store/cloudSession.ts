@@ -51,9 +51,10 @@ export function cloudSessionToAccountStatus(
   };
 }
 
-export async function bootstrapCloudAccount(preferences?: Preferences) {
+export async function bootstrapCloudAccount(preferences?: Preferences, shouldApply?: () => boolean) {
   try {
     const cs = await getCloudSession();
+    if (shouldApply && !shouldApply()) return [];
     useCloudSession.getState().setSession(cs);
     if (!cs.cloudMode) return [];
     // Register draft/account-key cleanup eagerly before the lazy pill chunk finishes loading.
@@ -65,6 +66,7 @@ export async function bootstrapCloudAccount(preferences?: Preferences) {
       value: { ok: true as const, data: { accountStatus: cloudSessionToAccountStatus(cs), billing: { available: false as const } } },
     }];
   } catch {
+    if (shouldApply && !shouldApply()) return [];
     // fail-open: transport handles 401 cloud_auth_required redirect; mark loaded so fallback UI renders retry.
     useCloudSession.setState({ session: null, loaded: true });
     return [];

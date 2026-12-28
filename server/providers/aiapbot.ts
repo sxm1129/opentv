@@ -131,7 +131,17 @@ export async function listAiapbotModels(opts: {
     return unavailable('Aiapbot catalog request failed.');
   }
   if (response.status === 402) { await cancelResponseBody(response); throw aiapbotPortalError(); }
-  if (!response.ok) { await cancelResponseBody(response); return unavailable('Aiapbot catalog request failed.'); }
+  if (!response.ok) {
+    await cancelResponseBody(response);
+    const reason = response.status === 401
+      ? 'Aiapbot rejected API key (HTTP 401).'
+      : response.status === 403
+        ? 'Aiapbot denied catalog access (HTTP 403).'
+        : response.status >= 500
+          ? `Aiapbot catalog service unavailable (HTTP ${response.status}).`
+          : `Aiapbot catalog request failed (HTTP ${response.status}).`;
+    return unavailable(reason);
+  }
   try {
     const rows = catalogRows(await readJson(response, opts.apiKey));
     const models = opts.manifest
@@ -142,7 +152,7 @@ export async function listAiapbotModels(opts: {
   } catch (error) {
     opts.signal?.throwIfAborted();
     if (error instanceof AiapbotPortalError) throw error;
-    return unavailable('Aiapbot catalog request failed.');
+    return unavailable('Aiapbot catalog response could not be read.');
   }
 }
 
@@ -516,7 +526,8 @@ export async function generateAiapbotImage(
     const submit = async (): Promise<AiapbotImageSubmit> => {
       const response = await request(`${baseUrl}/images/generations`, {
         method: 'POST',
-        headers: { ...aiapbotHeaders(req.apiKey, true), ...(req.idempotencyKey?.trim() ? { 'Idempotency-Key': req.idempotencyKey.trim() } : {}) },
+        // Aiapbot rejects Idempotency-Key on synchronous image requests; local imageTaskKey and DB op_id handle dedup.
+        headers: aiapbotHeaders(req.apiKey, true),
         body: payload, signal: submitSignal(options.clock),
       });
       const body = await readJson(response, req.apiKey, req.prompt);

@@ -42,6 +42,10 @@ export const enByokErrors = {
   maasUnsupportedCapability: (cap: string) =>
     `Capability "${cap}" is not yet available on Aiapbot.`,
   maasAccountDisabled: 'External account sign-in is unavailable here. Configure your Aiapbot API key in Settings.',
+  aiapbotCatalogAuthFailed: 'Aiapbot API key is invalid or unauthorized. Check Settings → Model Providers.',
+  aiapbotCatalogCloudAuthFailed: 'Workspace compute channel authentication failed. Contact your administrator or refresh and retry.',
+  aiapbotCatalogRequestFailed: 'Aiapbot catalog request failed. Check your network or API key and retry.',
+  aiapbotCatalogCloudUnreachable: 'Cloud compute catalog request failed. Refresh and retry shortly.',
 };
 
 export const zhByokErrors: typeof enByokErrors = {
@@ -85,7 +89,22 @@ export const zhByokErrors: typeof enByokErrors = {
   maasUnsupportedCapability: (cap: string) =>
     `当前平台暂未开放能力「${cap}」，请改用其他模式。`,
   maasAccountDisabled: '当前版本暂不支持第三方账号登录，请在设置中配置 Aiapbot API Key。',
+  aiapbotCatalogAuthFailed: 'Aiapbot API Key 无效或无权限，请在「设置 → 模型供应商」核对。',
+  aiapbotCatalogCloudAuthFailed: '当前空间算力通道密钥异常，请联系管理员或刷新后重试。',
+  aiapbotCatalogRequestFailed: '无法拉取 Aiapbot 模型目录，请检查网络或 API Key 后重试。',
+  aiapbotCatalogCloudUnreachable: '云端算力目录暂时不可达，请稍后刷新重试。',
 };
+
+export function formatAiapbotCatalogDisabledReason(reason: string, isZh: boolean, isCloud: boolean): string | undefined {
+  if (!/^Aiapbot (?:rejected API key|denied catalog access|catalog (?:request failed|service unavailable|response could not be read))/i.test(reason.trim())) {
+    return undefined;
+  }
+  const copy = isZh ? zhByokErrors : enByokErrors;
+  if (/rejected API key|denied catalog access/i.test(reason)) {
+    return isCloud ? copy.aiapbotCatalogCloudAuthFailed : copy.aiapbotCatalogAuthFailed;
+  }
+  return isCloud ? copy.aiapbotCatalogCloudUnreachable : copy.aiapbotCatalogRequestFailed;
+}
 
 export function byokErrorCopy(locale: Locale) {
   return locale === 'zh-CN' ? zhByokErrors : enByokErrors;

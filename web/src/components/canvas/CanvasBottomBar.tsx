@@ -24,6 +24,8 @@ import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover'
 import { Slider } from 'open-design-ui/slider';
 import { useNavigate } from 'react-router';
 import { buildWorkspacePath } from '@/router/paths';
+import { isCloudDomMarker } from '@/api/transport';
+import { useCloudSession } from '@/store/cloudSession';
 import { useAppStore, type CanvasToolMode, type ViewMode } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { useI18n } from '@/store/useI18n';
@@ -77,6 +79,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     }
   };
 
+  const cloudCaps = useCloudSession((s) => s.session?.capabilities);
+  const interactiveEnabled = !isCloudDomMarker() || cloudCaps?.interactive === true;
   const copy = getInteractiveStudioCopy(locale).toolbar;
   const nodeCount = canvas?.nodes.length ?? 0;
   const isWorkflowRunning = Boolean(
@@ -296,19 +300,21 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             </span>
             {viewMode === 'storyboard' && <RiCheckLine size={13} aria-hidden="true" />}
           </Button>
-          <Button
-            type="button"
-            variant="plain"
-            className={cn('otv-mention-item', viewMode === 'interactive' && 'active')}
-            data-testid="switch-view-interactive"
-            onClick={() => handleSwitchViewMode('interactive')}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-              <RiGitBranchLine size={14} aria-hidden="true" />
-              {copy.labels.interactive}
-            </span>
-            {viewMode === 'interactive' && <RiCheckLine size={13} aria-hidden="true" />}
-          </Button>
+          {interactiveEnabled && (
+            <Button
+              type="button"
+              variant="plain"
+              className={cn('otv-mention-item', viewMode === 'interactive' && 'active')}
+              data-testid="switch-view-interactive"
+              onClick={() => handleSwitchViewMode('interactive')}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                <RiGitBranchLine size={14} aria-hidden="true" />
+                {copy.labels.interactive}
+              </span>
+              {viewMode === 'interactive' && <RiCheckLine size={13} aria-hidden="true" />}
+            </Button>
+          )}
         </PopoverContent>
       </Popover>
 

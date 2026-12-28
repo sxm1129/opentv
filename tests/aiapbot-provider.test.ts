@@ -614,12 +614,14 @@ test('text, image, and speech clients use fixture rows only', async () => {
   }, { request, manifest: FIXTURE });
   assert.equal(streamed, 'ok');
   const image = await generateAiapbotImage({
-    model: 'lf/fixture-image', apiKey: KEY, prompt: 'draw',
+    model: 'lf/fixture-image', apiKey: KEY, prompt: 'draw', idempotencyKey: 'img-idem-1',
   }, { request, clock: seen, manifest: FIXTURE });
   assert.equal(image.predictionId, 'img-1');
   assert.deepEqual(image.outputs[0]?.buffer, VALID_PNG_BUFFER);
-  const plainImage = callsOf(request).find((call) => call.url.endsWith('/images/generations'))?.body as { image?: unknown };
+  const plainImageCall = callsOf(request).find((call) => call.url.endsWith('/images/generations'));
+  const plainImage = plainImageCall?.body as { image?: unknown };
   assert.equal(plainImage.image, undefined);
+  assert.equal(new Headers(plainImageCall?.headers).get('idempotency-key'), null);
   await generateAiapbotImage({
     model: 'lf/fixture-image', apiKey: KEY, prompt: 'edit',
     referenceImages: [Buffer.from('pngref'), Buffer.from('second')],

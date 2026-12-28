@@ -1,5 +1,5 @@
 import { localH3WeightMessage } from '../../../shared/media-limit.ts';
-import { byokErrorCopy } from '../i18n/byok-errors.ts';
+import { byokErrorCopy, formatAiapbotCatalogDisabledReason } from '../i18n/byok-errors.ts';
 import { cloudErrorCopy } from '../i18n/cloud.ts';
 import type { TranslationDict } from '../i18n/index.ts';
 import { DISPLAY_NAMES } from '../../../shared/brand.ts';
@@ -328,6 +328,8 @@ export function formatUserError(
   if (aspectUnsupported) {
     return byokErrorCopy(locale).aiapbotAspectUnsupported(aspectUnsupported[1], aspectUnsupported[2]);
   }
+  const catalogFailure = formatAiapbotCatalogDisabledReason(raw, isZh, !mountedErrorBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.opentvCloud === '1');
+  if (catalogFailure) return catalogFailure;
   const aiapbotUnavailable = /^(?:Aiapbot model (\S+) is not available\. Choose an available Aiapbot model\.|Aiapbot catalog does not list this model, so it was not sent to another provider\.)$/.exec(raw);
   if (aiapbotUnavailable) {
     return byokErrorCopy(locale).aiapbotModelUnavailable(aiapbotUnavailable[1] || 'Aiapbot');

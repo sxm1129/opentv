@@ -4,7 +4,7 @@ import {
   missingAccountRequirement,
   requiresSpecializedModel,
 } from '../../../../shared/account-models.ts';
-import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isAllowedModelInMaasOnly, isAllowedProviderInMaasOnly, isExternalCloudModelPrefix, isMaasUnsupportedMode } from '../../../../shared/maas-mode.ts'; import { maasCopyForZh } from '../../i18n/maas.ts';
+import { compatibleImageSpec } from '../../../../shared/ark-image.ts'; import { canonicalAiapbotVideoMode, hasReadyAiapbotProvider } from '../../../../shared/aiapbot-models.ts'; import { BLOCKED_EXTERNAL_PROVIDER_IDS, isAllowedModelInMaasOnly, isAllowedProviderInMaasOnly, isExternalCloudModelPrefix, isMaasUnsupportedMode } from '../../../../shared/maas-mode.ts'; import { formatAiapbotCatalogDisabledReason } from '../../i18n/byok-errors.ts'; import { maasCopyForZh } from '../../i18n/maas.ts';
 import {
   compatibleMediaFallback,
   isArkMediaModel,
@@ -814,14 +814,13 @@ export function evaluateNodeModelAvailability(
             /API key is missing/i.test(currentModelDisabledReason)))),
   );
   if (currentModel && !isModelAvailable(currentModel) && !isCredentialGatedByokModel) {
+    const catalogFailure = currentModel.providerKind === 'aiapbot' ? formatAiapbotCatalogDisabledReason(currentModel.disabledReason ?? '', isZh, typeof document !== 'undefined' && document.documentElement?.dataset?.opentvCloud === '1') : undefined;
     return {
       ready: false,
       catalogState,
       kind: 'model_disabled',
       suggestedModel: pickSuggestedModel({ includeByokFallback: true }),
-      reason: isZh
-        ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。`
-        : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`,
+      reason: catalogFailure ?? (isZh ? `当前模型「${currentModel.displayName}」暂不可用${currentModel.disabledReason ? `（${currentModel.disabledReason}）` : ''}，请切换为其他可用模型。` : `Model "${currentModel.displayName}" is currently unavailable${currentModel.disabledReason ? ` (${currentModel.disabledReason})` : ''}. Switch to an available model.`),
     };
   }
 

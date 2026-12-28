@@ -54,7 +54,8 @@ export function MediaThumbnail({ src, kind = 'image', alt = '', onLoadedMetadata
     return <VideoFrame key={src} src={src} alt={alt} className={props.className} loading={props.loading}
       onClick={props.onClick} onLoadedMetadata={onLoadedMetadata} />;
   }
-  const thumbnail = local && !fallback && !/\.svg(?:&|$)/i.test(src);
+  const thumbnail = local && !fallback && !/\.svg(?:&|$)/i.test(src)
+    && !/[?&]path=assets(?:%2f|\/)thumbnails(?:%2f|\/)/i.test(src);
   const url = thumbnail ? src.replace('/assets/file?', '/assets/thumb?')
     : kind === 'video' ? playPlaceholder : src;
   return (

@@ -423,3 +423,23 @@ test('apiFetch attaches X-CSRF-Token on mutating cloud requests when set', async
   assert.equal(mutationDispatched, false);
   assert.match(redirectTarget, /^\/auth\/login\?next=/);
 });
+
+test('bootstrapCloudAccount skips committing stale session when shouldApply returns false', async () => {
+  const { bootstrapCloudAccount, useCloudSession } = await import('../web/src/store/cloudSession.ts');
+  useCloudSession.setState({ session: null, loaded: false });
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    cloudMode: true,
+    user: { id: 'u-stale', email: 'stale@example.com', displayName: 'Stale', role: 'user' },
+    workspace: { id: 'ws-stale', name: 'Stale WS' },
+    csrfToken: 'csrf-stale',
+  }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    const res = await bootstrapCloudAccount(undefined, () => false);
+    assert.deepEqual(res, []);
+    assert.equal(useCloudSession.getState().session, null);
+    assert.equal(useCloudSession.getState().loaded, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

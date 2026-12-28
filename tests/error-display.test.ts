@@ -459,4 +459,19 @@ describe('S02b BYOK error split, WaveSpeed (402), Aiapbot Portal, and MCP projec
     const hidden = new ModelUnavailableError('private-model', 'private-provider-output');
     assert.equal(mutationMessage(hidden, 'check_state', false), 'Select an available model or switch workspaces.');
   });
+
+  it('distinguishes Aiapbot catalog auth/network failures from single-model unavailability', async () => {
+    const { listAiapbotModels } = await import('../server/providers/aiapbot.ts');
+    const { formatAiapbotCatalogDisabledReason } = await import('../web/src/i18n/byok-errors.ts');
+    const authRes = await listAiapbotModels({
+      apiKey: 'sk-bad',
+      request: async () => new Response('unauthorized', { status: 401 }),
+    });
+    assert.equal(authRes.failed, true);
+    assert.equal(authRes.models[0]?.disabledReason, 'Aiapbot rejected API key (HTTP 401).');
+    assert.equal(formatUserError(authRes.models[0]!.disabledReason!, 'zh-CN'), 'Aiapbot API Key 无效或无权限，请在「设置 → 模型供应商」核对。');
+    assert.equal(formatAiapbotCatalogDisabledReason('Aiapbot catalog request failed.', true, true), '云端算力目录暂时不可达，请稍后刷新重试。');
+    assert.equal(formatAiapbotCatalogDisabledReason('Aiapbot rejected API key (HTTP 401).', true, true), '当前空间算力通道密钥异常，请联系管理员或刷新后重试。');
+    assert.equal(formatAiapbotCatalogDisabledReason('Aiapbot catalog request failed.', false, false), 'Aiapbot catalog request failed. Check your network or API key and retry.');
+  });
 });

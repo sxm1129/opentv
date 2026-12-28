@@ -3818,7 +3818,7 @@ function createAppStore(
     if (signal.aborted) return null;
     const version = ++accountRequest;
     const summary = billingVersion;
-    const result = await accountSnapshot(capabilities, refresh);
+    const result = !mountedBuild && isCloudDomMarker() ? ((await import('./cloudSession').then(m => m.bootstrapCloudAccount(get().preferences, () => version === accountRequest && !signal.aborted)))[0]?.value ?? { ok: false as const }) : await accountSnapshot(capabilities, refresh);
     if (version !== accountRequest) return get().accountStatus;
     if (!result.ok) return null;
     const { accountStatus, billing } = result.data;

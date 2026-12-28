@@ -42,6 +42,8 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { api } from '@/api/client';
+import { isCloudDomMarker } from '@/api/transport';
+import { useCloudSession } from '@/store/cloudSession';
 import { MediaLightbox } from '@/components/canvas/MediaLightbox';
 import { NodeParamDock } from '@/components/canvas/NodeParamDock';
 import { buildWorkspacePath, storyboardAdaptReturnPath } from '@/router/paths';
@@ -728,29 +730,22 @@ export const StoryboardView: React.FC = () => {
     };
   }, [selectedItem?.id, selectedTakes.length, selectedTakeIndex]);
 
+  const cloudCaps = useCloudSession((s) => s.session?.capabilities);
+  const interactiveEnabled = !isCloudDomMarker() || cloudCaps?.interactive === true;
+
   const backToCanvasButton = (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        className="otv-sb-back-pill gap-1"
-        icon={<RiArrowLeftLine size={13} aria-hidden="true" />}
-        onClick={() => switchView('canvas')}
-      >
+      <Button type="button" variant="secondary" size="sm" className="otv-sb-back-pill gap-1"
+        icon={<RiArrowLeftLine size={13} aria-hidden="true" />} onClick={() => switchView('canvas')}>
         <span>{copy.backToCanvas}</span>
       </Button>
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        className="otv-sb-back-pill gap-1"
-        data-testid="storyboard-open-interactive-btn"
-        icon={<RiGitBranchLine size={13} aria-hidden="true" />}
-        onClick={() => switchView('interactive')}
-      >
-        <span>{copy.interactive}</span>
-      </Button>
+      {interactiveEnabled && (
+        <Button type="button" variant="secondary" size="sm" className="otv-sb-back-pill gap-1"
+          data-testid="storyboard-open-interactive-btn" icon={<RiGitBranchLine size={13} aria-hidden="true" />}
+          onClick={() => switchView('interactive')}>
+          <span>{copy.interactive}</span>
+        </Button>
+      )}
     </div>
   );
 
