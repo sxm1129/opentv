@@ -1,5 +1,7 @@
 import type { CloudUploadLimiter } from '../server/cloud-contracts.ts';
 import { standaloneApiPrefix } from '../shared/api-prefix.ts';
+import type { ModelModality } from '../shared/types.ts';
+import { quoteOperation } from './billing/quote.ts';
 
 const API = standaloneApiPrefix;
 const MAX_PROJECT_CREATE_JSON_BYTES = 64 * 1024;
@@ -157,5 +159,32 @@ export class BoundedUploadLimiter implements CloudUploadLimiter {
       if (next <= 0) this.scopeActive.delete(scopeKey);
       else this.scopeActive.set(scopeKey, next);
     };
+  }
+}
+
+export function resolveCloudBillingResolution(modelId: string, resolution: string | undefined): string | undefined {
+  const id = modelId.trim();
+  const normalized = resolution?.trim().toUpperCase();
+  if (id === 'lf/minimax-h3-image-pro') return normalized === '4K' ? '4K' : '2K';
+  if (normalized) return resolution!.trim();
+  if (id === 'lf/volcengine-enhance-video-standard') return '1080P';
+  return undefined;
+}
+
+export function computeTextActualMicroFromUsage(
+  modelId: string,
+  modality: ModelModality,
+  metadata: Record<string, unknown> | undefined,
+): bigint | undefined {
+  if (modality !== 'text' || !metadata?.usage || typeof metadata.usage !== 'object') return undefined;
+  const usage = metadata.usage as { promptTokens?: unknown; completionTokens?: unknown };
+  const inTok = typeof usage.promptTokens === 'number' && Number.isFinite(usage.promptTokens) && usage.promptTokens >= 0 ? usage.promptTokens : undefined;
+  const outTok = typeof usage.completionTokens === 'number' && Number.isFinite(usage.completionTokens) && usage.completionTokens >= 0 ? usage.completionTokens : undefined;
+  if (inTok === undefined && outTok === undefined) return undefined;
+  try {
+    return quoteOperation({ modelId, modality: 'text', maxInputTokens: inTok ?? 0, maxOutputTokens: outTok ?? 0 }).estimateMicro;
+  } catch {
+    // fail-open: fall back to estimate_micro if usage cannot be quoted cleanly.
+    return undefined;
   }
 }

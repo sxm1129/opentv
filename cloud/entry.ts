@@ -25,6 +25,7 @@ import { safeNextPath } from './auth/pages.ts';
 import {
   CloudAuthService,
   readSessionTokenFromCookie,
+  verifyCsrfToken,
   type CloudAuthSession,
 } from './auth/service.ts';
 import { createSmtpSender, type EmailSender } from './auth/smtp.ts';
@@ -36,6 +37,7 @@ import {
 } from './gateway-auth.ts';
 import {
   BoundedUploadLimiter,
+  computeTextActualMicroFromUsage,
   isApiOrControlPath,
   isHtmlNavigation,
   isSsePath,
@@ -43,6 +45,7 @@ import {
   needsProjectOwnershipSync,
   normalizeGatewayPathname,
   readBoundedProjectCreateJson,
+  resolveCloudBillingResolution,
   trackAbortController,
 } from './gateway-helpers.ts';
 import {
@@ -293,22 +296,21 @@ export async function createCloudGateway(
         const cred = await loadCredForContext(ctx);
         if (!cred?.keyId) throw new Error('Workspace has no active MaaS sub-key');
         const opId = input.opId || deriveOpId({ jobId: input.jobId, nodeId: input.nodeId, batchIdx: input.batchIdx, callIdx: input.callIdx });
-        const quote = quoteOperation({ modelId: input.modelId, modality: input.modality });
+        const explicitJobId = input.jobId?.trim();
+        const jobId = explicitJobId || `direct:${createHash('sha256').update(`${ctx.workspaceId}:${opId}`).digest('hex').slice(0, 32)}`;
+        const resolution = resolveCloudBillingResolution(input.modelId, input.resolution);
+        const quote = quoteOperation({
+          modelId: input.modelId, modality: input.modality, resolution, durationSec: input.durationSec, quantity: input.quantity,
+          maxInputTokens: input.maxInputTokens, maxOutputTokens: input.maxOutputTokens, charCount: input.charCount, upstreamPreflightCny: input.upstreamPreflightCny,
+        });
         const digest = input.requestDigest || createHash('sha256').update(`${ctx.workspaceId}:${opId}:${input.modelId}`).digest('hex');
         const upstreamIdempotencyKey = `otv:${createHash('sha256').update(`${ctx.workspaceId}:${opId}`).digest('hex').slice(0, 32)}`;
         const reserved = await ledger.reserve({
-          workspaceId: ctx.workspaceId,
-          opId,
-          jobId: input.jobId ?? opId,
-          nodeId: input.nodeId,
-          batchIdx: input.batchIdx,
-          callIdx: input.callIdx,
-          keyId: input.keyId ?? cred.keyId,
-          requestDigest: digest,
-          upstreamIdempotencyKey,
-          quote,
+          workspaceId: ctx.workspaceId, opId, jobId, nodeId: input.nodeId, batchIdx: input.batchIdx, callIdx: input.callIdx,
+          keyId: input.keyId ?? cred.keyId, requestDigest: digest, upstreamIdempotencyKey, quote,
+          ensureDirectJob: explicitJobId ? undefined : { userId: ctx.userId, projectId: input.projectId },
         });
-        return { opId, upstreamIdempotencyKey, estimateMicro: reserved.estimateMicro };
+        return { opId, upstreamIdempotencyKey, estimateMicro: reserved.estimateMicro, created: reserved.created, state: reserved.state };
       },
       settle: async (input) => {
         const ctx = requireTenant();
@@ -316,22 +318,43 @@ export async function createCloudGateway(
         if (input.actualMicro !== undefined) {
           actualMicro = BigInt(input.actualMicro);
         } else {
-          const row = await pool.query<{ estimate_micro: string }>(
-            'SELECT estimate_micro::text FROM charge_operations WHERE workspace_id = $1 AND op_id = $2 LIMIT 1',
+          const row = await pool.query<{ estimate_micro: string; quote_json: { modelId?: string; modality?: string } }>(
+            'SELECT estimate_micro::text, quote_json FROM charge_operations WHERE workspace_id = $1 AND op_id = $2 LIMIT 1',
             [ctx.workspaceId, input.opId],
           );
           if (!row.rows[0]) throw new Error(`Charge operation not found: ${input.opId}`);
-          actualMicro = BigInt(row.rows[0].estimate_micro);
+          const usageMicro = row.rows[0].quote_json?.modelId && row.rows[0].quote_json?.modality
+            ? computeTextActualMicroFromUsage(row.rows[0].quote_json.modelId, row.rows[0].quote_json.modality as 'text', input.metadata)
+            : undefined;
+          actualMicro = usageMicro ?? BigInt(row.rows[0].estimate_micro);
         }
         await ledger.settle({ workspaceId: ctx.workspaceId, opId: input.opId, taskId: input.taskId, actualMicro, metadata: input.metadata });
+        await pool.query(
+          `UPDATE cloud_jobs j SET status = 'completed', finished_at = COALESCE(j.finished_at, now())
+           FROM charge_operations c
+           WHERE c.workspace_id = $1 AND c.op_id = $2 AND j.workspace_id = c.workspace_id AND j.id = c.job_id AND j.job_kind = 'direct'`,
+          [ctx.workspaceId, input.opId],
+        );
       },
       release: async (input) => {
         const ctx = requireTenant();
         await ledger.release({ workspaceId: ctx.workspaceId, opId: input.opId, reason: input.reason });
+        await pool.query(
+          `UPDATE cloud_jobs j SET status = 'error', finished_at = COALESCE(j.finished_at, now())
+           FROM charge_operations c
+           WHERE c.workspace_id = $1 AND c.op_id = $2 AND j.workspace_id = c.workspace_id AND j.id = c.job_id AND j.job_kind = 'direct'`,
+          [ctx.workspaceId, input.opId],
+        );
       },
       markPendingOrUnknown: async (input) => {
         const ctx = requireTenant();
         await ledger.markPendingOrUnknown(ctx.workspaceId, input.opId, input.state, input.taskId);
+        await pool.query(
+          `UPDATE cloud_jobs j SET status = 'waiting'
+           FROM charge_operations c
+           WHERE c.workspace_id = $1 AND c.op_id = $2 AND j.workspace_id = c.workspace_id AND j.id = c.job_id AND j.job_kind = 'direct' AND j.status = 'running'`,
+          [ctx.workspaceId, input.opId],
+        );
       },
     },
   };
@@ -488,8 +511,13 @@ export async function createCloudGateway(
   });
 
   const handleAuthorizedCore = async (c: Context, session: CloudAuthSession, pathname: string): Promise<Response> => {
-    if (STATE_CHANGING.has(c.req.method.toUpperCase()) && !isTrustedRequestOrigin(c.req.raw, trustedOrigins)) {
-      return c.json({ error: 'Forbidden request source', code: 'cross_origin_forbidden' }, 403, { 'Cache-Control': 'no-store' });
+    if (STATE_CHANGING.has(c.req.method.toUpperCase())) {
+      if (!isTrustedRequestOrigin(c.req.raw, trustedOrigins)) {
+        return c.json({ error: 'Forbidden request source', code: 'cross_origin_forbidden' }, 403, { 'Cache-Control': 'no-store' });
+      }
+      if (!verifyCsrfToken(session.csrfToken, c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
+        return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
+      }
     }
     if (
       c.req.method === 'POST' &&
@@ -591,9 +619,43 @@ export async function createCloudGateway(
         return c.json({ error: 'Authentication required', code: 'cloud_auth_required' }, 401, { 'Cache-Control': 'no-store' });
       }
       if (decision.handler === 'cloud-session') {
+        if (pathname === `${API}/cloud/ledger`) {
+          const [quota, storageRes, ledgerRes] = await Promise.all([
+            ledger.getQuotaSnapshot(session.workspaceId),
+            pool.query<{ used_bytes: string; storage_limit_bytes: string }>(
+              `SELECT
+                 (SELECT COALESCE(sum(storage_bytes), 0)::text FROM projects_index WHERE workspace_id = $1 AND deleted_at IS NULL) AS used_bytes,
+                 w.storage_limit_bytes::text
+               FROM workspaces w WHERE w.id = $1 LIMIT 1`,
+              [session.workspaceId],
+            ),
+            pool.query<{ id: string; entry_type: string; delta_balance: string; delta_reserved: string; balance_after: string; modality: string | null; model_id: string | null; created_at: Date }>(
+              `SELECT id::text, entry_type, delta_balance::text, delta_reserved::text, balance_after::text, modality, model_id, created_at
+               FROM quota_ledger WHERE workspace_id = $1 ORDER BY id DESC LIMIT 50`,
+              [session.workspaceId],
+            ),
+          ]);
+          return c.json({
+            quota: {
+              balanceMicro: quota.balanceMicro, reservedMicro: quota.reservedMicro,
+              dailyLimitMicro: quota.dailyLimitMicro, todayChargedMicro: quota.todayChargedMicro,
+              dailyRemainingMicro: quota.dailyRemainingMicro, currency: quota.currency,
+            },
+            storage: {
+              usedBytes: storageRes.rows[0]?.used_bytes ?? '0',
+              limitBytes: storageRes.rows[0]?.storage_limit_bytes ?? '0',
+            },
+            entries: ledgerRes.rows.map((r) => ({
+              id: r.id, entryType: r.entry_type, deltaBalanceMicro: r.delta_balance,
+              deltaReservedMicro: r.delta_reserved, balanceAfterMicro: r.balance_after,
+              modality: r.modality, modelId: r.model_id, createdAt: r.created_at.toISOString(),
+            })),
+          }, 200, { 'Cache-Control': 'no-store' });
+        }
         const quota = await ledger.getQuotaSnapshot(session.workspaceId);
         return c.json({
           cloudMode: true,
+          ...(config.supportUrl ? { supportUrl: config.supportUrl } : {}),
           user: {
             id: session.userId,
             email: session.email,

@@ -212,4 +212,16 @@ test('QuotaLedger enforces concurrent reserve races, D2=A overshoot clamping, mu
   assert.equal(audit.reservedMicro, '0');
   assert.equal(audit.ledgerBalanceMicro, '0');
   assert.deepEqual(audit.dayMismatches, []);
+
+  // Atomic ensureDirectJob rollback: failed reserve (402 QUOTA_EXCEEDED) leaves 0 orphaned cloud_jobs rows!
+  await assert.rejects(
+    () => ledger.reserve({
+      workspaceId: 'ws_b', opId: 'direct:roll-1', jobId: 'direct:hash-roll-1', callIdx: 0,
+      keyId: key.id, requestDigest: 'r-roll', upstreamIdempotencyKey: 'u-roll', quote: q6,
+      ensureDirectJob: { userId: 'u_b', projectId: 'direct' }, now: dayD1Time,
+    }),
+    (err: unknown) => err instanceof QuotaError && err.code === 'QUOTA_EXCEEDED',
+  );
+  const directRows = await db.appPool.query<{ cnt: string }>(`SELECT count(*)::text AS cnt FROM cloud_jobs WHERE id = 'direct:hash-roll-1'`);
+  assert.equal(directRows.rows[0]?.cnt, '0');
 });

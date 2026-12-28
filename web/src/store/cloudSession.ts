@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { AccountStatus } from '../../../shared/types.ts';
 import { getCloudSession, type CloudSession } from '../api/cloud.ts';
 import { abortJobRequests } from '../api/job-poll.ts';
-import { hasCloudAuthCleanup, isCloudDomMarker, postCloudLogout, registerCloudAuthCleanup, suppressCloudAuthRedirect } from '../api/transport.ts';
+import { hasCloudAuthCleanup, isCloudDomMarker, postCloudLogout, registerCloudAuthCleanup, setCloudCsrfToken, suppressCloudAuthRedirect } from '../api/transport.ts';
 import type { Preferences } from './preferences.ts';
 
 interface CloudSessionState {
@@ -15,9 +15,14 @@ interface CloudSessionState {
 export const useCloudSession = create<CloudSessionState>((set) => ({
   session: null,
   loaded: false,
-  setSession: (session) =>
-    set({ session: session.cloudMode ? session : null, loaded: true }),
-  clearSession: () => set({ session: null, loaded: true }),
+  setSession: (session) => {
+    setCloudCsrfToken(session.cloudMode ? session.csrfToken : undefined);
+    set({ session: session.cloudMode ? session : null, loaded: true });
+  },
+  clearSession: () => {
+    setCloudCsrfToken(undefined);
+    set({ session: null, loaded: true });
+  },
 }));
 
 export function isCloudModeEnabled(): boolean {

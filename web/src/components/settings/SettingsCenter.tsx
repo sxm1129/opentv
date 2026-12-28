@@ -58,6 +58,9 @@ import { LocalAgentsSection } from './LocalAgentsSection';
 import { LocalH3Card } from './LocalH3Card';
 import { ModelProvidersSection } from './ModelProvidersSection';
 import { OpenSkydiveSettingsSection } from './OpenSkydiveSettingsSection';
+import { cloudCopy } from '../../i18n/cloud';
+import { useCloudSession } from '../../store/cloudSession';
+import { CloudWorkspaceSection } from './CloudWorkspaceSection';
 import { LazyStyle } from '../common/LazyStyle';
 import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
@@ -65,11 +68,12 @@ import { sendUpdateReadyAction, updateReadyText, useUpdateReady } from '../updat
 
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
+  const cloudSupportUrl = useCloudSession((s) => s.session?.supportUrl);
   const t = useI18n();
   const isZh = locale === 'zh-CN';
   const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
   const theme = useAppStore((s) => s.theme);
-  const section = useAppStore(s => isCloudDomMarker() && ['account', 'usage', 'local-h3', 'openskydive', 'local', 'mcp'].includes(s.settingsSection) ? 'providers' : s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
+  const section = useAppStore(s => isCloudDomMarker() && ['account', 'local-h3', 'openskydive', 'local', 'mcp'].includes(s.settingsSection) ? 'providers' : s.settingsSection === 'openskydive' && s.runtimeConfig.killSwitches?.openSkydive === false ? 'account' : s.settingsSection);
   const setSettingsSection = useAppStore((s) => s.setSettingsSection);
   const closeSettings = useAppStore((s) => s.closeSettings);
 
@@ -603,6 +607,7 @@ export function SettingsCenter() {
     }
 
     if (section === 'usage') {
+      if (isCloudDomMarker()) return <CloudWorkspaceSection />;
       const scope = formatWorkspaceScope(accountStatus, isZh);
       const usageHeadline = !accountStatus
         ? pendingPlanLabel(isZh)
@@ -1414,18 +1419,26 @@ export function SettingsCenter() {
             </div>
 
             <div className="otv-sc-card">
-              {[
-                {
-                  href: `${OPENTV_GITHUB_REPOSITORY}#readme`,
-                  label: isZh ? `${BRAND.displayName} 使用指南与案例` : `${BRAND.displayName} Guide & Examples`,
-                  description: isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.',
-                },
-                {
-                  href: `${OPENTV_GITHUB_REPOSITORY}/issues`,
-                  label: isZh ? '提交 Issue / 反馈建议' : 'Report an issue',
-                  description: isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.',
-                },
-              ].map(({ href, label, description }) => (
+              {(isCloudDomMarker()
+                ? (() => {
+                    const ct = cloudCopy(locale);
+                    return cloudSupportUrl
+                      ? [{ href: cloudSupportUrl, label: ct.supportLabel, description: ct.supportDesc }]
+                      : [];
+                  })()
+                : [
+                    {
+                      href: `${OPENTV_GITHUB_REPOSITORY}#readme`,
+                      label: isZh ? `${BRAND.displayName} 使用指南与案例` : `${BRAND.displayName} Guide & Examples`,
+                      description: isZh ? '了解短剧/漫剧无限画布管线、1/10 成本模型选型与 MCP 接入方式' : 'Learn infinite-canvas drama pipelines, 1/10th-cost model routing, and MCP setup.',
+                    },
+                    {
+                      href: `${OPENTV_GITHUB_REPOSITORY}/issues`,
+                      label: isZh ? '提交 Issue / 反馈建议' : 'Report an issue',
+                      description: isZh ? '在 GitHub 上提交 Bug 报告或新模型适配需求' : 'File a bug report or request new multimodal model integrations on GitHub.',
+                    },
+                  ]
+              ).map(({ href, label, description }) => (
                 <a key={href} href={href} target="_blank" rel="noreferrer"
                   className="otv-sc-row"
                   style={{ textDecoration: 'none', color: 'inherit' }}
@@ -1437,10 +1450,20 @@ export function SettingsCenter() {
                   <RiArrowRightUpLine size={15} color="var(--otv-text-3)" />
                 </a>
               ))}
+              {isCloudDomMarker() && !cloudSupportUrl && (
+                <div className="otv-sc-row">
+                  <div className="otv-sc-row-info">
+                    <div className="otv-sc-row-label">{cloudCopy(locale).supportLabel}</div>
+                    <div className="otv-sc-row-desc">{cloudCopy(locale).supportDesc}</div>
+                  </div>
+                </div>
+              )}
+              {!isCloudDomMarker() && (
               <div className="otv-sc-row">
                 <span className="otv-sc-row-label">{t.app.community}</span>
                 <CommunityChat />
               </div>
+              )}
 
               {host.surface === 'desktop' && host.available(diagnostics) && (
                 <div className="otv-sc-row">

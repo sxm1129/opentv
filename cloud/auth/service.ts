@@ -159,12 +159,33 @@ export class CloudAuthService {
   async requestOtp(input: {
     email: string;
     purpose: OtpPurpose;
+    inviteCode?: string;
     requesterIp?: string;
     locale?: AuthLocale;
   }): Promise<void> {
     const email = normalizeEmail(input.email);
     if (!isValidEmail(email)) {
       throw new CloudAuthError(400, 'INVALID_EMAIL', 'Invalid email address');
+    }
+    if (input.purpose === 'signup') {
+      const rawInvite = input.inviteCode?.trim() ?? '';
+      if (!rawInvite) {
+        throw new CloudAuthError(400, 'INVITE_INVALID', 'Invitation code is invalid, expired, or already used');
+      }
+      const inviteCheck = await this.pool.query<{ ok: boolean }>(
+        `SELECT EXISTS (
+          SELECT 1 FROM invite_codes
+          WHERE code_sha256 = $1
+            AND revoked_at IS NULL
+            AND target_ws_id IS NULL
+            AND (expires_at IS NULL OR expires_at > now())
+            AND used_count < max_uses
+        ) AS ok`,
+        [hashInviteCode(rawInvite)],
+      );
+      if (!inviteCheck.rows[0]?.ok) {
+        throw new CloudAuthError(400, 'INVITE_INVALID', 'Invitation code is invalid, expired, or already used');
+      }
     }
     const ip = input.requesterIp?.trim() || null;
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');

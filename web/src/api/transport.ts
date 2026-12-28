@@ -110,6 +110,7 @@ let cloudAuthRedirecting = false;
 let cloudLogoutSuppressed = false;
 let cloudAuthCleanup: (() => void) | undefined;
 let cloudAuthBaseCleanup: (() => void) | undefined;
+let cloudCsrfToken: string | undefined;
 
 export function isCloudDomMarker(): boolean {
   return !mountedBuild && typeof document !== 'undefined' && document.documentElement?.dataset?.opentvCloud === '1';
@@ -134,6 +135,10 @@ export function hasCloudAuthCleanup(): boolean {
   return !mountedBuild && Boolean(cloudAuthCleanup || cloudAuthBaseCleanup);
 }
 
+export function setCloudCsrfToken(token: string | undefined): void {
+  if (!mountedBuild) cloudCsrfToken = token;
+}
+
 export function withCloudIdempotency(init?: RequestInit): RequestInit | undefined {
   if (!isCloudDomMarker()) return init;
   const headers = new Headers(init?.headers);
@@ -152,6 +157,7 @@ export function resetCloudAuthRedirectForTest(): void {
   cloudLogoutSuppressed = false;
   cloudAuthCleanup = undefined;
   cloudAuthBaseCleanup = undefined;
+  cloudCsrfToken = undefined;
 }
 
 export async function postCloudLogout(csrfToken?: string): Promise<Response> {
@@ -194,7 +200,10 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       await waitForProxyOrAbort(pendingProxy, init?.signal);
       init?.signal?.throwIfAborted();
     }
-    const response = await standaloneFetch(url, init);
+    const nextInit = (!mountedBuild && isCloudDomMarker() && cloudCsrfToken && init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase()))
+      ? (() => { const h = new Headers(init.headers); if (!h.has('X-CSRF-Token')) h.set('X-CSRF-Token', cloudCsrfToken); return { ...init, headers: h }; })()
+      : init;
+    const response = await standaloneFetch(url, nextInit);
     if (!mountedBuild && isCloudDomMarker() && response.status === 401) {
       // fail-open: treat non-JSON 401 bodies as non-cloud-auth errors (never redirect blindly).
       const body = await response.clone().json().catch(() => null);

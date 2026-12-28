@@ -67,9 +67,37 @@ test('OTP enforces cooldown, IP rate limit, independent committed failed-attempt
     },
   });
 
+  // Seed a valid multi-use invite code for OTP gate testing (4:A) and verify missing/bad invite blocks email sending.
+  await db.appPool.query(
+    `INSERT INTO invite_codes (code_sha256, code_hint, grant_micro, daily_limit_micro, max_uses, used_count)
+     VALUES ($1, 'OTV-OTP1', 50000000, 20000000, 20, 0)`,
+    [hashInviteCode('OTV-OTP-VALID')],
+  );
+  await assert.rejects(
+    () => auth.requestOtp({ email: 'noinvite@example.com', purpose: 'signup', requesterIp: '198.51.100.1' }),
+    (err: unknown) => err instanceof CloudAuthError && err.status === 400 && err.code === 'INVITE_INVALID',
+  );
+  await assert.rejects(
+    () => auth.requestOtp({ email: 'badinvite@example.com', purpose: 'signup', inviteCode: 'OTV-BOGUS', requesterIp: '198.51.100.1' }),
+    (err: unknown) => err instanceof CloudAuthError && err.status === 400 && err.code === 'INVITE_INVALID',
+  );
+  // Invite bound to target_ws_id must also be rejected by signup requestOtp (matching signupWithInvite)
+  await db.appPool.query(`INSERT INTO users (id, email, password_hash, display_name) VALUES ('u-tgt', 'tgt@example.com', 'h', 'T')`);
+  await db.appPool.query(`INSERT INTO workspaces (id, slug, name, owner_user_id) VALUES ('ws-tgt', 'ws-tgt', 'T', 'u-tgt')`);
+  await db.appPool.query(
+    `INSERT INTO invite_codes (code_sha256, code_hint, grant_micro, daily_limit_micro, max_uses, used_count, target_ws_id)
+     VALUES ($1, 'OTV-TGT1', 50000000, 20000000, 1, 0, 'ws-tgt')`,
+    [hashInviteCode('OTV-TGT-ONLY')],
+  );
+  await assert.rejects(
+    () => auth.requestOtp({ email: 'tgt2@example.com', purpose: 'signup', inviteCode: 'OTV-TGT-ONLY', requesterIp: '198.51.100.1' }),
+    (err: unknown) => err instanceof CloudAuthError && err.status === 400 && err.code === 'INVITE_INVALID',
+  );
+  assert.equal(sentCodes.length, 0, 'Must send 0 emails without a valid invite code');
+
   // Concurrent requestOtp burst for the same email/IP must serialize to strictly 1 sent email
   const burstOtp = await Promise.allSettled(
-    Array.from({ length: 5 }, () => auth.requestOtp({ email: 'burst@example.com', purpose: 'signup', requesterIp: '198.51.100.1' })),
+    Array.from({ length: 5 }, () => auth.requestOtp({ email: 'burst@example.com', purpose: 'signup', inviteCode: 'OTV-OTP-VALID', requesterIp: '198.51.100.1' })),
   );
   assert.equal(burstOtp.filter((r) => r.status === 'fulfilled').length, 1);
   assert.equal(burstOtp.filter((r) => r.status === 'rejected' && (r.reason as CloudAuthError).code === 'OTP_COOLDOWN').length, 4);
@@ -92,20 +120,20 @@ test('OTP enforces cooldown, IP rate limit, independent committed failed-attempt
   assert.equal(lockedRow.rows[0]?.attempts, 5);
   assert.ok(lockedRow.rows[0]?.consumed_at !== null);
 
-  await auth.requestOtp({ email: '  Alice@Example.COM ', purpose: 'signup', requesterIp: '203.0.113.10' });
+  await auth.requestOtp({ email: '  Alice@Example.COM ', purpose: 'signup', inviteCode: 'OTV-OTP-VALID', requesterIp: '203.0.113.10' });
   assert.equal(sentCodes.at(-1)?.to, 'alice@example.com');
 
   // 60s email cooldown
   await assert.rejects(
-    () => auth.requestOtp({ email: 'alice@example.com', purpose: 'signup', requesterIp: '203.0.113.10' }),
+    () => auth.requestOtp({ email: 'alice@example.com', purpose: 'signup', inviteCode: 'OTV-OTP-VALID', requesterIp: '203.0.113.10' }),
     (err: unknown) => err instanceof CloudAuthError && err.code === 'OTP_COOLDOWN',
   );
 
   // IP 3/min rate limit
-  await auth.requestOtp({ email: 'b@example.com', purpose: 'signup', requesterIp: '203.0.113.10' });
-  await auth.requestOtp({ email: 'c@example.com', purpose: 'signup', requesterIp: '203.0.113.10' });
+  await auth.requestOtp({ email: 'b@example.com', purpose: 'signup', inviteCode: 'OTV-OTP-VALID', requesterIp: '203.0.113.10' });
+  await auth.requestOtp({ email: 'c@example.com', purpose: 'signup', inviteCode: 'OTV-OTP-VALID', requesterIp: '203.0.113.10' });
   await assert.rejects(
-    () => auth.requestOtp({ email: 'd@example.com', purpose: 'signup', requesterIp: '203.0.113.10' }),
+    () => auth.requestOtp({ email: 'd@example.com', purpose: 'signup', inviteCode: 'OTV-OTP-VALID', requesterIp: '203.0.113.10' }),
     (err: unknown) => err instanceof CloudAuthError && err.code === 'OTP_RATE_LIMIT',
   );
 
@@ -157,7 +185,7 @@ test('invite signup enforces concurrent single-use race, 503 INVITE_KEY_POOL_EMP
      VALUES ($1, 'OTV-RACE', 50000000, 20000000, 1, 0)`,
     [hashInviteCode('OTV-RACE-0001')],
   );
-  await auth.requestOtp({ email: 'empty@example.com', purpose: 'signup' });
+  await auth.requestOtp({ email: 'empty@example.com', purpose: 'signup', inviteCode: 'OTV-RACE-0001' });
   await assert.rejects(
     () => auth.signupWithInvite({
       email: 'empty@example.com',
@@ -173,8 +201,8 @@ test('invite signup enforces concurrent single-use race, 503 INVITE_KEY_POOL_EMP
 
   // Seed 2 keys, race 2 different users for the same single-use invite -> strictly 1 wins!
   await keys.importKeys(['sk-sub-one-aaaaaaaaaaaa', 'sk-sub-two-bbbbbbbbbbbb']);
-  await auth.requestOtp({ email: 'u1@example.com', purpose: 'signup' });
-  await auth.requestOtp({ email: 'u2@example.com', purpose: 'signup' });
+  await auth.requestOtp({ email: 'u1@example.com', purpose: 'signup', inviteCode: 'OTV-RACE-0001' });
+  await auth.requestOtp({ email: 'u2@example.com', purpose: 'signup', inviteCode: 'OTV-RACE-0001' });
   const results = await Promise.allSettled([
     auth.signupWithInvite({
       email: 'u1@example.com',

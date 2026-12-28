@@ -224,14 +224,34 @@ export async function runAdminCli(
           wsId = matches.rows[0].workspace_id;
         }
         const ledger = new QuotaLedger(pool, env.OPENTV_BILLING_TZ?.trim() || 'Asia/Shanghai');
+        const hasJobStatus = args.includes('--job-status');
+        const jobStatus = hasJobStatus ? requireFlag(args, '--job-status').trim() : undefined;
+        if (hasJobStatus && jobStatus !== 'completed' && jobStatus !== 'error' && jobStatus !== 'cancelled') {
+          throw new Error('--job-status must be completed, error, or cancelled');
+        }
+        let result: unknown;
         if (outcome === 'settle') {
           const actualMicro = decimalCnyToMicroCeil(requireFlag(args, '--actual-cny'));
-          return { exitCode: 0, output: JSON.stringify(await ledger.settle({ workspaceId: wsId, opId, actualMicro, metadata: { evidence, source: 'admin_cli' } })) };
+          result = await ledger.settle({ workspaceId: wsId, opId, actualMicro, metadata: { evidence, source: 'admin_cli' } });
+        } else if (outcome === 'release') {
+          result = await ledger.release({ workspaceId: wsId, opId, reason: 'admin_reconcile', metadata: { evidence, source: 'admin_cli' } });
+        } else {
+          throw new Error('--outcome must be settle or release');
         }
-        if (outcome === 'release') {
-          return { exitCode: 0, output: JSON.stringify(await ledger.release({ workspaceId: wsId, opId, reason: 'admin_reconcile', metadata: { evidence, source: 'admin_cli' } })) };
+        if (jobStatus) {
+          await pool.query(
+            `UPDATE cloud_jobs j
+             SET status = $3,
+                 finished_at = COALESCE(j.finished_at, now()),
+                 lease_until = NULL,
+                 job_json = j.job_json || jsonb_build_object('status', $3::text)
+             FROM charge_operations c
+             WHERE c.workspace_id = $1 AND c.op_id = $2
+               AND j.workspace_id = c.workspace_id AND j.id = c.job_id`,
+            [wsId, opId, jobStatus],
+          );
         }
-        throw new Error('--outcome must be settle or release');
+        return { exitCode: 0, output: JSON.stringify(result) };
       }
     }
 

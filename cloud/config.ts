@@ -38,6 +38,7 @@ export interface CloudConfig {
   };
   listenHost: string;
   listenPort: number;
+  supportUrl?: string;
   capabilities: {
     remake: boolean;
     interactive: boolean;
@@ -181,6 +182,13 @@ export function loadCloudConfig(
     smtp,
     listenHost,
     listenPort,
+    ...(env.OPENTV_SUPPORT_URL?.trim() ? { supportUrl: (() => {
+      const raw = env.OPENTV_SUPPORT_URL!.trim();
+      if (!URL.canParse(raw)) throw new CloudConfigError('Invalid URL for OPENTV_SUPPORT_URL');
+      const u = new URL(raw);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new CloudConfigError('Unsupported protocol for OPENTV_SUPPORT_URL');
+      return u.href;
+    })() } : {}),
     capabilities: {
       remake: env.OPENTV_CLOUD_ENABLE_REMAKE?.trim() === '1',
       interactive: env.OPENTV_CLOUD_ENABLE_INTERACTIVE?.trim() === '1',

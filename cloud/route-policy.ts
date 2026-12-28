@@ -90,7 +90,7 @@ export function evaluateCloudRoute(
   if (pathname === `${API}/health` && (upperMethod === 'GET' || upperMethod === 'HEAD')) {
     return { action: 'allow', handler: 'health' };
   }
-  if (pathname === `${API}/cloud/session` && upperMethod === 'GET') {
+  if ((pathname === `${API}/cloud/session` || pathname === `${API}/cloud/ledger`) && upperMethod === 'GET') {
     return { action: 'allow', handler: 'cloud-session' };
   }
   if (matchesPrefix(pathname, `${API}/cloud/admin`)) {
@@ -128,6 +128,9 @@ export function evaluateCloudRoute(
       return { action: 'deny', status: 403, code: 'catalog_refresh_disabled', message: 'Global catalog refresh is disabled in cloud mode' };
     }
     return { action: 'allow', handler: 'core' };
+  }
+  if (/^\/projects\/[^/]+\/agent(?:\/|$)/.test(pathname.slice(API.length)) && pathname.startsWith(`${API}/`)) {
+    return { action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'Agent chat is disabled in Phase 1 cloud mode' };
   }
   if (/^\/projects\/[^/]+\/interactive(?:\/|$)/.test(pathname.slice(API.length)) && pathname.startsWith(`${API}/`)) {
     return capabilities.interactive

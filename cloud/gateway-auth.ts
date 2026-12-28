@@ -264,7 +264,7 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
         : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT' }), 429, csrfCookie);
     }
     try {
-      await deps.authService.requestOtp({ email: fields.email ?? '', purpose: 'signup', requesterIp: ip, locale });
+      await deps.authService.requestOtp({ email: fields.email ?? '', purpose: 'signup', inviteCode: fields.inviteCode ?? '', requesterIp: ip, locale });
       if (jsonMode) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
       return redirectResponse(`/auth/signup?lang=${locale}&sent=1&next=${encodeURIComponent(targetNext)}`, 303, csrfCookie);
     } catch (error) {

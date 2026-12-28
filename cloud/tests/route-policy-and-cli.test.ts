@@ -24,7 +24,10 @@ test('CloudRoutePolicy enforces allowlist, 403 blocklist, 404 unknown, capabilit
   assert.deepEqual(evaluateCloudRoute('GET', `${API}/health`, new URLSearchParams(), off), { action: 'allow', handler: 'health' });
   assert.deepEqual(evaluateCloudRoute('GET', `${API}/cloud/session`, new URLSearchParams(), off), { action: 'allow', handler: 'cloud-session' });
   assert.deepEqual(evaluateCloudRoute('PATCH', `${API}/settings`, new URLSearchParams(), off), { action: 'allow', handler: 'settings' });
-  assert.deepEqual(evaluateCloudRoute('POST', `${API}/projects/p1/agent/sessions`, new URLSearchParams(), off), { action: 'allow', handler: 'core' });
+  assert.deepEqual(evaluateCloudRoute('POST', `${API}/projects/p1/agent/sessions`, new URLSearchParams(), off), {
+    action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'Agent chat is disabled in Phase 1 cloud mode',
+  });
+  assert.deepEqual(evaluateCloudRoute('GET', `${API}/cloud/ledger`, new URLSearchParams(), off), { action: 'allow', handler: 'cloud-session' });
 
   for (const blocked of [
     ['GET', '/mcp'],
@@ -197,6 +200,13 @@ test('PgTenantSettingsAdapter isolates users/workspaces and admin-cli manages in
   assert.match(ambigRec.output, /Ambiguous/);
   const exactRec = await runAdminCli(['jobs', 'reconcile', '--workspace', 'ws_a', '--op', 'shared-op', '--outcome', 'release', '--evidence', 'tkt-1'], cliEnv);
   assert.equal(exactRec.exitCode, 0);
+  // Default reconcile leaves cloud_jobs.status untouched; --job-status explicitly syncs it.
+  const jaBefore = await db.appPool.query<{ status: string }>(`SELECT status FROM cloud_jobs WHERE id = 'ja'`);
+  assert.equal(jaBefore.rows[0]?.status, 'queued');
+  const syncRec = await runAdminCli(['jobs', 'reconcile', '--workspace', 'ws_b', '--op', 'shared-op', '--outcome', 'release', '--evidence', 'tkt-2', '--job-status', 'error'], cliEnv);
+  assert.equal(syncRec.exitCode, 0);
+  const jbAfter = await db.appPool.query<{ status: string }>(`SELECT status FROM cloud_jobs WHERE id = 'jb'`);
+  assert.equal(jbAfter.rows[0]?.status, 'error');
 
   const audit = await runAdminCli(['quotas', 'audit'], cliEnv);
   assert.equal(audit.exitCode, 0);

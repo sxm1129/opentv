@@ -162,6 +162,7 @@ export interface CloudTenantCredential {
 export interface CloudBillingReserveInput {
   opId: string;
   jobId?: string;
+  projectId?: string;
   nodeId?: string;
   batchIdx?: number;
   callIdx: number;
@@ -169,6 +170,13 @@ export interface CloudBillingReserveInput {
   modelId: string;
   providerId: string;
   keyId?: string;
+  resolution?: string;
+  durationSec?: number;
+  quantity?: number;
+  maxInputTokens?: number;
+  maxOutputTokens?: number;
+  charCount?: number;
+  upstreamPreflightCny?: string;
   requestDigest?: string;
   metadata?: Record<string, unknown>;
 }
@@ -177,6 +185,8 @@ export interface CloudBillingReservation {
   opId: string;
   upstreamIdempotencyKey?: string;
   estimateMicro: string;
+  created?: boolean;
+  state?: string;
 }
 
 export interface CloudBillingSettleInput {

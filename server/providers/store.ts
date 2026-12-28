@@ -1,5 +1,5 @@
 import type { CloudProviderHooks, MediaOutput } from '../cloud-contracts.ts';
-import { cloudCatalogCacheKey, loadCloudProviders, saveMediaOutputIfRequested } from './cloud-hooks.ts';
+import { cloudCatalogCacheKey, loadCloudProviders, saveMediaOutputIfRequested } from './cloud-hooks.ts'; import { withCloudBilling } from './cloud-billing.ts';
 import { isAllowedProviderInMaasOnly, isMaasOnlyMode, maasOnlyBlockedProviderMessage } from '../../shared/maas-mode.ts';
 import { assertMaasAccountRouteDisabled, assertMediaCapabilityInMaasOnly, assertModelAllowedInMaasOnly, assertProviderAllowedInMaasOnly, buildProviderDefaultsList, filterProvidersForMaasOnly, maasOnlyAccountStatus } from './maas-policy.ts';
 import { configuredModelDefaults, effectiveModelDefaults, recordModelChoices } from './model-preferences.ts';
@@ -170,7 +170,7 @@ export interface TextGenerationRequest {
   responseFormat?: { type: 'json_object' | 'text' };
   onDelta?: (delta: string) => void | Promise<void>;
   onReasoningDelta?: (delta: string) => void | Promise<void>;
-  signal?: AbortSignal;
+  signal?: AbortSignal; idempotencyKey?: string;
 }
 
 export interface TextGenerationResult extends AtlasTextResponse {
@@ -2585,9 +2585,9 @@ export class ProviderService {
       if (!baseUrl) throw new MissingProviderCredentialsError('Missing text endpoint.');
       await req.authorizeText({ providerId: provider.id, baseUrl, apiKey: provider.apiKey?.trim() ?? '' });
     }
-    await req.beforeDispatch?.();
+    if (provider.kind !== 'aiapbot') await req.beforeDispatch?.();
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotText(req, model.id, provider);
+    if (provider.kind === 'aiapbot') return withCloudBilling(this.cloudHooks, { modality: 'text', modelId: model.id, providerId: provider.id, maxOutputTokens: req.maxTokens, opId: req.idempotencyKey }, async ({ upstreamIdempotencyKey, markDispatched }) => (await import('./aiapbot.ts')).runAiapbotText({ ...req, idempotencyKey: upstreamIdempotencyKey ?? req.idempotencyKey, beforeDispatch: async () => { await req.beforeDispatch?.(); markDispatched(); } }, model.id, provider), (r) => ({ metadata: r.usage ? { usage: r.usage } : undefined }));
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing. Set ATLASCLOUD_API_KEY or configure it in Settings.');
       const res = await generateAtlasText({
@@ -2677,7 +2677,7 @@ export class ProviderService {
       }
     }
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock, this.env);
+    if (provider.kind === 'aiapbot') { const effRes = this.cloudHooks?.billingHook && model.id === 'lf/minimax-h3-image-pro' ? (req.resolution?.trim().toUpperCase() === '4K' ? '4K' : '2K') : req.resolution; return req.resumeImageOrder?.taskId?.trim() ? (await import('./aiapbot.ts')).runAiapbotImage(req, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock, this.env) : withCloudBilling(this.cloudHooks, { modality: 'image', modelId: model.id, providerId: provider.id, resolution: effRes, opId: req.idempotencyKey }, async ({ upstreamIdempotencyKey, markDispatched }) => (await import('./aiapbot.ts')).runAiapbotImage({ ...req, resolution: effRes, idempotencyKey: upstreamIdempotencyKey ?? req.idempotencyKey, beforeDispatch: async () => { await req.beforeDispatch?.(); markDispatched(); } }, model.id, provider, this.aiapbotTasks, saveOutputIfRequested, this.aiapbotClock, this.env), (r) => ({ taskId: r.predictionId })); }
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       let atlasPolls = 0;
@@ -2851,7 +2851,7 @@ export class ProviderService {
     if (req.video && !(provider.kind === 'aiapbot' && req.sourceJobId?.trim())) await validateProviderMediaInput(req.video, 'video', { signal: req.signal });
     if (req.audio) await validateProviderMediaInput(req.audio, 'audio', { signal: req.signal });
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotVideo(req, model, provider, this.aiapbotTasks, saveMediaOutputIfRequested, this.env);
+    if (provider.kind === 'aiapbot') return withCloudBilling(this.cloudHooks, { modality: 'video', modelId: model.id, providerId: provider.id, resolution: req.resolution, durationSec: req.duration, opId: req.idempotencyKey }, async ({ upstreamIdempotencyKey, markDispatched }) => (await import('./aiapbot.ts')).runAiapbotVideo({ ...req, idempotencyKey: upstreamIdempotencyKey ?? req.idempotencyKey, beforeDispatch: async (...args) => { const out = await req.beforeDispatch?.(...args); markDispatched(); return out; } }, model, provider, this.aiapbotTasks, saveMediaOutputIfRequested, this.env), (r) => ({ taskId: r.predictionId }));
     if (provider.kind === 'openai-compatible' && provider.baseUrl) {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('Volcengine Ark API key is missing.');
       await req.onQueueState?.({ status: 'running', reason: 'direct' });
@@ -3013,7 +3013,7 @@ export class ProviderService {
       await req.beforeDispatch?.();
     }
 
-    if (provider.kind === 'aiapbot') return (await import('./aiapbot.ts')).runAiapbotSpeech(req, model, provider, saveOutputIfRequested, (id, msg) => new ModelUnavailableError(id, msg), this.env);
+    if (provider.kind === 'aiapbot') return withCloudBilling(this.cloudHooks, { modality: 'audio', modelId: model.id, providerId: provider.id, charCount: req.prompt.length, durationSec: req.duration, opId: req.idempotencyKey }, async ({ upstreamIdempotencyKey, markDispatched }) => (await import('./aiapbot.ts')).runAiapbotSpeech({ ...req, idempotencyKey: upstreamIdempotencyKey ?? req.idempotencyKey, beforeDispatch: async () => { await req.beforeDispatch?.(); markDispatched(); } }, model, provider, saveOutputIfRequested, (id, msg) => new ModelUnavailableError(id, msg), this.env), (r) => ({ taskId: r.predictionId }));
     if (provider.kind === 'atlascloud') {
       if (!provider.apiKey?.trim()) throw new MissingProviderCredentialsError('AtlasCloud API key is missing.');
       const res = await generateAtlasAudio({
@@ -3329,7 +3329,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
       temperature?: number;
       maxTokens?: number;
       responseFormatJson?: boolean;
-      signal?: AbortSignal;
+      signal?: AbortSignal; idempotencyKey?: string;
     }) {
       const messages: ChatMessage[] = [];
       if (input.systemPrompt?.trim()) {
@@ -3343,7 +3343,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         conversationKey: input.conversationKey,
         messages,
         temperature: input.temperature,
-        maxTokens: input.maxTokens,
+        maxTokens: input.maxTokens, idempotencyKey: input.idempotencyKey,
         signal: input.signal,
         ...(input.responseFormatJson ? { responseFormat: { type: 'json_object' } } : {}),
       });

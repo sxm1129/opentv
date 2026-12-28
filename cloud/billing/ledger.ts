@@ -30,6 +30,7 @@ export interface ReserveOperationInput {
   requestDigest: string;
   upstreamIdempotencyKey: string;
   quote: BillingQuote;
+  ensureDirectJob?: { userId: string; projectId?: string };
   now?: Date;
 }
 
@@ -164,6 +165,15 @@ export class QuotaLedger {
       }
       if (state.held + state.charged + estimate > state.dailyLimit) {
         throw new QuotaError(402, 'DAILY_QUOTA_EXCEEDED', 'Daily workspace spending limit reached');
+      }
+      if (input.ensureDirectJob) {
+        // Insert synthetic direct cloud_jobs row inside the same TX so 402/conflict rolls it back atomically.
+        await client.query(
+          `INSERT INTO cloud_jobs (id, workspace_id, user_id, project_id, job_kind, resource_class, status, submission_key, request_digest, job_json)
+           VALUES ($1, $2, $3, $4, 'direct', 'remote', 'running', $1, $5, '{}'::jsonb)
+           ON CONFLICT (workspace_id, id) DO NOTHING`,
+          [input.jobId, input.workspaceId, input.ensureDirectJob.userId, input.ensureDirectJob.projectId?.trim() || 'direct', input.requestDigest],
+        );
       }
 
       const nextBalance = state.balance - estimate;

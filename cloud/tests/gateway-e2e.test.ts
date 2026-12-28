@@ -208,7 +208,7 @@ test('cloud gateway enforces auth, CSRF, route policy, tenant isolation, SSE rev
     const csrf = cookies.get('opentv_csrf');
     assert.ok(csrf);
 
-    const otpRes = await rawHttp(`${baseUrl}/auth/otp`, {
+    const badOtp = await rawHttp(`${baseUrl}/auth/otp`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -217,6 +217,19 @@ test('cloud gateway enforces auth, CSRF, route policy, tenant isolation, SSE rev
         'X-CSRF-Token': csrf,
       },
       body: JSON.stringify({ email, csrf }),
+    });
+    assert.equal(badOtp.status, 400);
+    assert.equal(JSON.parse(badOtp.body).code, 'INVITE_INVALID');
+
+    const otpRes = await rawHttp(`${baseUrl}/auth/otp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Cookie: cookieHeader(cookies),
+        'X-CSRF-Token': csrf,
+      },
+      body: JSON.stringify({ email, inviteCode, csrf }),
     });
     assert.equal(otpRes.status, 200);
     const otpCode = otps.get(email.toLowerCase());
@@ -302,16 +315,25 @@ test('cloud gateway enforces auth, CSRF, route policy, tenant isolation, SSE rev
 
   const rootDirRes = await rawHttp(`${baseUrl}/api/projects`, {
     method: 'POST',
-    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin },
+    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin, 'X-CSRF-Token': userA.csrfToken },
     body: JSON.stringify({ name: 'Escape', rootDir: '/tmp' }),
   });
   assert.equal(rootDirRes.status, 403);
   assert.equal(JSON.parse(rootDirRes.body).code, 'root_dir_forbidden');
 
+  // 4a. Mutating /api/* write without X-CSRF-Token is rejected with 403 CSRF_INVALID (2:A)
+  const noCsrfRes = await rawHttp(`${baseUrl}/api/projects`, {
+    method: 'POST',
+    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin },
+    body: JSON.stringify({ name: 'No CSRF' }),
+  });
+  assert.equal(noCsrfRes.status, 403);
+  assert.equal(JSON.parse(noCsrfRes.body).code, 'CSRF_INVALID');
+
   // 4b. Oversized JSON POST /api/projects is rejected with 413 before buffering whole body
   const bigJsonRes = await rawHttp(`${baseUrl}/api/projects`, {
     method: 'POST',
-    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin },
+    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin, 'X-CSRF-Token': userA.csrfToken },
     body: JSON.stringify({ name: 'Big', pad: 'x'.repeat(70 * 1024) }),
   });
   assert.equal(bigJsonRes.status, 413);
@@ -320,7 +342,7 @@ test('cloud gateway enforces auth, CSRF, route policy, tenant isolation, SSE rev
   // 4c. Encoded authenticated bypasses rejected
   const encRootDir = await rawHttp(`${baseUrl}/api/proj%65cts`, {
     method: 'POST',
-    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin },
+    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin, 'X-CSRF-Token': userA.csrfToken },
     body: JSON.stringify({ name: 'Bypass', rootDir: '/tmp' }),
   });
   assert.equal(encRootDir.status, 404);
@@ -336,11 +358,19 @@ test('cloud gateway enforces auth, CSRF, route policy, tenant isolation, SSE rev
   // 5. Tenant boundary: User A creates project, User B gets 404 everywhere
   const created = await rawHttp(`${baseUrl}/api/projects`, {
     method: 'POST',
-    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin },
+    headers: { Cookie: userA.cookie, 'Content-Type': 'application/json', Origin: config.publicOrigin, 'X-CSRF-Token': userA.csrfToken },
     body: JSON.stringify({ name: 'Alice Private Film' }),
   });
   assert.equal(created.status, 201, created.body);
   const projectId = JSON.parse(created.body).project.id as string;
+
+  // 5b. GET /api/cloud/ledger returns workspace-isolated quota, storage, and entries (3:A)
+  const ledgerRes = await rawHttp(`${baseUrl}/api/cloud/ledger`, { headers: { Cookie: userA.cookie } });
+  assert.equal(ledgerRes.status, 200);
+  const ledgerJson = JSON.parse(ledgerRes.body);
+  assert.equal(ledgerJson.quota.balanceMicro, '50000000');
+  assert.ok(Array.isArray(ledgerJson.entries));
+  assert.ok(ledgerJson.storage && typeof ledgerJson.storage.usedBytes === 'string');
 
   const listB = await rawHttp(`${baseUrl}/api/projects`, { headers: { Cookie: userB.cookie } });
   assert.equal(listB.status, 200);

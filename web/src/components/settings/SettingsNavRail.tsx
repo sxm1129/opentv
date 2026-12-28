@@ -18,6 +18,7 @@ import RiUserLine from 'open-design-ui/icons/user-line';
 import { Button } from 'open-design-ui/button';
 import { Menu } from 'open-design-ui/menu';
 import { isCloudDomMarker } from '../../api/transport';
+import { cloudCopy } from '../../i18n/cloud';
 import { maasCopy } from '../../i18n/maas';
 import { settingsNavFor } from '../../i18n/settings-nav';
 import { isMaasOnly, useAppStore, type SettingsSection } from '../../store/useAppStore';
@@ -88,8 +89,10 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
   const [navSearch, setNavSearch] = useState('');
   const navSearchInputRef = useRef<HTMLInputElement | null>(null);
   const navItems = useMemo(
-    () => (maasOnly ? { ...t.nav.items, account: mc.accountTitle, usage: mc.usageTitle } : t.nav.items),
-    [t, maasOnly, mc],
+    () => isCloudDomMarker()
+      ? { ...t.nav.items, usage: cloudCopy(locale).workspaceQuotaNav }
+      : maasOnly ? { ...t.nav.items, account: mc.accountTitle, usage: mc.usageTitle } : t.nav.items,
+    [t, maasOnly, mc, locale],
   );
 
   const filteredGroups = useMemo(() => {
@@ -97,7 +100,7 @@ export function SettingsNavRail({ windowsUpdates, section, onSelectSection, onCl
     const groups = (voiceEnabled ? NAV_GROUPS : NAV_GROUPS.map(group => ({
       ...group, items: group.items.filter(item => item.id !== 'openskydive'),
     }))).map(group => isCloudDomMarker()
-      ? { ...group, items: group.items.filter(item => !['account', 'usage', 'local-h3', 'openskydive', 'local', 'mcp'].includes(item.id)) }
+      ? { ...group, items: group.items.filter(item => !['account', 'local-h3', 'openskydive', 'local', 'mcp'].includes(item.id)) }
       : group);
     if (!q) return groups;
     return groups.map((g) => {

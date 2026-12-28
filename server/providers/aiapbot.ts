@@ -355,7 +355,9 @@ export async function generateAiapbotVideo(
         : '';
       submit = async () => {
         const response = await request(`${baseUrl}/video/generations`, {
-          method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: JSON.stringify(payload), signal: submitSignal(options.clock),
+          method: 'POST',
+          headers: { ...aiapbotHeaders(req.apiKey, true), ...(req.idempotencyKey?.trim() ? { 'Idempotency-Key': req.idempotencyKey.trim() } : {}) },
+          body: JSON.stringify(payload), signal: submitSignal(options.clock),
         });
         const body = await readJson(response, req.apiKey, req.prompt);
         if (!response.ok) throw httpError(response.status, body, req.apiKey, req.prompt);
@@ -512,7 +514,11 @@ export async function generateAiapbotImage(
       });
     }
     const submit = async (): Promise<AiapbotImageSubmit> => {
-      const response = await request(`${baseUrl}/images/generations`, { method: 'POST', headers: aiapbotHeaders(req.apiKey, true), body: payload, signal: submitSignal(options.clock) });
+      const response = await request(`${baseUrl}/images/generations`, {
+        method: 'POST',
+        headers: { ...aiapbotHeaders(req.apiKey, true), ...(req.idempotencyKey?.trim() ? { 'Idempotency-Key': req.idempotencyKey.trim() } : {}) },
+        body: payload, signal: submitSignal(options.clock),
+      });
       const body = await readJson(response, req.apiKey, req.prompt);
       if (!response.ok) throw httpError(response.status, body, req.apiKey, req.prompt);
       return { id: readId(body) || undefined, body };
@@ -628,6 +634,9 @@ export async function generateAiapbotText(
   const model = runtimeModel(req.model, 'text', options.manifest);
   if (!model) throw new Error(`${req.model} is not an Aiapbot text model.`);
   const baseUrl = assertAiapbotBaseUrl(req.baseUrl);
+  req.signal?.throwIfAborted();
+  await req.beforeDispatch?.();
+  req.signal?.throwIfAborted();
   const request = options.request ?? fetch;
   const textOptions: CompatibleTextOptions = {
     redirect: req.authorizeText ? 'error' : undefined,
@@ -641,6 +650,7 @@ export async function generateAiapbotText(
     onDelta: req.onDelta,
     onReasoningDelta: req.onReasoningDelta,
     signal: req.signal,
+    ...(req.idempotencyKey?.trim() ? { headers: { 'Idempotency-Key': req.idempotencyKey.trim() } } : {}),
     httpError: (status, body) => httpError(status, body, req.apiKey),
   };
   return generateCompatibleText(textOptions, request);

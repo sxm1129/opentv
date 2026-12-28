@@ -124,7 +124,7 @@ export async function generateAiapbotSpeech(
   signal.throwIfAborted();
   const response = await request(`${baseUrl}/audio/speech`, {
     method: 'POST',
-    headers: aiapbotHeaders(req.apiKey, true),
+    headers: { ...aiapbotHeaders(req.apiKey, true), ...(req.idempotencyKey?.trim() ? { 'Idempotency-Key': req.idempotencyKey.trim() } : {}) },
     body: JSON.stringify({
       model: model.id,
       input: req.prompt,
@@ -171,7 +171,7 @@ export async function generateAiapbotMusicOrSfx(
   signal.throwIfAborted();
   const response = await request(`${baseUrl}${endpoint}`, {
     method: 'POST',
-    headers: aiapbotHeaders(req.apiKey, true),
+    headers: { ...aiapbotHeaders(req.apiKey, true), ...(req.idempotencyKey?.trim() ? { 'Idempotency-Key': req.idempotencyKey.trim() } : {}) },
     body: JSON.stringify({
       model: model.id,
       prompt,

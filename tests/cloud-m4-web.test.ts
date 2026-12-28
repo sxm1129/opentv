@@ -327,3 +327,23 @@ test('clearCloudLocalDrafts clears account-bound shared-browser keys', async () 
   assert.equal(store.has('od.opentv.v1.defaultModel.video'), false);
   assert.equal(store.get('unrelated_key'), 'keep');
 });
+
+test('apiFetch attaches X-CSRF-Token on mutating cloud requests when set', async () => {
+  const { apiFetch, setCloudCsrfToken, resetCloudAuthRedirectForTest } = await import('../web/src/api/transport.ts');
+  resetCloudAuthRedirectForTest();
+  setCloudCsrfToken('csrf-tok-99');
+  let sentPostCsrf: string | null = null;
+  let sentGetCsrf: string | null = null;
+  await withDomCloudMarker(true, async () => {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      if (init?.method === 'POST') sentPostCsrf = h.get('x-csrf-token');
+      else sentGetCsrf = h.get('x-csrf-token');
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    await apiFetch('/projects', { method: 'POST', body: '{}' });
+    await apiFetch('/projects');
+  });
+  assert.equal(sentPostCsrf, 'csrf-tok-99');
+  assert.equal(sentGetCsrf, null);
+});
