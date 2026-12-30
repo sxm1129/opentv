@@ -31,6 +31,12 @@ import {
   normalizeOpenTvToolName,
 } from '../../shared/agent-utils.ts';
 import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
+import {
+  CappedTextBuffer,
+  DEFAULT_CLI_MAX_TOTAL_BYTES,
+  createCliTurnGuard,
+  type CliProcessOptions,
+} from './cli-process.ts';
 import { dshFailure, dshTextFailure } from './dsh-errors.ts';
 import { DshTurn } from './dsh-turn.ts';
 import { buildDshHeadlessArgs } from './dsh-recovery.ts';
@@ -282,7 +288,7 @@ export async function runCodexTurnAdapter(opts: {
   localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   let appServerStartedTurn = false;
   try {
@@ -314,7 +320,7 @@ async function runCodexAppServerTurn(
     localImagePaths?: string[];
     signal: AbortSignal;
     callbacks: ProviderAdapterCallbacks;
-  },
+  } & CliProcessOptions,
   onTurnStarted: () => void,
 ): Promise<void> {
   const isPlan = opts.mode === 'plan';
@@ -334,7 +340,6 @@ async function runCodexAppServerTurn(
       command.spawnOptions,
     );
 
-    let settled = false;
     let stderr = '';
     let reqCounter = 1;
     let activeThreadId = opts.threadId;
@@ -357,35 +362,33 @@ async function runCodexAppServerTurn(
       await opts.callbacks.onStatus(phase, label, activeToolName);
     };
 
-    const cleanup = () => {
-      opts.signal.removeEventListener('abort', onAbort);
-      for (const entry of pending.values()) clearTimeout(entry.timer);
-      pending.clear();
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-    };
-
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve();
-    };
-
     const sendRaw = (payload: Record<string, unknown>) => {
       if (child.killed || !child.stdin.writable) return;
       child.stdin.write(`${JSON.stringify(payload)}\n`);
     };
+
+    const guard = createCliTurnGuard({
+      ...opts,
+      child,
+      label: 'Codex app-server',
+      stopFn: stopChild,
+      resolve,
+      reject,
+      onAbort: () => {
+        if (activeThreadId && activeTurnId) {
+          sendRaw({
+            jsonrpc: '2.0',
+            id: reqCounter++,
+            method: 'turn/interrupt',
+            params: { threadId: activeThreadId, turnId: activeTurnId },
+          });
+        }
+      },
+      onCleanup: () => {
+        for (const entry of pending.values()) clearTimeout(entry.timer);
+        pending.clear();
+      },
+    });
 
     const request = (method: string, params: Record<string, unknown>, timeoutMs = 45_000): Promise<any> => {
       return new Promise((res, rej) => {
@@ -399,26 +402,14 @@ async function runCodexAppServerTurn(
       });
     };
 
-    const onAbort = () => {
-      if (activeThreadId && activeTurnId) {
-        sendRaw({
-          jsonrpc: '2.0',
-          id: reqCounter++,
-          method: 'turn/interrupt',
-          params: { threadId: activeThreadId, turnId: activeTurnId },
-        });
-      }
-      fail(new Error('Agent conversation stopped'));
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
-
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
+      guard.touch();
       stderr = (stderr + chunk).slice(-8000);
     });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    let queue: Promise<unknown> = Promise.resolve();
+    guard.attachReadline(rl);
 
     const handleNotification = async (msg: any) => {
       const { method, params: p = {}, id } = msg;
@@ -679,10 +670,10 @@ async function runCodexAppServerTurn(
       if (method === 'turn/completed') {
         const turnErr = p.turn?.error?.message || (typeof p.error === 'string' ? p.error : undefined);
         if (turnErr || p.turn?.status === 'failed') {
-          fail(new Error(codexNeedsLogin(turnErr) ? CODEX_LOGIN_REQUIRED : turnErr || 'Codex turn failed'));
+          guard.fail(new Error(codexNeedsLogin(turnErr) ? CODEX_LOGIN_REQUIRED : turnErr || 'Codex turn failed'));
           return;
         }
-        finish();
+        guard.succeed();
       }
     };
 
@@ -706,17 +697,17 @@ async function runCodexAppServerTurn(
         }
         return;
       }
-      queue = queue
-        .then(() => handleNotification(msg))
-        .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+      guard.enqueue(() => handleNotification(msg));
+    });
+    child.stdout.on('data', (chunk: string | Buffer) => {
+      guard.trackStdout(chunk);
     });
 
-    child.once('error', (err) => fail(err));
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code, exitSignal) => {
-      void queue.then(() => {
-        if (settled) return;
+      guard.onClose(() => {
         const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-        fail(agentExitError(msg || `Codex app-server exited (${code ?? 'signal'})`, code, exitSignal));
+        guard.fail(agentExitError(msg || `Codex app-server exited (${code ?? 'signal'})`, code, exitSignal), false);
       });
     });
 
@@ -767,7 +758,7 @@ async function runCodexAppServerTurn(
 
       opts.callbacks.onReady?.({
         steer: async (steerText: string) => {
-          if (!activeThreadId || !activeTurnId || settled) {
+          if (!activeThreadId || !activeTurnId || guard.settled) {
             throw new Error('Codex turn is not active for steering');
           }
           await request('turn/steer', {
@@ -797,7 +788,7 @@ async function runCodexAppServerTurn(
       if (typeof turnRes?.turn?.id === 'string') {
         activeTurnId = turnRes.turn.id;
       }
-    })().catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+    })().catch((err) => guard.fail(err instanceof Error ? err : new Error(String(err))));
   });
 }
 
@@ -815,7 +806,7 @@ async function runCodexExecJsonTurn(opts: {
   localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   const isPlan = opts.mode === 'plan';
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const mcpArgs = codexMcpArgs(opts.mcpUrl, isPlan);
@@ -873,34 +864,22 @@ async function runCodexExecJsonTurn(opts: {
       }),
       command.spawnOptions,
     );
-    let settled = false;
     let stderr = '';
     let turnFailed = false;
     let loginRequired = false;
     const msgId = randomUUID();
     let finalText = '';
     const toolStartedAt = new Map<string, number>();
-
-    const onAbort = () => {
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-      if (!settled) {
-        settled = true;
-        reject(new Error('Agent conversation stopped'));
-      }
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const guard = createCliTurnGuard({ ...opts, child, label: 'Codex', stopFn: stopChild, resolve, reject });
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (c: string) => {
+      guard.touch();
       stderr = (stderr + c).slice(-8000);
     });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    let queue: Promise<unknown> = Promise.resolve();
+    guard.attachReadline(rl);
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
@@ -911,7 +890,7 @@ async function runCodexExecJsonTurn(opts: {
       } catch {
         return;
       }
-      queue = queue.then(async () => {
+      guard.enqueue(async () => {
         // Only protocol failures describe the session. Tool output and replies
         // may quote login errors from unrelated programs.
         if (ev.type === 'turn.failed' || ev.type === 'error') {
@@ -981,28 +960,22 @@ async function runCodexExecJsonTurn(opts: {
         }
       });
     });
-
-    child.once('error', (err) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
+    child.stdout.on('data', (chunk: string | Buffer) => {
+      guard.trackStdout(chunk);
     });
+
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      void queue.then(() => {
-        if (settled) return;
-        settled = true;
+      guard.onClose(() => {
         if (turnFailed || (code && !finalText.trim())) {
           if (loginRequired || codexNeedsLogin(stderr)) {
-            reject(agentExitError(CODEX_LOGIN_REQUIRED, code));
+            guard.fail(agentExitError(CODEX_LOGIN_REQUIRED, code), false);
             return;
           }
           const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          reject(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${code})`), code));
+          guard.fail(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${code})`), code), false);
         } else {
-          resolve();
+          guard.succeed(false);
         }
       });
     });
@@ -1030,7 +1003,7 @@ export async function runClaudeStreamAdapter(opts: {
   localImagePaths?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   const isPlan = opts.mode === 'plan';
   const effectiveMcpUrl = isPlan ? undefined : opts.mcpUrl;
@@ -1077,31 +1050,19 @@ export async function runClaudeStreamAdapter(opts: {
           }),
           command.spawnOptions,
         );
-        let settled = false;
         let stderr = '';
         let currentMsgId = randomUUID();
         let currentReasoningId = `reasoning:${randomUUID()}`;
-
-        const onAbort = () => {
-          try {
-            void stopChild(child);
-          } catch {
-            // ignore
-          }
-          if (!settled) {
-            settled = true;
-            reject(new Error('Agent conversation stopped'));
-          }
-        };
-        opts.signal.addEventListener('abort', onAbort, { once: true });
+        const guard = createCliTurnGuard({ ...opts, child, label: 'Claude Code', stopFn: stopChild, resolve, reject });
 
         child.stderr.setEncoding('utf8');
         child.stderr.on('data', (c: string) => {
+          guard.touch();
           stderr = (stderr + c).slice(-8000);
         });
 
         const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-        let queue: Promise<unknown> = Promise.resolve();
+        guard.attachReadline(rl);
 
         const finalizeThinking = async () => {
           const entry = activeThinkingById.get(currentReasoningId);
@@ -1125,8 +1086,7 @@ export async function runClaudeStreamAdapter(opts: {
           } catch {
             return;
           }
-          queue = queue
-            .then(async () => {
+          guard.enqueue(async () => {
               if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.session_id === 'string') {
                 await opts.callbacks.onThreadId(ev.session_id);
                 if (typeof ev.model === 'string') await opts.callbacks.onModelResolved?.(ev.model);
@@ -1244,32 +1204,20 @@ export async function runClaudeStreamAdapter(opts: {
                   await opts.callbacks.onMessageComplete(currentMsgId, ev.result.trim(), 'final_answer');
                 }
               }
-            })
-            .catch((err) => {
-              if (!settled) {
-                settled = true;
-                reject(err instanceof Error ? err : new Error(String(err)));
-              }
             });
         });
-
-        child.once('error', (err) => {
-          opts.signal.removeEventListener('abort', onAbort);
-          if (!settled) {
-            settled = true;
-            reject(err);
-          }
+        child.stdout.on('data', (chunk: string | Buffer) => {
+          guard.trackStdout(chunk);
         });
+
+        child.once('error', (err) => guard.fail(err));
         child.once('close', (code) => {
-          opts.signal.removeEventListener('abort', onAbort);
-          void queue.then(() => {
-            if (settled) return;
-            settled = true;
+          guard.onClose(() => {
             if (code && code !== 0 && !sawProgress) {
               const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-              reject(agentExitError(msg || `Claude Code exited (${code})`, code));
+              guard.fail(agentExitError(msg || `Claude Code exited (${code})`, code), false);
             } else {
-              resolve();
+              guard.succeed(false);
             }
           });
         });
@@ -1369,7 +1317,7 @@ export async function runAcpAdapter(opts: {
   mcpServers: AcpMcpServerEntry[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   let effectiveBin = opts.bin;
   if (opts.agentDef.acpBin && opts.agentDef.acpBin !== opts.agentDef.bin) {
@@ -1398,7 +1346,6 @@ export async function runAcpAdapter(opts: {
       command.spawnOptions,
     );
 
-    let settled = false;
     let stderr = '';
     let reqId = 1;
     let acpSessionId: string | null = null;
@@ -1414,35 +1361,31 @@ export async function runAcpAdapter(opts: {
       { resolve: (val: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
     >();
 
-    const cleanup = () => {
-      opts.signal.removeEventListener('abort', onAbort);
-      for (const entry of pending.values()) clearTimeout(entry.timer);
-      pending.clear();
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-    };
-
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(promptStarted ? err : new AcpBootstrapError(err));
-    };
-
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve();
-    };
-
     const sendRaw = (payload: Record<string, unknown>) => {
       if (child.killed || !child.stdin.writable) return;
       child.stdin.write(`${JSON.stringify(payload)}\n`);
     };
+
+    const guard = createCliTurnGuard({
+      ...opts,
+      idleTimeoutMs: opts.idleTimeoutMs ?? ACP_PROMPT_IDLE_TIMEOUT_MS,
+      maxTimeoutMs: opts.maxTimeoutMs ?? ACP_PROMPT_MAX_TIMEOUT_MS,
+      child,
+      label: `${opts.agentDef.label} ACP`,
+      stopFn: stopChild,
+      resolve,
+      reject,
+      transformError: (err) => (promptStarted ? err : new AcpBootstrapError(err)),
+      onAbort: () => {
+        if (acpSessionId) {
+          sendRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: acpSessionId } });
+        }
+      },
+      onCleanup: () => {
+        for (const entry of pending.values()) clearTimeout(entry.timer);
+        pending.clear();
+      },
+    });
 
     const request = (method: string, params: Record<string, unknown>, timeoutMs = 45_000): Promise<any> => {
       return new Promise((res, rej) => {
@@ -1455,14 +1398,6 @@ export async function runAcpAdapter(opts: {
         sendRaw({ jsonrpc: '2.0', id, method, params });
       });
     };
-
-    const onAbort = () => {
-      if (acpSessionId) {
-        sendRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: acpSessionId } });
-      }
-      fail(new Error('Agent conversation stopped'));
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
 
     const finalizeReasoning = async () => {
       if (reasoningText.trim()) {
@@ -1588,11 +1523,12 @@ export async function runAcpAdapter(opts: {
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (c: string) => {
+      guard.touch();
       stderr = (stderr + c).slice(-8000);
     });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    let queue: Promise<unknown> = Promise.resolve();
+    guard.attachReadline(rl);
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
@@ -1604,9 +1540,7 @@ export async function runAcpAdapter(opts: {
         return;
       }
       if (msg.method && msg.id !== undefined) {
-        queue = queue
-          .then(() => handleServerRequest(msg))
-          .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+        guard.enqueue(() => handleServerRequest(msg));
       } else if (msg.id !== undefined && pending.has(msg.id)) {
         const entry = pending.get(msg.id)!;
         pending.delete(msg.id);
@@ -1617,18 +1551,18 @@ export async function runAcpAdapter(opts: {
           entry.resolve(msg.result);
         }
       } else if (msg.method === 'session/update' && msg.params?.update) {
-        queue = queue
-          .then(() => handleSessionUpdate(msg.params.update))
-          .catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+        guard.enqueue(() => handleSessionUpdate(msg.params.update));
       }
     });
+    child.stdout.on('data', (chunk: string | Buffer) => {
+      guard.trackStdout(chunk);
+    });
 
-    child.once('error', (err) => fail(err));
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code, exitSignal) => {
-      void queue.then(() => {
-        if (settled) return;
+      guard.onClose(() => {
         const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-        fail(agentExitError(msg || `${opts.agentDef.label} ACP exited (${code ?? 'signal'})`, code, exitSignal));
+        guard.fail(agentExitError(msg || `${opts.agentDef.label} ACP exited (${code ?? 'signal'})`, code, exitSignal), false);
       });
     });
 
@@ -1659,7 +1593,7 @@ export async function runAcpAdapter(opts: {
           }
         } finally {
           // Drain queued replay notifications before allowing live updates through.
-          await queue.catch(() => {});
+          await guard.waitQueue();
           replaySuppress = false;
         }
       }
@@ -1743,16 +1677,17 @@ export async function runAcpAdapter(opts: {
           sessionId: acpSessionId,
           prompt: [{ type: 'text', text: fullText }],
         },
-        ACP_PROMPT_MAX_TIMEOUT_MS,
+        opts.maxTimeoutMs ?? ACP_PROMPT_MAX_TIMEOUT_MS,
       );
       // Drain all queued session/update notifications before finalizing text and closing the child.
-      await queue.catch(() => {});
+      await guard.waitQueue();
+      if (guard.settled) return;
       await finalizeReasoning();
       const usage = normalizeUsage(promptRes?.usage);
       if (usage) await opts.callbacks.onUsageUpdate(usage);
       if (msgText.trim()) await opts.callbacks.onMessageComplete(msgId, msgText, 'final_answer');
-      finish();
-    })().catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+      guard.succeed();
+    })().catch((err) => guard.fail(err instanceof Error ? err : new Error(String(err))));
   });
 }
 
@@ -1772,7 +1707,7 @@ export async function runAgyStreamJsonAdapter(opts: {
   permissionMode: AgentPermissionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const args = [
@@ -1799,39 +1734,27 @@ export async function runAgyStreamJsonAdapter(opts: {
       }),
       command.spawnOptions,
     );
-    let settled = false;
     let stderr = '';
     const msgId = randomUUID();
     let streamedText = '';
     let resultError: string | undefined;
     const activeTools = new Map<string, { event: AgentToolEvent; args: Record<string, unknown>; startedAt: number }>();
-
-    const onAbort = () => {
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-      if (!settled) {
-        settled = true;
-        reject(new Error('Agent conversation stopped'));
-      }
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const guard = createCliTurnGuard({ ...opts, child, label: 'Antigravity', stopFn: stopChild, resolve, reject });
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (c: string) => {
+      guard.touch();
       stderr = (stderr + c).slice(0, 8000);
     });
 
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    let queue: Promise<unknown> = Promise.resolve();
+    guard.attachReadline(rl);
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
       if (!trimmed.startsWith('{')) {
-        queue = queue.then(async () => {
+        guard.enqueue(async () => {
           streamedText += `${trimmed}\n`;
           await opts.callbacks.onStatus('streaming');
           await opts.callbacks.onMessageDelta(msgId, `${trimmed}\n`);
@@ -1844,7 +1767,7 @@ export async function runAgyStreamJsonAdapter(opts: {
       } catch {
         return;
       }
-      queue = queue.then(async () => {
+      guard.enqueue(async () => {
         // agy stream-json delivers one terminal result per input line. Keep
         // accepting the message/tool events from earlier CLI versions below.
         if (ev.event === 'result' && ev.result) {
@@ -1904,19 +1827,13 @@ export async function runAgyStreamJsonAdapter(opts: {
         }
       });
     });
-
-    child.once('error', (err) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
+    child.stdout.on('data', (chunk: string | Buffer) => {
+      guard.trackStdout(chunk);
     });
+
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code, exitSignal) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      void queue.then(async () => {
-        if (settled) return;
-        settled = true;
+      guard.onClose(async () => {
         if (code !== 0 || resultError !== undefined) {
           // Help text can end in a list of subcommands. Only surface known
           // launch errors from result.error, which can contain private data.
@@ -1925,13 +1842,13 @@ export async function runAgyStreamJsonAdapter(opts: {
           const msg = cause?.[0] ?? (resultError === undefined
             ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' '))
             : 'reported a failed turn.');
-          reject(agentExitError(`Antigravity ${msg || `exited (${exitSignal ?? code})`}`, code, exitSignal));
+          guard.fail(agentExitError(`Antigravity ${msg || `exited (${exitSignal ?? code})`}`, code, exitSignal), false);
           return;
         }
         if (streamedText.trim()) {
           await opts.callbacks.onMessageComplete(msgId, streamedText.trim(), 'final_answer');
         }
-        resolve();
+        guard.succeed(false);
       });
     });
     child.stdin.on('error', () => {});
@@ -1954,7 +1871,7 @@ export async function runPiRpcAdapter(opts: {
   mode?: AgentExecutionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   const args = [
     '--mode',
@@ -1978,40 +1895,33 @@ export async function runPiRpcAdapter(opts: {
       }),
       command.spawnOptions,
     );
-    let settled = false;
     let stderr = '';
     const msgId = randomUUID();
     let msgText = '';
     const toolsById = new Map<string, { event: AgentToolEvent; startedAt: number; args: Record<string, unknown> }>();
-
-    const finish = (err?: Error) => {
-      if (settled) return;
-      settled = true;
-      opts.signal.removeEventListener('abort', onAbort);
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-      if (err) reject(err);
-      else resolve();
-    };
-    const onAbort = () => {
-      try {
-        child.stdin.write(`${JSON.stringify({ id: 'abort-1', type: 'abort' })}\n`);
-      } catch {
-        // ignore
-      }
-      finish(new Error('Agent conversation stopped'));
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const guard = createCliTurnGuard({
+      ...opts,
+      child,
+      label: 'Pi',
+      stopFn: stopChild,
+      resolve,
+      reject,
+      onAbort: () => {
+        try {
+          child.stdin.write(`${JSON.stringify({ id: 'abort-1', type: 'abort' })}\n`);
+        } catch {
+          // fail-open: stdin may already be closed before abort
+        }
+      },
+    });
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
+      guard.touch();
       stderr = (stderr + chunk).slice(-8000);
     });
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-    let queue: Promise<unknown> = Promise.resolve();
+    guard.attachReadline(rl);
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
@@ -2022,8 +1932,7 @@ export async function runPiRpcAdapter(opts: {
       } catch {
         return;
       }
-      queue = queue
-        .then(async () => {
+      guard.enqueue(async () => {
           if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
             const delta = String(ev.assistantMessageEvent.delta ?? '');
             msgText += delta;
@@ -2060,25 +1969,24 @@ export async function runPiRpcAdapter(opts: {
           } else if (ev.type === 'agent_end' || (ev.type === 'response' && ev.command === 'prompt' && ev.success === false)) {
             if (ev.success === false) throw new Error(ev.error || 'Pi agent failed');
             if (msgText) await opts.callbacks.onMessageComplete(msgId, msgText, 'final_answer');
-            finish();
+            guard.succeed();
           }
-        })
-        .catch((err) => finish(err instanceof Error ? err : new Error(String(err))));
+        });
+    });
+    child.stdout.on('data', (chunk: string | Buffer) => {
+      guard.trackStdout(chunk);
     });
 
-    child.once('error', finish);
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code) => {
-      void queue.then(() => {
-        if (settled) return;
+      guard.onClose(async () => {
         if (code && code !== 0 && !msgText.trim()) {
           const detail = stderr ? redactDiagnostic(stderr) : '';
-          finish(agentExitError(detail || `Pi exited (${code})`, code));
-        } else {
-          void Promise.resolve(msgText ? opts.callbacks.onMessageComplete(msgId, msgText, 'final_answer') : undefined).then(
-            () => finish(),
-            finish,
-          );
+          guard.fail(agentExitError(detail || `Pi exited (${code})`, code), false);
+          return;
         }
+        if (msgText) await opts.callbacks.onMessageComplete(msgId, msgText, 'final_answer');
+        guard.succeed(false);
       });
     });
 
@@ -2101,7 +2009,7 @@ export async function runDshHeadlessAdapter(opts: {
   mode?: AgentExecutionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const args = buildDshHeadlessArgs({
@@ -2129,64 +2037,63 @@ export async function runDshHeadlessAdapter(opts: {
       }),
       command.spawnOptions,
     );
-    let buf = '';
     let fullText = '';
+    const maxTotalBytes = opts.maxOutputBytes ?? DEFAULT_CLI_MAX_TOTAL_BYTES;
+    const fullTextCap = new CappedTextBuffer({ maxTotalBytes, maxLineBytes: maxTotalBytes });
     const dsh = new DshTurn();
-    let settled = false;
-
-    const onAbort = () => {
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-      if (!settled) {
-        settled = true;
-        reject(new Error('Agent conversation stopped'));
-      }
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const guard = createCliTurnGuard({ ...opts, child, label: 'DeepSeek Harness (dsh)', stopFn: stopChild, resolve, reject });
 
     const handleLine = (line: string) => {
+      if (guard.settled) return;
       const parsed = dsh.line(line);
       if (parsed.kind === 'delta' && parsed.text) {
-        if (parsed.snapshot && fullText.trimEnd() === parsed.text.trimEnd()) return;
-        fullText += parsed.text;
-        void opts.callbacks.onStatus('streaming');
-        void opts.callbacks.onMessageDelta(msgId, parsed.text);
+        const deltaText = parsed.text;
+        if (parsed.snapshot && fullText.trimEnd() === deltaText.trimEnd()) return;
+        try {
+          fullTextCap.track(deltaText);
+        } catch (err) {
+          guard.fail(err instanceof Error ? err : new Error(String(err)), true);
+          return;
+        }
+        fullText += deltaText;
+        guard.enqueue(async () => {
+          await opts.callbacks.onStatus('streaming');
+          await opts.callbacks.onMessageDelta(msgId, deltaText);
+        });
       }
     };
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      if (settled) return;
-      buf += chunk;
-      const lines = buf.split(/\r?\n/);
-      buf = lines.pop() ?? '';
+      const lines = guard.readLines(chunk);
+      if (!lines) return;
       for (const line of lines) handleLine(line);
     });
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk: string) => dsh.stderr(chunk));
-    child.once('error', () => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (!settled) {
-        settled = true;
-        reject(dshFailure('launch_error', 'Could not launch the DSH CLI.'));
-      }
+    child.stderr.on('data', (chunk: string) => {
+      guard.touch();
+      dsh.stderr(chunk);
     });
+    child.once('error', () => guard.fail(dshFailure('launch_error', 'Could not launch the DSH CLI.')));
     child.once('close', (code) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (settled) return;
-      if (buf.trim()) handleLine(buf);
-      settled = true;
-      if (opts.signal.aborted) return reject(opts.signal.reason);
-      const hasText = Boolean(fullText.trim());
-      const reason = dsh.failure(code, hasText, false);
-      if (reason) return reject(dshTextFailure(reason, hasText));
-      fullText = dsh.answer(fullText);
-      void Promise.resolve(
-        fullText.trim() ? opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer') : undefined,
-      ).then(() => resolve(), reject);
+      guard.onClose(async () => {
+        const tail = guard.flushRemainder();
+        if (tail.trim()) handleLine(tail);
+        if (guard.settled) return;
+        if (opts.signal.aborted) {
+          guard.fail(opts.signal.reason instanceof Error ? opts.signal.reason : new Error('Agent conversation stopped'), false);
+          return;
+        }
+        const hasText = Boolean(fullText.trim());
+        const reason = dsh.failure(code, hasText, false);
+        if (reason) {
+          guard.fail(dshTextFailure(reason, hasText), false);
+          return;
+        }
+        fullText = dsh.answer(fullText);
+        if (fullText.trim()) await opts.callbacks.onMessageComplete(msgId, fullText.trimEnd(), 'final_answer');
+        guard.succeed(false);
+      });
     });
   });
 }
@@ -2200,7 +2107,7 @@ export async function runHermesOneShotAdapter(opts: {
   mode?: AgentExecutionMode;
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const toolset = opts.mode === 'plan' ? 'todo' : 'opentv';
@@ -2226,56 +2133,38 @@ export async function runHermesOneShotAdapter(opts: {
       }),
       command.spawnOptions,
     );
-    let stdout = '';
     let stderr = '';
-    let settled = false;
-
-    const onAbort = () => {
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-      if (!settled) {
-        settled = true;
-        reject(new Error('Agent conversation stopped'));
-      }
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const guard = createCliTurnGuard({ ...opts, child, label: 'Hermes Agent', stopFn: stopChild, resolve, reject });
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      stdout += chunk;
-      void opts.callbacks.onStatus('streaming');
-      void opts.callbacks.onMessageDelta(msgId, chunk);
+      if (!guard.appendStdout(chunk)) return;
+      guard.enqueue(async () => {
+        await opts.callbacks.onStatus('streaming');
+        await opts.callbacks.onMessageDelta(msgId, chunk);
+      });
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
+      guard.touch();
       stderr = (stderr + chunk).slice(-8000);
     });
-    child.once('error', (err) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (settled) return;
-      settled = true;
-      if (opts.signal.aborted) {
-        resolve();
-        return;
-      }
-      if (code !== 0 && !stdout.trim()) {
-        const detail = redactDiagnostic(stderr.trim());
-        reject(agentExitError(detail || `Hermes exited with code ${code ?? 'unknown'}`, code));
-        return;
-      }
-      void Promise.resolve(
-        stdout.trim() ? opts.callbacks.onMessageComplete(msgId, stdout.trim(), 'final_answer') : undefined,
-      ).then(() => resolve(), reject);
+      guard.onClose(async () => {
+        if (opts.signal.aborted) {
+          guard.succeed(false);
+          return;
+        }
+        const stdout = guard.stdoutText();
+        if (code !== 0 && !stdout.trim()) {
+          const detail = redactDiagnostic(stderr.trim());
+          guard.fail(agentExitError(detail || `Hermes exited with code ${code ?? 'unknown'}`, code), false);
+          return;
+        }
+        if (stdout.trim()) await opts.callbacks.onMessageComplete(msgId, stdout.trim(), 'final_answer');
+        guard.succeed(false);
+      });
     });
   });
 }
@@ -2292,7 +2181,7 @@ export async function runCliFallbackAdapter(opts: {
   customStartArgs?: string[];
   signal: AbortSignal;
   callbacks: ProviderAdapterCallbacks;
-}): Promise<void> {
+} & CliProcessOptions): Promise<void> {
   opts.signal.throwIfAborted();
   const fullPrompt = opts.instructions ? `${opts.instructions}\n\n${opts.prompt}` : opts.prompt;
   const isAider = opts.agentDef?.id === 'aider';
@@ -2340,57 +2229,46 @@ export async function runCliFallbackAdapter(opts: {
       }),
       command.spawnOptions,
     );
-    let stdout = '';
     let stderr = '';
-    let settled = false;
-
-    const onAbort = () => {
-      try {
-        void stopChild(child);
-      } catch {
-        // ignore
-      }
-      if (!settled) {
-        settled = true;
-        reject(new Error('Agent conversation stopped'));
-      }
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
+    const guard = createCliTurnGuard({
+      ...opts,
+      child,
+      label: opts.agentDef?.label || 'Agent',
+      stopFn: stopChild,
+      resolve,
+      reject,
+    });
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      stdout += chunk;
-      void opts.callbacks.onStatus('streaming');
-      void opts.callbacks.onMessageDelta(msgId, chunk);
+      if (!guard.appendStdout(chunk)) return;
+      guard.enqueue(async () => {
+        await opts.callbacks.onStatus('streaming');
+        await opts.callbacks.onMessageDelta(msgId, chunk);
+      });
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
+      guard.touch();
       stderr = (stderr + chunk).slice(-8000);
     });
-    child.once('error', (err) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
+    child.once('error', (err) => guard.fail(err));
     child.once('close', (code) => {
-      opts.signal.removeEventListener('abort', onAbort);
-      if (settled) return;
-      settled = true;
-      if (opts.signal.aborted) {
-        resolve();
-        return;
-      }
-      if (code && code !== 0 && !stdout.trim()) {
-        const rawDetail = stderr.trim().split('\n').filter(Boolean).slice(-3).join(' ');
-        const detail = rawDetail ? redactDiagnostic(rawDetail) : '';
-        reject(agentExitError(detail || `${opts.agentDef?.label ?? 'Agent'} exited with code ${code ?? 'unknown'}`, code));
-        return;
-      }
-      void Promise.resolve(
-        stdout.trim() ? opts.callbacks.onMessageComplete(msgId, stdout.trim(), 'final_answer') : undefined,
-      ).then(() => resolve(), reject);
+      guard.onClose(async () => {
+        if (opts.signal.aborted) {
+          guard.succeed(false);
+          return;
+        }
+        const stdout = guard.stdoutText();
+        if (code && code !== 0 && !stdout.trim()) {
+          const rawDetail = stderr.trim().split('\n').filter(Boolean).slice(-3).join(' ');
+          const detail = rawDetail ? redactDiagnostic(rawDetail) : '';
+          guard.fail(agentExitError(detail || `${opts.agentDef?.label ?? 'Agent'} exited with code ${code ?? 'unknown'}`, code), false);
+          return;
+        }
+        if (stdout.trim()) await opts.callbacks.onMessageComplete(msgId, stdout.trim(), 'final_answer');
+        guard.succeed(false);
+      });
     });
 
     child.stdin.on('error', () => {});

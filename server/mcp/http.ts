@@ -3,7 +3,7 @@ import { authorization, type McpSession } from './session.ts';
 import { PayloadTooLargeError, readTextWithByteLimit } from './body-limit.ts';
 import { stringify as stringifyYaml } from 'yaml';
 import { mediaType, trustedSource, type Peer } from '../request-guard.ts';
-import { sessions, fallbackState, createSession, type HttpSessionRecord } from './http-sessions.ts';
+import { createSession, deleteSession, fallbackState, getActiveSession, sessionNotFoundError, touchSession } from './http-sessions.ts';
 import path from 'node:path';
 import { buildCursorMcpDeeplink, buildVsCodeMcpDeeplink } from '../../shared/external-urls.ts';
 import { closeEventStreamOnAbort } from '../events.ts';
@@ -751,31 +751,26 @@ export async function handleMcpHttp(
   }
 
   const sessionHeader = req.headers.get('mcp-session-id')?.trim() || '';
+  let session = sessionHeader ? getActiveSession(sessionHeader) : undefined;
 
   const turnKey = new URL(req.url).searchParams.get('turn') ?? undefined;
   const turn = turnKey ? serverDeps.agentRuntime?.getMcpTurn(turnKey) : undefined;
-  if ((turnKey !== undefined && !turn) || (sessionHeader && sessions.get(sessionHeader)?.turnKey !== turnKey)) {
+  if ((turnKey !== undefined && !turn) || (sessionHeader && session?.turnKey !== turnKey)) {
     return jsonResponse(404, { error: 'Invalid or expired Studio turn.' }, allowedOrigin);
   }
 
   if (req.method === 'DELETE') {
-    if (!sessionHeader || !sessions.has(sessionHeader)) {
+    if (!deleteSession(sessionHeader)) {
       return new Response(null, { status: 404, headers: corsHeaders(allowedOrigin) });
     }
-    for (const pending of sessions.get(sessionHeader)!.pending.values()) pending.abort();
-    sessions.delete(sessionHeader);
     return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
   }
 
   if (req.method === 'GET') {
-    let session: HttpSessionRecord | undefined;
-    if (sessionHeader) {
-      session = sessions.get(sessionHeader);
-      if (!session) {
-        return jsonResponse(404, { error: 'MCP session not found' }, allowedOrigin);
-      }
-      session.lastActiveAt = Date.now();
+    if (sessionHeader && !session) {
+      return jsonResponse(404, { error: 'MCP session not found' }, allowedOrigin);
     }
+    if (session) touchSession(session);
 
     if (serverDeps.eventsShutdown?.aborted) {
       return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
@@ -876,11 +871,13 @@ export async function handleMcpHttp(
     );
   }
 
-  let session: HttpSessionRecord | undefined;
-  if (sessionHeader) session = sessions.get(sessionHeader);
-  if (session) session.lastActiveAt = Date.now();
+  if (sessionHeader) session = getActiveSession(sessionHeader);
+  if (session) touchSession(session);
   const init = messages.find((m): m is { params?: { clientInfo?: { name?: unknown } } } =>
     !!m && typeof m === 'object' && 'method' in m && m.method === 'initialize');
+  if (sessionHeader && !session && !init) {
+    return jsonResponse(404, sessionNotFoundError(isBatch, messages), allowedOrigin);
+  }
   if (!session && init) {
     session = createSession();
     session.turnKey = turnKey;

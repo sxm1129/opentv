@@ -54,7 +54,7 @@ export async function stageHermesSession(env: NodeJS.ProcessEnv, url: string) {
     }
   };
   try {
-    if (process.platform === 'win32') await restrictWindows(home);
+    if (process.platform === 'win32') await restrictWindows(home, undefined, true);
     await writeFile(join(home, 'config.yaml'), config.toString(), { flag: 'wx', mode: 0o600 });
     // Hermes already has read-only fallback to root/auth.json. Only a named
     // profile's own auth store and dotenv need isolated copies, since Hermes

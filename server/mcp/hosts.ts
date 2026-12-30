@@ -10,7 +10,7 @@ import { hermesProfile, hermesRoot } from '../agent-models/adapters/hermes.ts';
 import { searchDirs } from '../toolchain.ts';
 import { change, InstallTransaction, jsonText, pruneSkill, skillFiles, stageSkill } from './install-transaction.ts';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { desktopEnvironment } from '../../shared/api-environment.ts';
@@ -1326,37 +1326,40 @@ async function uninstallMcpHostUnlocked(
 
   const removedSkills: string[] = [];
   if (removeSkills && targetSkillsDir && !sharedSkillsStillUsed && existsSync(targetSkillsDir)) {
-    const entries = await readdir(targetSkillsDir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+    for (const entry of await readdir(targetSkillsDir, { withFileTypes: true }).catch(() => [])) { // fail-open: skip unreadable skills dir
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
       const skillDir = path.join(targetSkillsDir, entry.name);
+      const skillStat = await lstat(skillDir).catch(() => null); // fail-open: skip unreadable/missing entry
+      if (!skillStat?.isDirectory() || skillStat.isSymbolicLink()) continue;
+      const markerStat = await lstat(path.join(skillDir, 'opentv-install.json')).catch(() => null); // fail-open: skip missing/unreadable marker
+      if (!markerStat?.isFile()) continue;
       const marker = await readSkillMarker(skillDir);
-      if (marker?.managedBy === OPENTV_INSTALLER_OWNER && marker.installHome === home) {
-        for (const file of await skillFiles(skillDir)) {
+      if (marker?.managedBy !== OPENTV_INSTALLER_OWNER || marker.installHome !== home) continue;
+      const queue = [skillDir];
+      for (const dir of queue) {
+        for (const item of await readdir(dir, { withFileTypes: true }).catch(() => [])) { // fail-open: skip unreadable subdir during uninstall
+          const file = path.join(dir, item.name);
+          const st = await lstat(file).catch(() => null); // fail-open: skip symlinks/unreadable entries
+          if (!st || st.isSymbolicLink()) continue;
+          if (st.isDirectory()) { queue.push(file); continue; }
+          if (!st.isFile()) continue;
           const relative = path.relative(skillDir, file);
           const removal = await change(file, null);
           if (relative !== 'opentv-install.json') {
-            // Early markers predate file digests. Only remove files still
-            // identical to their bundled counterparts in that case.
-            const source = path.join(repoRoot, 'skills', entry.name, relative);
-            const expected = marker.files ? marker.files[relative] : await readBytes(source).then(b => b && hash(b));
+            // Early markers predate file digests; remove only unchanged bundled files.
+            const expected = marker.files ? marker.files[relative] : await readBytes(path.join(repoRoot, 'skills', entry.name, relative)).then(b => b && hash(b));
             if (!removal.before || hash(removal.before) !== expected) continue;
           }
           changes.push(removal);
         }
-        removedSkills.push(entry.name);
       }
+      removedSkills.push(entry.name);
     }
   }
 
   let removedLauncher = false;
-  if (
-    !deferLauncherRemoval && !launcherReferences.length &&
-    (removedConfig || Boolean(saved) || prepared) &&
-    remainingHosts.length === 0 &&
-    !otherDiskHostUsesLauncher &&
-    existsSync(launcherPath)
-  ) {
+  if (!deferLauncherRemoval && !launcherReferences.length && (removedConfig || Boolean(saved) || prepared) &&
+      remainingHosts.length === 0 && !otherDiskHostUsesLauncher && existsSync(launcherPath)) {
     const launcher = await change(launcherPath, null);
     if (rawState?.launcherPath === launcherPath && matchesLauncher(rawState, decode(launcher.before))) {
       changes.push(launcher);
@@ -1364,15 +1367,9 @@ async function uninstallMcpHostUnlocked(
     }
   }
 
-  const nextDismissedHosts = normalizeHostList([
-    ...normalizeHostList(rawState?.dismissedHosts),
-    host,
-  ]);
-  const nextAutoConnectedHosts = normalizeHostList(rawState?.autoConnectedHosts).filter(
-    (h) => h !== host,
-  );
-  const prevLastAutoConnectAt =
-    typeof rawState?.lastAutoConnectAt === 'string' ? rawState.lastAutoConnectAt : undefined;
+  const nextDismissedHosts = normalizeHostList([...normalizeHostList(rawState?.dismissedHosts), host]);
+  const nextAutoConnectedHosts = normalizeHostList(rawState?.autoConnectedHosts).filter((h) => h !== host);
+  const prevLastAutoConnectAt = typeof rawState?.lastAutoConnectAt === 'string' ? rawState.lastAutoConnectAt : undefined;
 
   if (rawState || existsSync(statePath) || removedConfig || Boolean(saved) || isSupportedMcpHost(host)) {
     const nextState: OpenTvInstallState = {

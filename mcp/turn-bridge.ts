@@ -56,17 +56,31 @@ export async function startTurnBridge(url: URL, { desktop, token = desktop?.toke
     try {
       if (unavailable) throw new Error();
       const response = await exchange(message);
-      const session = response.headers['mcp-session-id'];
-      if (typeof session === 'string') headers['Mcp-Session-Id'] = session;
       let text = '';
       for await (const part of response.setEncoding('utf8')) text += part;
-      if (response.statusCode === 202 && !('id' in message)) return;
-      if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400) throw new Error();
+      const status = response.statusCode ?? 0;
+      if (status === 202 && !('id' in message)) {
+        const session = response.headers['mcp-session-id'];
+        if (typeof session === 'string') headers['Mcp-Session-Id'] = session;
+        return;
+      }
+      if (!status || status >= 500 || (status >= 300 && status < 400)) throw new Error();
       const reply = JSON.parse(text);
       if (reply?.jsonrpc !== '2.0' || !('id' in message)) throw new Error();
+      const hasValidError = !!reply.error && typeof reply.error === 'object'
+        && Number.isInteger(reply.error.code) && typeof reply.error.message === 'string'
+        && !('result' in reply);
       // HTTP can reject a request before parsing its JSON-RPC ID (e.g. 413).
-      if (reply.error && reply.id === null) reply.id = message.id;
-      if (reply.id !== message.id || (response.statusCode !== 200 && !reply.error)) throw new Error();
+      if (hasValidError && reply.id === null) reply.id = message.id;
+      if (reply.id !== message.id) throw new Error();
+      if (status >= 400 && status < 500) {
+        if (!hasValidError) throw new Error();
+        await stdio.send(reply);
+        return;
+      }
+      if (status !== 200 && !hasValidError) throw new Error();
+      const session = response.headers['mcp-session-id'];
+      if (typeof session === 'string') headers['Mcp-Session-Id'] = session;
       if ('method' in message && message.method === 'initialize' && reply.result) {
         headers['Mcp-Protocol-Version'] = reply.result.protocolVersion;
       }

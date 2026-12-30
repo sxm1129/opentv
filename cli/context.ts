@@ -86,10 +86,9 @@ export async function writeProjectBinding(
 
 export async function clearProjectBinding(cwd: string): Promise<{ removed: boolean; filePath: string | null }> {
   const directPath = path.join(path.resolve(cwd), PROJECT_BINDING_FILENAME);
-  const target = existsSync(directPath) ? directPath : findProjectBindingFile(cwd);
-  if (!target) return { removed: false, filePath: null };
-  await rm(target, { force: true });
-  return { removed: true, filePath: target };
+  if (!existsSync(directPath)) return { removed: false, filePath: null };
+  await rm(directPath, { force: true });
+  return { removed: true, filePath: directPath };
 }
 
 export async function resolveProjectCanvas(

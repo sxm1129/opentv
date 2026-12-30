@@ -4725,9 +4725,9 @@ ${choiceHint}
       ? { skills: [], promptBlock: '', enforcePlanOnly: false }
       : mergedSkillIds.length > 0
         ? await this.skillStore.buildMountedSkillsContext(mergedSkillIds, input.content)
-        : await this.skillStore
-            .buildMountedSkillsContext([], input.content)
-            .catch(() => ({ skills: [], promptBlock: '', enforcePlanOnly: false }));
+        : await this.skillStore.buildMountedSkillsContext([], input.content).catch(() => ({
+            skills: [], promptBlock: '', enforcePlanOnly: /(?:^|\s)\/[a-z0-9][a-z0-9_-]*/i.test(input.content),
+          }));
     const effectiveMode: AgentExecutionMode = mountedSkills.enforcePlanOnly ? 'plan' : session.mode;
     const project = await this.projectStore.getProject(projectId);
     const buildTurn = (canvas: CanvasDocument) => session.textOnly ? userMsg.content : buildTurnContext({

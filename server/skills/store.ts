@@ -219,14 +219,7 @@ function pathsOverlap(a: string, b: string): boolean {
 }
 
 async function writeTextAtomic(filePath: string, content: string): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    await writeFile(tmpPath, content, 'utf8');
-    await rename(tmpPath, filePath);
-  } finally {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
-  }
+  await writeBufferAtomic(filePath, Buffer.from(content, 'utf8'));
 }
 
 async function writeBufferAtomic(filePath: string, content: Buffer): Promise<void> {
@@ -237,6 +230,49 @@ async function writeBufferAtomic(filePath: string, content: Buffer): Promise<voi
     await rename(tmpPath, filePath);
   } finally {
     await rm(tmpPath, { force: true }).catch(() => undefined);
+  }
+}
+
+async function stageAndSwapDir(
+  parentDir: string,
+  slug: string,
+  targetDir: string,
+  files: Array<{ relPath: string; bytes: Buffer }>,
+  afterStage?: (stageDir: string) => Promise<void>,
+): Promise<void> {
+  const stageDir = path.join(parentDir, `.opentv-stage-${slug}-${randomUUID()}`);
+  const backupDir = path.join(parentDir, `.opentv-backup-${slug}-${randomUUID()}`);
+  let movedBackup = false;
+  let swapped = false;
+  try {
+    await mkdir(stageDir, { recursive: true });
+    for (const f of files) {
+      const outPath = path.resolve(stageDir, f.relPath);
+      if (!isInsideDir(outPath, stageDir)) {
+        throw new SkillStoreError('SKILL_PATH_UNSAFE', `Unsafe skill file path: ${f.relPath}`, 400);
+      }
+      await writeBufferAtomic(outPath, f.bytes);
+    }
+    if (afterStage) await afterStage(stageDir);
+    try {
+      await lstat(targetDir);
+      await rename(targetDir, backupDir);
+      movedBackup = true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
+    await rename(stageDir, targetDir);
+    swapped = true;
+    // fail-open: best-effort backup cleanup after atomic swap succeeds
+    if (movedBackup) await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+  } catch (err) {
+    if (movedBackup && !swapped) {
+      // fail-open: restore original directory if swap failed after backup move
+      await rename(backupDir, targetDir).catch(() => undefined);
+    }
+    // fail-open: best-effort staging cleanup on failure
+    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
   }
 }
 
@@ -1230,59 +1266,22 @@ export class SkillStore {
       // Phase 2: Stage complete package + ownership marker in sibling temp dir, then swap non-destructively.
       await mkdir(resolvedDest, { recursive: true });
       for (const item of staged) {
-        const stageDir = path.join(resolvedDest, `.opentv-stage-${item.skill.id}-${randomUUID().slice(0, 8)}`);
-        const backupDir = path.join(resolvedDest, `.opentv-backup-${item.skill.id}-${randomUUID().slice(0, 8)}`);
-        let movedBackup = false;
-        try {
-          await mkdir(stageDir, { recursive: true });
-          for (const f of item.files) {
-            const outPath = path.resolve(stageDir, f.relPath);
-            if (!isInsideDir(outPath, stageDir)) {
-              throw new SkillStoreError('SKILL_PATH_UNSAFE', `Unsafe output path: ${f.relPath}`, 400);
-            }
-            await writeBufferAtomic(outPath, f.bytes);
-          }
-          await writeTextAtomic(
-            path.join(stageDir, 'opentv-install.json'),
-            JSON.stringify(
-              {
-                managedBy: OPENTV_INSTALLER_OWNER,
-                skillId: item.skill.id,
-                version: item.skill.version,
-                host: hostId,
-                origin: item.skill.origin,
-                repoRoot: path.dirname(this.repoSkillsDir),
-                appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
-                ...(item.skill.origin === 'custom' ? {} : {
-                  catalogVersion: bundle.manifest.catalogVersion,
-                  generatedAt: bundle.manifest.generatedAt,
-                }),
-                updatedAt: new Date().toISOString(),
-              },
-              null,
-              2,
-            ) + '\n',
-          );
-
-          try {
-            await lstat(item.targetDir);
-            await rename(item.targetDir, backupDir);
-            movedBackup = true;
-          } catch (err) {
-            if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
-          }
-
-          await rename(stageDir, item.targetDir);
-          if (movedBackup) {
-            await rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
-          }
-        } catch (err) {
-          if (movedBackup && !existsSync(item.targetDir)) {
-            await rename(backupDir, item.targetDir).catch(() => undefined);
-          }
-          await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
-          throw err;
-        }
+        const marker = {
+          managedBy: OPENTV_INSTALLER_OWNER,
+          skillId: item.skill.id,
+          version: item.skill.version,
+          host: hostId,
+          origin: item.skill.origin,
+          repoRoot: path.dirname(this.repoSkillsDir),
+          appVersion: this.env.OPENTV_APP_VERSION?.trim() || OPENTV_INSTALLER_APP_VERSION,
+          ...(item.skill.origin === 'custom'
+            ? {}
+            : { catalogVersion: bundle.manifest.catalogVersion, generatedAt: bundle.manifest.generatedAt }),
+          updatedAt: new Date().toISOString(),
+        };
+        await stageAndSwapDir(resolvedDest, item.skill.id, item.targetDir, item.files, (stageDir) =>
+          writeTextAtomic(path.join(stageDir, 'opentv-install.json'), JSON.stringify(marker, null, 2) + '\n'),
+        );
       }
 
       return {
@@ -1369,15 +1368,12 @@ export class SkillStore {
       const mentionedTools = [...new Set(skillMdText.match(/\bopentv_[a-z0-9_]+\b/g) ?? [])];
 
       const destDir = path.join(this.customSkillsDir, slug);
-      await rm(destDir, { recursive: true, force: true });
-      await mkdir(destDir, { recursive: true });
-      for (const item of collected) {
-        const outPath = path.resolve(destDir, item.entry.path);
-        if (!isInsideDir(outPath, destDir)) {
-          throw new SkillStoreError('SKILL_PATH_UNSAFE', `Unsafe skill file path: ${item.entry.path}`, 400);
-        }
-        await writeBufferAtomic(outPath, item.bytes);
-      }
+      await stageAndSwapDir(
+        this.customSkillsDir,
+        slug,
+        destDir,
+        collected.map((item) => ({ relPath: item.entry.path, bytes: item.bytes })),
+      );
 
       const detectedCover = detectSkillCoverImage(collected.map((c) => c.entry));
       const entry: SkillCatalogEntry = {

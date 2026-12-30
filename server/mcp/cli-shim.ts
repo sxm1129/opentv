@@ -1,5 +1,5 @@
 import { BRAND } from '../../shared/brand.ts';
-import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, symlink, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readlink, realpath, rm, stat, symlink, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -333,7 +333,7 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
     await saveState();
     if (!options.startup) await rm(disabledFlag(home), { force: true });
 
-    // Optionally create/refresh symlink inside a user PATH bin dir (handling dangling symlinks safely).
+    // Optionally create/refresh symlink inside a user PATH bin dir without clobbering foreign symlinks.
     let linkedPath: string | undefined;
     if (options.linkToBinDir && platform !== 'win32') {
       const linkDir = path.resolve(options.linkToBinDir);
@@ -348,7 +348,19 @@ export async function installManagedCliShim(options: CliShimOptions = {}): Promi
             canWriteLink = false;
             linkedPath = targetLink;
           } else {
-            await rm(targetLink, { force: true });
+            const recorded = linkedPaths.get(targetLink);
+            const currentIdentity = await linkIdentity(targetLink);
+            const isOwned = Boolean(recorded && currentIdentity && recorded.identity === currentIdentity);
+            // Upgrade-safe dangling-link replacement for moved/deleted installs (tests/cli.test.ts:787).
+            const isDangling = !isOwned && (await stat(targetLink).then(
+              () => false,
+              (err: NodeJS.ErrnoException) => err?.code === 'ENOENT',
+            ));
+            if (isOwned || isDangling) {
+              await unlink(targetLink);
+            } else {
+              canWriteLink = false;
+            }
           }
         } else {
           canWriteLink = false;
