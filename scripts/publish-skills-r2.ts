@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_HOSTED_SKILLS_ORIGIN,
@@ -278,24 +278,49 @@ export async function publishSkillCatalogToR2(
   }
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const dryRun = args.includes('--dry-run');
-  const noPromote = args.includes('--no-promote');
-  const channelIdx = args.indexOf('--channel');
+export interface ParsedPublishArgs {
+  dryRun: boolean;
+  noPromote: boolean;
+  channel: SkillPublishChannel;
+}
+
+export function parsePublishArgs(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = {},
+): ParsedPublishArgs {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: {
+      'dry-run': { type: 'boolean', default: false },
+      'no-promote': { type: 'boolean', default: false },
+      channel: { type: 'string' },
+    },
+    strict: true,
+    allowPositionals: false,
+  });
+
   let rawChannel: string;
-  if (channelIdx >= 0) {
-    const nextVal = args[channelIdx + 1];
-    assert(nextVal && !nextVal.startsWith('-'), '--channel requires an explicit value ("main" or "test")');
-    rawChannel = nextVal.trim();
+  if (values.channel !== undefined) {
+    assert(typeof values.channel === 'string', '--channel requires an explicit value ("main" or "test")');
+    rawChannel = values.channel.trim();
+    assert(rawChannel.length > 0, '--channel requires an explicit value ("main" or "test")');
   } else {
-    rawChannel = (process.env.OPENTV_SKILLS_CHANNEL || 'main').trim();
+    rawChannel = (env.OPENTV_SKILLS_CHANNEL || 'main').trim();
   }
   assert(
     rawChannel === 'main' || rawChannel === 'test',
     `Unsupported channel "${rawChannel}"; expected "main" or "test"`,
   );
-  const channel: SkillPublishChannel = rawChannel;
+
+  return {
+    dryRun: Boolean(values['dry-run']),
+    noPromote: Boolean(values['no-promote']),
+    channel: rawChannel,
+  };
+}
+
+async function main(): Promise<void> {
+  const { dryRun, noPromote, channel } = parsePublishArgs(process.argv.slice(2), process.env);
 
   const commit =
     process.env.GITHUB_SHA?.trim() ||

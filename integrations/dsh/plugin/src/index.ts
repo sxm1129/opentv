@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { embeddedOrigin, waitForHealth } from './studio-health.ts';
+import { resolvePendingCardInteraction, validateLocalCardRequest } from './security.ts';
 import { studioOrigin } from '../../config.ts';
 import { DEFAULT_OPENTV_PORT } from '../../../../shared/ports.ts';
 
@@ -882,25 +883,6 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
           });
         });
 
-      const resolveCardInteraction = (input: {
-        callId?: string;
-        toolName?: string;
-        cancelled?: boolean;
-        payload?: Record<string, unknown>;
-      }): string | null => {
-        const directId = input.callId?.trim();
-        let entry = directId ? pendingCards.get(directId) : undefined;
-        if (!entry && input.toolName) {
-          const matches = Array.from(pendingCards.values())
-            .filter((item) => item.toolName === input.toolName)
-            .sort((a, b) => b.createdAt - a.createdAt);
-          entry = matches[0];
-        }
-        if (!entry) return null;
-        entry.resolve({ cancelled: Boolean(input.cancelled), payload: input.payload ?? {} });
-        return entry.id;
-      };
-
       disposers.push(() => {
         for (const entry of Array.from(pendingCards.values())) {
           entry.resolve({ cancelled: true });
@@ -912,8 +894,13 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
         ctx.webServer,
         '/opentv-dsh/card-submit',
         async (req, res) => {
-          if (req.method !== 'POST') {
-            sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+          // Note: external @deepseek-ai/dsh host global CSRF middleware remains an unverified residual.
+          const guard = validateLocalCardRequest(req, {
+            allowedMethod: 'POST',
+            requireJsonContentType: true,
+          });
+          if (!guard.ok) {
+            sendJson(res, guard.status, { ok: false, error: guard.error });
             return;
           }
           const body = await readJsonBody(req);
@@ -921,9 +908,8 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
             sendJson(res, 400, { ok: false, error: 'Invalid JSON body' });
             return;
           }
-          const resolvedId = resolveCardInteraction({
+          const resolvedId = resolvePendingCardInteraction(pendingCards, {
             callId: typeof body.callId === 'string' ? body.callId : undefined,
-            toolName: typeof body.toolName === 'string' ? body.toolName : undefined,
             cancelled: Boolean(body.cancelled),
             payload:
               body.payload && typeof body.payload === 'object'
@@ -942,7 +928,12 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
       const cardPendingDisposer = registerExactRoute(
         ctx.webServer,
         '/opentv-dsh/card-pending',
-        (_req, res) => {
+        (req, res) => {
+          const guard = validateLocalCardRequest(req, { allowedMethod: 'GET' });
+          if (!guard.ok) {
+            sendJson(res, guard.status, { ok: false, error: guard.error });
+            return;
+          }
           sendJson(res, 200, {
             ok: true,
             pending: Array.from(pendingCards.values()).map((item) => ({

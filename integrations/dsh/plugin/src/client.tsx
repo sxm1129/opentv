@@ -19,6 +19,7 @@ import {
   type StudioDeepLink,
 } from './editing.tsx';
 import { TemplateRecommendationCard, type TemplateRecommendationItem } from './TemplateRecommendationCard.tsx';
+import { isTrustedStudioMessage } from './security.ts';
 import {
   OpenTv3DResultCard,
   OpenTvMediaResultCard,
@@ -776,13 +777,13 @@ export function OpenTvWorkspacePanel({
     if (typeof window === 'undefined') return;
     const onMessage = (event: MessageEvent) => {
       const data = event.data as { source?: string; type?: string; view?: string } | null;
-      if (data && data.source === 'opentv-studio' && data.type === 'opentv:state' && data.view) {
-        store.syncViewFromStudio(data.view);
-      }
+      if (!data || data.source !== 'opentv-studio' || data.type !== 'opentv:state' || !data.view) return;
+      if (!isTrustedStudioMessage(event, validateLoopbackOrigin(state.studioOrigin), iframeRef.current?.contentWindow ?? null)) return;
+      store.syncViewFromStudio(data.view);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [store]);
+  }, [store, state.studioOrigin]);
 
   useEffect(() => {
     if (!state.fallbackOpen || !state.pendingNavigate) return;
@@ -1199,12 +1200,8 @@ export function apply(ctx: DshClientContextLike): void {
       if (!data || data.source !== 'opentv-studio' || data.type !== 'opentv:agent-prompt') return;
       const promptText = typeof data.prompt === 'string' ? data.prompt.trim() : '';
       if (!promptText) return;
-      try {
-        const expectedOrigin = validateLoopbackOrigin(store.getState().studioOrigin);
-        if (event.origin && event.origin !== expectedOrigin) return;
-      } catch {
-        return;
-      }
+      const expectedOrigin = validateLoopbackOrigin(store.getState().studioOrigin);
+      if (!isTrustedStudioMessage(event, expectedOrigin) || !event.source || event.source === window) return;
       if (store.getState().expanded) {
         store.setExpanded(false);
       }

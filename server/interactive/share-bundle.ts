@@ -271,36 +271,87 @@ const SHARE_MEDIA_RUNTIME_SCRIPT = `
   });
 `;
 
-async function optimizeShareMediaBytes(
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const VIDEO_FORMAT_WHITELIST = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi';
+
+interface VerifiedShareMedia {
+  ext: 'mp4' | 'webm' | 'avi' | 'png' | 'jpg';
+  isVideo: boolean;
+  formatWhitelist: string;
+  demuxer?: 'png_pipe' | 'jpeg_pipe';
+}
+
+function verifyShareMediaSignature(mime: string, bytes: Buffer): VerifiedShareMedia | null {
+  const normalizedMime = mime.toLowerCase();
+  if (normalizedMime === 'image/png') {
+    if (bytes.length < IMAGE_OPTIMIZE_MIN_BYTES) return null;
+    if (bytes.length < PNG_SIGNATURE.length || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+      return null;
+    }
+    return { ext: 'png', isVideo: false, formatWhitelist: 'png_pipe', demuxer: 'png_pipe' };
+  }
+  if (normalizedMime === 'image/jpeg') {
+    if (bytes.length < IMAGE_OPTIMIZE_MIN_BYTES) return null;
+    if (bytes.length < 3 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+      return null;
+    }
+    return { ext: 'jpg', isVideo: false, formatWhitelist: 'jpeg_pipe', demuxer: 'jpeg_pipe' };
+  }
+  if (normalizedMime.startsWith('video/')) {
+    if (bytes.length < VIDEO_OPTIMIZE_MIN_BYTES) return null;
+    if (bytes.length >= 12 && bytes.subarray(4, 8).toString('ascii') === 'ftyp') {
+      return { ext: 'mp4', isVideo: true, formatWhitelist: VIDEO_FORMAT_WHITELIST };
+    }
+    if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      return { ext: 'webm', isVideo: true, formatWhitelist: VIDEO_FORMAT_WHITELIST };
+    }
+    if (
+      bytes.length >= 12 &&
+      bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      bytes.subarray(8, 12).toString('ascii') === 'AVI '
+    ) {
+      return { ext: 'avi', isVideo: true, formatWhitelist: VIDEO_FORMAT_WHITELIST };
+    }
+    return null;
+  }
+  return null;
+}
+
+export async function optimizeShareMediaBytes(
   ffmpeg: string | null,
   input: { mime: string; bytes: Buffer },
 ): Promise<{ mime: string; bytes: Buffer; optimizedVideo: boolean }> {
   if (!ffmpeg) return { ...input, optimizedVideo: false };
-  const isVideo = input.mime.startsWith('video/') && input.bytes.length >= VIDEO_OPTIMIZE_MIN_BYTES;
-  const isRaster = (input.mime === 'image/png' || input.mime === 'image/jpeg') && input.bytes.length >= IMAGE_OPTIMIZE_MIN_BYTES;
-  if (!isVideo && !isRaster) return { ...input, optimizedVideo: false };
+  const verified = verifyShareMediaSignature(input.mime, input.bytes);
+  if (!verified) return { ...input, optimizedVideo: false };
 
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'opentv-ig-share-opt-'));
   try {
-    const ext = isVideo ? 'mp4' : input.mime === 'image/png' ? 'png' : 'jpg';
-    const inFile = path.join(tempDir, `in.${ext}`);
-    const outFile = path.join(tempDir, isVideo ? 'out.mp4' : 'out.webp');
+    const inFile = path.join(tempDir, `in.${verified.ext}`);
+    const outFile = path.join(tempDir, verified.isVideo ? 'out.mp4' : 'out.webp');
     await writeFile(inFile, input.bytes);
-    const args = isVideo
+    const inputArgs = [
+      '-nostdin', '-nostats', '-loglevel', 'error', '-y',
+      '-protocol_whitelist', 'file',
+      '-format_whitelist', verified.formatWhitelist,
+      ...(verified.demuxer ? ['-f', verified.demuxer] : []),
+      '-i', inFile,
+    ];
+    const args = verified.isVideo
       ? [
-          '-nostats', '-loglevel', 'error', '-y', '-i', inFile,
+          ...inputArgs,
           '-vf', "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
           '-c:v', 'libx264', '-preset', 'medium', '-crf', '25', '-pix_fmt', 'yuv420p',
           '-movflags', '+faststart', '-c:a', 'aac', '-b:a', '96k', outFile,
         ]
-      : ['-nostats', '-loglevel', 'error', '-y', '-i', inFile, '-c:v', 'libwebp', '-quality', '82', outFile];
+      : [...inputArgs, '-c:v', 'libwebp', '-quality', '82', outFile];
     await runCommand(ffmpeg, args, { timeout: FFMPEG_TIMEOUT_MS, windowsHide: true });
     const outBytes = await readFile(outFile);
     if (outBytes.length > 0 && outBytes.length < input.bytes.length) {
       return {
-        mime: isVideo ? 'video/mp4' : 'image/webp',
+        mime: verified.isVideo ? 'video/mp4' : 'image/webp',
         bytes: outBytes,
-        optimizedVideo: isVideo,
+        optimizedVideo: verified.isVideo,
       };
     }
     return { ...input, optimizedVideo: false };

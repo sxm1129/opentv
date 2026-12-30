@@ -20,7 +20,6 @@ PORT="8188"
 OFFLINE_DIR=""
 BUILD_ONLY=0
 H3C_REV=8974cc055ea9c02fcd14cc27dfda3e1027c05153
-H3_NCNN_VERSION="20261210"
 
 usage() {
   cat <<'EOF'
@@ -244,29 +243,198 @@ if [[ "$ENGINE" == "h3-ncnn" ]]; then
 
   mkdir -p "$H3NCNN_DIR"
   if [[ ! -x "$H3NCNN_BIN" ]]; then
-    if [[ "$PLATFORM" == "Darwin" ]]; then
-      ASSET="h3-ncnn-vulkan-${H3_NCNN_VERSION}-macos.zip"
-    elif [[ "$PLATFORM" == "Linux" && "$ARCH" == "x86_64" ]]; then
-      ASSET="h3-ncnn-vulkan-${H3_NCNN_VERSION}-linux.zip"
-    else
-      log "No prebuilt h3-ncnn-vulkan release archive for ${PLATFORM}/${ARCH}. Build from https://github.com/nihui/h3-ncnn-vulkan or place h3-ncnn-vulkan in ${H3NCNN_DIR}."
+    RELEASE_META="$(node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const [manifestPath, platform, arch] = process.argv.slice(1);
+      const osKey =
+        platform === "Darwin"
+          ? "darwin"
+          : platform === "Linux" && arch === "x86_64"
+            ? "linux"
+            : null;
+      if (!osKey) {
+        console.error(`Unsupported platform/arch: ${platform}/${arch}`);
+        process.exit(1);
+      }
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const release = manifest && typeof manifest === "object" ? manifest.release : null;
+      const entry = release && typeof release === "object" ? release[osKey] : null;
+      const version = release && typeof release.version === "string" ? release.version : "";
+      const noControl = (value) =>
+        typeof value === "string" && value.length > 0 && !/[\r\n\0]/.test(value);
+      if (!entry || typeof entry !== "object") {
+        console.error(`Missing release metadata for ${osKey}`);
+        process.exit(1);
+      }
+      if (!noControl(version)) {
+        console.error("Missing or invalid release.version");
+        process.exit(1);
+      }
+      if (!noControl(entry.url) || !entry.url.startsWith("https://") || /\s/.test(entry.url)) {
+        console.error("Invalid release URL; expected https:// URL");
+        process.exit(1);
+      }
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(entry.url);
+      } catch {
+        console.error("Malformed release URL");
+        process.exit(1);
+      }
+      if (parsedUrl.protocol !== "https:") {
+        console.error("Release URL must use https://");
+        process.exit(1);
+      }
+      if (typeof entry.size !== "number" || !Number.isSafeInteger(entry.size) || entry.size <= 0) {
+        console.error("Invalid release archive size");
+        process.exit(1);
+      }
+      if (typeof entry.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+        console.error("Invalid release SHA-256 digest");
+        process.exit(1);
+      }
+      if (!noControl(entry.binary) || entry.binary.includes("\\") || path.posix.isAbsolute(entry.binary)) {
+        console.error("Invalid release binary path");
+        process.exit(1);
+      }
+      const segments = entry.binary.split("/");
+      if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+        console.error("Unsafe release binary path segments");
+        process.exit(1);
+      }
+      process.stdout.write([version, entry.url, String(entry.size), entry.sha256, entry.binary].join("\n") + "\n");
+    ' "$SCRIPT_DIR/h3-ncnn.json" "$PLATFORM" "$ARCH")" || {
+      log "No verified prebuilt h3-ncnn-vulkan release archive for ${PLATFORM}/${ARCH}. Build from https://github.com/nihui/h3-ncnn-vulkan or place h3-ncnn-vulkan in ${H3NCNN_DIR}."
+      exit 23
+    }
+    {
+      IFS= read -r H3_NCNN_VER
+      IFS= read -r ZIP_URL
+      IFS= read -r ZIP_SIZE
+      IFS= read -r ZIP_SHA256
+      IFS= read -r ZIP_BINARY
+    } <<< "$RELEASE_META"
+    if [[ -z "$H3_NCNN_VER" || -z "$ZIP_URL" || -z "$ZIP_SIZE" || -z "$ZIP_SHA256" || -z "$ZIP_BINARY" ]]; then
+      log "Incomplete release metadata for h3-ncnn-vulkan (${PLATFORM}/${ARCH})."
       exit 23
     fi
-    ZIP_URL="https://github.com/nihui/h3-ncnn-vulkan/releases/download/${H3_NCNN_VERSION}/${ASSET}"
-    ZIP_TMP="${H3NCNN_DIR}/${ASSET}"
-    log "Downloading portable h3-ncnn-vulkan (${H3_NCNN_VERSION}) from ${ZIP_URL}..."
-    curl -fL --retry 3 -o "$ZIP_TMP" "$ZIP_URL"
-    unzip -o -q "$ZIP_TMP" -d "$H3NCNN_DIR"
-    EXTRACTED_BIN="$(find "$H3NCNN_DIR" -maxdepth 3 -name "h3-ncnn-vulkan" -type f | head -n 1)"
-    if [[ -z "$EXTRACTED_BIN" ]]; then
-      log "Failed to locate h3-ncnn-vulkan binary inside ${ASSET}."
+
+    STAGE_DIR="$(mktemp -d)"
+    BIN_TMP=""
+    cleanup_h3_ncnn_stage() {
+      if [[ -n "${BIN_TMP:-}" && -e "${BIN_TMP}" ]]; then
+        rm -f "$BIN_TMP"
+      fi
+      if [[ -n "${STAGE_DIR:-}" && -d "${STAGE_DIR}" ]]; then
+        rm -rf "$STAGE_DIR"
+      fi
+    }
+    trap cleanup_h3_ncnn_stage EXIT
+    trap 'cleanup_h3_ncnn_stage; exit 130' INT
+    trap 'cleanup_h3_ncnn_stage; exit 143' TERM
+
+    ZIP_TMP="${STAGE_DIR}/archive.zip"
+    UNPACK_DIR="${STAGE_DIR}/unpacked"
+    log "Downloading portable h3-ncnn-vulkan (${H3_NCNN_VER}) from ${ZIP_URL}..."
+    curl -fL --proto =https --proto-redir =https --retry 3 -o "$ZIP_TMP" "$ZIP_URL"
+
+    if ! node -e '
+      const fs = require("node:fs");
+      const crypto = require("node:crypto");
+      const [file, expectedSizeRaw, expectedSha] = process.argv.slice(1);
+      const expectedSize = Number(expectedSizeRaw);
+      if (!Number.isSafeInteger(expectedSize) || expectedSize <= 0) {
+        console.error("Invalid expected archive size");
+        process.exit(1);
+      }
+      if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+        console.error("Invalid expected SHA-256 digest");
+        process.exit(1);
+      }
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || st.isSymbolicLink()) {
+        console.error("Downloaded archive is not a regular file");
+        process.exit(1);
+      }
+      const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+      const fd = fs.openSync(file, openFlags);
+      try {
+        const fst = fs.fstatSync(fd);
+        if (!fst.isFile() || fst.size !== expectedSize) {
+          console.error(`Archive size mismatch: expected ${expectedSize}, got ${fst.size}`);
+          process.exit(1);
+        }
+        const hash = crypto.createHash("sha256");
+        const buf = Buffer.allocUnsafe(64 * 1024);
+        let bytesRead = 0;
+        let n;
+        while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+          bytesRead += n;
+          hash.update(buf.subarray(0, n));
+        }
+        if (bytesRead !== expectedSize) {
+          console.error(`Archive read size mismatch: expected ${expectedSize}, got ${bytesRead}`);
+          process.exit(1);
+        }
+        const actual = hash.digest("hex");
+        if (actual !== expectedSha) {
+          console.error(`Archive SHA-256 mismatch: expected ${expectedSha}, got ${actual}`);
+          process.exit(1);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    ' "$ZIP_TMP" "$ZIP_SIZE" "$ZIP_SHA256"; then
+      log "Integrity check failed for h3-ncnn-vulkan (${H3_NCNN_VER}); refusing to extract or install."
       exit 23
     fi
-    if [[ "$EXTRACTED_BIN" != "$H3NCNN_BIN" ]]; then
-      cp "$EXTRACTED_BIN" "$H3NCNN_BIN"
+
+    mkdir -p "$UNPACK_DIR"
+    unzip -o -q "$ZIP_TMP" -d "$UNPACK_DIR"
+    EXTRACTED_BIN="${UNPACK_DIR}/${ZIP_BINARY}"
+    if [[ ! -f "$EXTRACTED_BIN" || -L "$EXTRACTED_BIN" ]]; then
+      log "Expected regular h3-ncnn-vulkan binary not found at ${ZIP_BINARY}."
+      exit 23
     fi
-    chmod +x "$H3NCNN_BIN"
-    rm -f "$ZIP_TMP"
+    if ! node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const [unpackDir, relBin] = process.argv.slice(1);
+      const rootReal = fs.realpathSync(unpackDir);
+      let cursor = rootReal;
+      for (const seg of relBin.split("/")) {
+        cursor = path.join(cursor, seg);
+        const st = fs.lstatSync(cursor);
+        if (st.isSymbolicLink()) {
+          console.error(`Refusing symlink path component: ${seg}`);
+          process.exit(1);
+        }
+      }
+      const targetReal = fs.realpathSync(cursor);
+      const targetStat = fs.lstatSync(targetReal);
+      if (!targetStat.isFile()) {
+        console.error("Extracted binary is not a regular file");
+        process.exit(1);
+      }
+      const rel = path.relative(rootReal, targetReal);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+        console.error("Extracted binary escapes staging directory");
+        process.exit(1);
+      }
+    ' "$UNPACK_DIR" "$ZIP_BINARY"; then
+      log "Unsafe extracted binary path for h3-ncnn-vulkan: ${ZIP_BINARY}."
+      exit 23
+    fi
+
+    BIN_TMP="$(mktemp "${H3NCNN_DIR}/.h3-ncnn-vulkan.XXXXXX")"
+    cp -- "$EXTRACTED_BIN" "$BIN_TMP"
+    chmod +x "$BIN_TMP"
+    mv -f -- "$BIN_TMP" "$H3NCNN_BIN"
+    BIN_TMP=""
+    cleanup_h3_ncnn_stage
+    trap - EXIT INT TERM
+    STAGE_DIR=""
   fi
   log "h3-ncnn-vulkan binary ready: ${H3NCNN_BIN}"
 

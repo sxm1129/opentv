@@ -92,6 +92,7 @@ import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { accountHint, accountResult, accountSummary, needsLogin, protectedCredentialHint } from './account.ts';
 import { redactSecrets } from './doctor.ts';
 import { DEFAULT_MCP_TOOL_TIMEOUT_SEC } from './hosts.ts';
+import { resolveSafeExportTargetPath } from './export-path.ts';
 import { readRuntimeState, resolveOpenTvHome } from './runtime-state.ts';
 function buildStudioPreviewUrl(deps: McpDeps, opts: Parameters<typeof studioPreview>[1]) {
   return studioPreview(process.env, opts, deps.studioOrigin, deps.dshPanel);
@@ -1268,7 +1269,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     name: 'opentv_export_project',
     title: 'Export Project Archive',
     description: 'Export project.json, canvases and assets to a portable .opendesign-tv.zip archive. Agent conversations are excluded.',
-    readOnlyHint: true,
+    readOnlyHint: false,
     inputShape: {
       projectId: z.string().min(1),
       outputPath: z.string().optional(),
@@ -1287,11 +1288,9 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           finishExport?.({ outcome: 'success' });
           return { projectId: project.id, filename: path.basename(relativePath), relativePath, sizeBytes: buffer.length };
         }
-        const targetPath = args.outputPath
-          ? path.resolve(String(args.outputPath))
-          : path.join(project.rootDir, filename);
+        const targetPath = await resolveSafeExportTargetPath(args.outputPath, [project.rootDir], project.rootDir, filename);
         await mkdir(path.dirname(targetPath), { recursive: true });
-        await writeFile(targetPath, buffer);
+        await writeFile(targetPath, buffer, { flag: 'wx' });
         finishExport?.({ outcome: 'success' });
         return {
           projectId: project.id,

@@ -1,12 +1,13 @@
 import { requiresPlatformResolver } from '../../shared/remake-link.ts';
 import { resolver } from './resolver.ts';
 import { runCommand } from '../child-processes.ts';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { createWriteStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { connect, isIP, type Socket } from 'node:net';
+import net, { isIP, type Socket } from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -90,6 +91,133 @@ function requestMedia(url: URL, address: string, signal: AbortSignal) {
   });
 }
 
+const PROXY_AUTH_REALM = 'Basic realm="opentv"';
+
+function isAuthorizedProxy(header: string | string[] | undefined, expected: string): boolean {
+  if (typeof header !== 'string') return false;
+  const actualBytes = Buffer.from(header, 'utf8');
+  const expectedBytes = Buffer.from(expected, 'utf8');
+  if (actualBytes.length !== expectedBytes.length) return false;
+  return timingSafeEqual(actualBytes, expectedBytes);
+}
+
+export interface ScopedIngestProxy {
+  port: number;
+  proxyUrl: string;
+  close: () => void;
+}
+
+export async function createScopedIngestProxy(options: {
+  signal: AbortSignal;
+  meter: () => Transform;
+  resolveTarget?: (raw: string) => Promise<{ url: URL; address: string }>;
+}): Promise<ScopedIngestProxy> {
+  const { signal, meter, resolveTarget = resolvePublicUrl } = options;
+  const proxyToken = randomBytes(24).toString('base64url');
+  const expectedAuth = `Basic ${Buffer.from(`opentv:${proxyToken}`).toString('base64')}`;
+  const sockets = new Set<Socket>();
+
+  const proxy = http.createServer(async (req, res) => {
+    if (!isAuthorizedProxy(req.headers['proxy-authorization'], expectedAuth)) {
+      res.writeHead(407, { 'Proxy-Authenticate': PROXY_AUTH_REALM, Connection: 'close' }).end();
+      return;
+    }
+    try {
+      const target = await resolveTarget(req.url || '');
+      if (signal.aborted || res.destroyed || target.url.protocol !== 'http:') throw unsafeUrl();
+      if (Number(target.url.port || 80) !== 80) throw unsafeUrl();
+      const headers = { ...req.headers, host: target.url.host };
+      delete headers['proxy-authorization'];
+      const upload = meter();
+      const download = meter();
+      const upstream = http.request({
+        host: target.address, port: 80, method: req.method, headers,
+        path: target.url.pathname + target.url.search, agent: false,
+      }, response => {
+        res.writeHead(response.statusCode ?? 502, response.headers);
+        response.on('error', () => res.destroy());
+        response.pipe(download).pipe(res);
+      });
+      upload.on('error', () => { res.destroy(); upstream.destroy(); });
+      download.on('error', () => { res.destroy(); upstream.destroy(); });
+      req.on('error', () => upstream.destroy());
+      upstream.on('error', () => res.destroy());
+      res.on('close', () => { upload.destroy(); download.destroy(); upstream.destroy(); });
+      req.pipe(upload).pipe(upstream);
+    } catch {
+      if (!res.headersSent) res.writeHead(403).end();
+      else res.destroy();
+    }
+  });
+  proxy.on('connection', socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+  });
+  proxy.on('connect', async (req, socket, head) => {
+    if (!isAuthorizedProxy(req.headers['proxy-authorization'], expectedAuth)) {
+      socket.end(
+        `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: ${PROXY_AUTH_REALM}\r\nConnection: close\r\n\r\n`,
+        () => socket.destroy(),
+      );
+      return;
+    }
+    try {
+      if (!req.url || /[/?#\\]/.test(req.url)) throw unsafeUrl();
+      const { url: target, address } = await resolveTarget('https://' + req.url);
+      if (target.protocol !== 'https:' || Number(target.port || 443) !== 443) throw unsafeUrl();
+      if (socket.destroyed || signal.aborted) throw unsafeUrl();
+      const upstream = net.connect(443, address, () => {
+        if (socket.destroyed || signal.aborted) {
+          upstream.destroy();
+          return;
+        }
+        const upload = meter();
+        const download = meter();
+        upload.on('error', () => { socket.destroy(); upstream.destroy(); });
+        download.on('error', () => { socket.destroy(); upstream.destroy(); });
+        socket.on('close', () => { upload.destroy(); download.destroy(); upstream.destroy(); });
+        upstream.on('close', () => { upload.destroy(); download.destroy(); socket.destroy(); });
+        upload.pipe(upstream);
+        if (head.length) {
+          upload.write(head);
+          if (signal.aborted || socket.destroyed || upstream.destroyed) {
+            upstream.destroy();
+            return;
+          }
+        }
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        socket.pipe(upload);
+        upstream.pipe(download).pipe(socket);
+      });
+      upstream.on('error', () => socket.destroy());
+      socket.on('close', () => upstream.destroy());
+    } catch { socket.destroy(); }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    proxy.once('error', reject).listen(0, '127.0.0.1', resolve);
+  });
+  const disconnect = () => { for (const socket of sockets) socket.destroy(); };
+  signal.addEventListener('abort', disconnect, { once: true });
+  const close = () => {
+    signal.removeEventListener('abort', disconnect);
+    proxy.close();
+    disconnect();
+  };
+  const addr = proxy.address();
+  if (signal.aborted || !addr || typeof addr === 'string') {
+    close();
+    signal.throwIfAborted();
+    throw unsafeUrl();
+  }
+  return {
+    port: addr.port,
+    proxyUrl: `http://opentv:${proxyToken}@127.0.0.1:${addr.port}`,
+    close,
+  };
+}
+
 // yt-dlp follows redirects and obtains additional URLs from the page. Check every
 // tunnel and HTTP request at the point of connection, including CDN hosts.
 async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress: () => void, meter: () => Transform, onTitle?: (value: string) => void) {
@@ -101,60 +229,15 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
   progress();
   if (!binary) throw new RemakeError(422, 'YT_DLP_REQUIRED',
     'Could not prepare the platform resolver. Retry or use a direct link or local video.');
-  const sockets = new Set<Socket>();
-  const proxy = http.createServer(async (req, res) => {
-    try {
-      const target = await resolvePublicUrl(req.url || '');
-      if (signal.aborted || res.destroyed || target.url.protocol !== 'http:') throw unsafeUrl();
-      const headers = { ...req.headers, host: target.url.host };
-      delete headers['proxy-authorization'];
-      const upstream = http.request({
-        host: target.address, port: Number(target.url.port || 80), method: req.method, headers,
-        path: target.url.pathname + target.url.search, agent: false,
-      }, response => {
-        res.writeHead(response.statusCode ?? 502, response.headers);
-        response.on('error', () => res.destroy());
-        response.pipe(meter()).pipe(res);
-      });
-      upstream.on('error', () => res.destroy());
-      res.on('close', () => upstream.destroy());
-      req.pipe(upstream);
-    } catch { res.writeHead(403).end(); }
-  });
-  proxy.on('connection', socket => {
-    sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => socket.destroy());
-  });
-  proxy.on('connect', async (req, socket, head) => {
-    try {
-      const { url: target, address } = await resolvePublicUrl('https://' + req.url);
-      if (socket.destroyed || signal.aborted) throw unsafeUrl();
-      const upstream = connect(Number(target.port || 443), address, () => {
-        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        if (head.length) upstream.write(head);
-        socket.pipe(upstream);
-        upstream.pipe(meter()).pipe(socket);
-      });
-      upstream.on('error', () => socket.destroy());
-      socket.on('close', () => upstream.destroy());
-    } catch { socket.destroy(); }
-  });
-  await new Promise<void>((resolve, reject) => {
-    proxy.once('error', reject).listen(0, '127.0.0.1', resolve);
-  });
-  const disconnect = () => { for (const socket of sockets) socket.destroy(); };
-  signal.addEventListener('abort', disconnect, { once: true });
+  const proxy = await createScopedIngestProxy({ signal, meter });
   try {
     signal.throwIfAborted();
-    const addr = proxy.address();
-    if (!addr || typeof addr === 'string') throw unsafeUrl();
     const { ffmpeg } = await resolveMediaBinaries();
     const { stdout } = await runCommand(binary, [
       ...(ffmpeg ? ['--ffmpeg-location', ffmpeg] : []),
       ...(onTitle ? ['--print', 'after_move:%(title)j', '--no-simulate'] : []),
       '--ignore-config', '--no-plugin-dirs', '--no-playlist', '--no-progress',
-      '--proxy', 'http://127.0.0.1:' + addr.port, '--downloader', 'native',
+      '--proxy', proxy.proxyUrl, '--downloader', 'native',
       '--match-filters', '!is_live & !is_upcoming & live_status!=?is_upcoming & duration<=?14400',
       '--no-cache-dir',
       '--socket-timeout', String(DOWNLOAD_IDLE_MS / 1000), '--max-filesize', '500M', '-f',
@@ -179,9 +262,7 @@ async function downloadPage(url: URL, dir: string, signal: AbortSignal, progress
     checkSize((await stat(result)).size);
     return result;
   } finally {
-    signal.removeEventListener('abort', disconnect);
     proxy.close();
-    disconnect();
   }
 }
 
