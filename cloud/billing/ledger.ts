@@ -99,7 +99,7 @@ export class QuotaLedger {
     client: PgClient,
     workspaceId: string,
     businessDate: string,
-  ): Promise<{ balance: bigint; reserved: bigint; dailyLimit: bigint; held: bigint; charged: bigint }> {
+  ): Promise<{ balance: bigint; reserved: bigint; dailyLimit: bigint; held: bigint; charged: bigint; limitSynced: boolean }> {
     const qRes = await client.query<{ balance_micro: string; reserved_micro: string; daily_limit_micro: string }>(
       `SELECT balance_micro, reserved_micro, daily_limit_micro
        FROM workspace_quotas WHERE workspace_id = $1 FOR UPDATE`,
@@ -120,12 +120,22 @@ export class QuotaLedger {
       [workspaceId, businessDate],
     );
     const day = dRes.rows[0];
+    let limitSynced = false;
+    if (BigInt(day.limit_micro) !== dailyLimit) {
+      await client.query(
+        `UPDATE quota_days SET limit_micro = $3
+         WHERE workspace_id = $1 AND business_date = $2::date AND limit_micro <> $3`,
+        [workspaceId, businessDate, dailyLimit.toString()],
+      );
+      limitSynced = true;
+    }
     return {
       balance: BigInt(quota.balance_micro),
       reserved: BigInt(quota.reserved_micro),
-      dailyLimit: BigInt(day.limit_micro),
+      dailyLimit,
       held: BigInt(day.held_micro),
       charged: BigInt(day.charged_micro),
+      limitSynced,
     };
   }
 
@@ -134,7 +144,10 @@ export class QuotaLedger {
     const estimate = input.quote.estimateMicro;
     if (estimate <= 0n) throw new QuotaError(400, 'INVALID_QUOTE', 'Reservation amount must be positive');
 
-    return withTransaction(this.pool, async (client) => {
+    const outcome = await withTransaction(this.pool, async (client): Promise<
+      | { ok: true; value: { created: boolean; state: ChargeState; businessDate: string; estimateMicro: string } }
+      | { ok: false; error: QuotaError }
+    > => {
       // Strict lock order: workspace_quotas -> quota_days(D) -> charge_operations
       const state = await this.lockWorkspaceAndDay(client, input.workspaceId, businessDate);
       const existingRes = await client.query<{
@@ -153,10 +166,13 @@ export class QuotaLedger {
           throw new QuotaError(409, 'OPERATION_DIGEST_CONFLICT', 'Operation ID reused with a different request digest');
         }
         return {
-          created: false,
-          state: existing.state,
-          businessDate: existing.business_date,
-          estimateMicro: existing.estimate_micro,
+          ok: true,
+          value: {
+            created: false,
+            state: existing.state,
+            businessDate: existing.business_date,
+            estimateMicro: existing.estimate_micro,
+          },
         };
       }
 
@@ -164,13 +180,16 @@ export class QuotaLedger {
         throw new QuotaError(402, 'QUOTA_EXCEEDED', 'Insufficient workspace balance');
       }
       if (state.held + state.charged + estimate > state.dailyLimit) {
-        throw new QuotaError(402, 'DAILY_QUOTA_EXCEEDED', 'Daily workspace spending limit reached');
+        const err = new QuotaError(402, 'DAILY_QUOTA_EXCEEDED', 'Daily workspace spending limit reached');
+        // Commit the synced quota_days.limit_micro so subsequent reads reflect the live limit.
+        if (state.limitSynced) return { ok: false, error: err };
+        throw err;
       }
       if (input.ensureDirectJob) {
-        // Insert synthetic direct cloud_jobs row inside the same TX so 402/conflict rolls it back atomically.
+        // Insert synthetic direct cloud_jobs row with a finite lease inside the same TX so 402/conflict rolls it back atomically and crashes are recoverable.
         await client.query(
-          `INSERT INTO cloud_jobs (id, workspace_id, user_id, project_id, job_kind, resource_class, status, submission_key, request_digest, job_json)
-           VALUES ($1, $2, $3, $4, 'direct', 'remote', 'running', $1, $5, '{}'::jsonb)
+          `INSERT INTO cloud_jobs (id, workspace_id, user_id, project_id, job_kind, resource_class, status, submission_key, request_digest, job_json, lease_until)
+           VALUES ($1, $2, $3, $4, 'direct', 'remote', 'running', $1, $5, '{}'::jsonb, clock_timestamp() + interval '15 minutes')
            ON CONFLICT (workspace_id, id) DO NOTHING`,
           [input.jobId, input.workspaceId, input.ensureDirectJob.userId, input.ensureDirectJob.projectId?.trim() || 'direct', input.requestDigest],
         );
@@ -229,8 +248,10 @@ export class QuotaLedger {
         ],
       );
 
-      return { created: true, state: 'reserved', businessDate, estimateMicro: estimate.toString() };
+      return { ok: true, value: { created: true, state: 'reserved', businessDate, estimateMicro: estimate.toString() } };
     });
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   }
 
   async markDispatching(workspaceId: string, opId: string): Promise<boolean> {
@@ -352,6 +373,16 @@ export class QuotaLedger {
         ],
       );
 
+      await client.query(
+        `UPDATE cloud_jobs j
+         SET status = 'completed', finished_at = COALESCE(j.finished_at, now()), lease_until = NULL
+         FROM charge_operations c
+         WHERE c.workspace_id = $1 AND c.op_id = $2
+           AND j.workspace_id = c.workspace_id AND j.id = c.job_id
+           AND j.job_kind = 'direct' AND j.status IN ('queued', 'running', 'waiting')`,
+        [input.workspaceId, input.opId],
+      );
+
       if (overshoot > 0n) {
         this.logger?.warn({
           event: 'QUOTA_OVERSHOOT',
@@ -427,6 +458,15 @@ export class QuotaLedger {
           `outcome:${input.workspaceId}:${input.opId}`,
           JSON.stringify({ businessDate, reason: input.reason ?? 'released', ...input.metadata }),
         ],
+      );
+      await client.query(
+        `UPDATE cloud_jobs j
+         SET status = 'error', finished_at = COALESCE(j.finished_at, now()), lease_until = NULL
+         FROM charge_operations c
+         WHERE c.workspace_id = $1 AND c.op_id = $2
+           AND j.workspace_id = c.workspace_id AND j.id = c.job_id
+           AND j.job_kind = 'direct' AND j.status IN ('queued', 'running', 'waiting')`,
+        [input.workspaceId, input.opId],
       );
       return { state: 'released', alreadyReleased: false };
     });

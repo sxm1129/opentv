@@ -23,8 +23,13 @@ import {
   type CloudAuthSession,
 } from './auth/service.ts';
 
+interface WindowEntry {
+  timestamps: number[];
+  expiresAt: number;
+}
+
 export class SlidingWindowLimiter {
-  private readonly windows = new Map<string, number[]>();
+  private readonly windows = new Map<string, WindowEntry>();
   private readonly maxKeys: number;
 
   constructor(maxKeys = 4096) {
@@ -32,35 +37,50 @@ export class SlidingWindowLimiter {
   }
 
   allow(key: string, limit: number, windowMs: number, now = Date.now()): boolean {
+    if (limit <= 0) {
+      this.windows.delete(key);
+      return false;
+    }
     const cutoff = now - windowMs;
-    let timestamps = this.windows.get(key);
-    if (timestamps) {
-      timestamps = timestamps.filter((t) => t > cutoff);
-    } else {
+    const existing = this.windows.get(key);
+    const timestamps = existing ? existing.timestamps.filter((t) => t > cutoff) : [];
+    if (!existing && this.windows.size >= this.maxKeys) {
+      this.prune(now);
       if (this.windows.size >= this.maxKeys) {
-        this.prune(cutoff);
-        if (this.windows.size >= this.maxKeys) {
-          const oldest = this.windows.keys().next().value;
-          if (oldest !== undefined) this.windows.delete(oldest);
-        }
+        const oldest = this.windows.keys().next().value;
+        if (oldest !== undefined) this.windows.delete(oldest);
       }
-      timestamps = [];
     }
     if (timestamps.length >= limit) {
-      this.windows.set(key, timestamps);
+      if (timestamps.length > 0) {
+        // Refresh insertion order so LRU eviction drops idle buckets before hot limited ones.
+        this.windows.delete(key);
+        this.windows.set(key, { timestamps, expiresAt: this.maxTimestamp(timestamps) + windowMs });
+      } else {
+        this.windows.delete(key);
+      }
       return false;
     }
     timestamps.push(now);
-    this.windows.set(key, timestamps);
+    this.windows.delete(key);
+    this.windows.set(key, { timestamps, expiresAt: this.maxTimestamp(timestamps) + windowMs });
     return true;
   }
 
-  private prune(cutoff: number): void {
-    for (const [k, list] of this.windows) {
-      const kept = list.filter((t) => t > cutoff);
-      if (kept.length === 0) this.windows.delete(k);
-      else this.windows.set(k, kept);
+  private prune(now: number): void {
+    for (const [k, entry] of this.windows) {
+      if (entry.expiresAt <= now) {
+        this.windows.delete(k);
+      }
     }
+  }
+
+  private maxTimestamp(timestamps: readonly number[]): number {
+    let max = -Infinity;
+    for (const ts of timestamps) {
+      if (ts > max) max = ts;
+    }
+    return max;
   }
 }
 

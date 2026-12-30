@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { CanvasDocument } from '../../shared/types.ts';
@@ -179,11 +179,20 @@ export class ExecutionReceipt {
     const pending = await this.pendingJob();
     if (!pending) return this.claim(jobId);
     if (pending !== recoveringJobId) await this.check(recoveringJobId);
-    await writeFile(this.pending, jobId, { mode: 0o600 });
+    await this.checkCompleted();
+    const tmpPath = `${this.pending}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmpPath, jobId, { flag: 'wx', mode: 0o600 });
+      await rename(tmpPath, this.pending);
+    } catch (error) {
+      // fail-open: preserve primary write/rename error while removing temp receipt.
+      await rm(tmpPath, { force: true }).catch(() => {});
+      throw error;
+    }
     try {
       await this.checkCompleted();
     } catch (error) {
-      await this.release();
+      await this.clearIfPending(jobId);
       throw error;
     }
   }

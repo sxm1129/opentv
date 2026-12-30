@@ -63,6 +63,19 @@ export function rechargeRoutes(
   const routes = new Hono();
   const pendingStore = options?.pendingStorePath ? createPendingRechargeStore(options.pendingStorePath) : null;
   const inFlightCreates = new Map<string, number>();
+  const workspaceRechargeLocks = new Map<string, Promise<void>>();
+  const withWorkspaceRechargeLock = async <T>(wsId: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = workspaceRechargeLocks.get(wsId) ?? Promise.resolve();
+    const { promise: current, resolve: release } = Promise.withResolvers<void>();
+    workspaceRechargeLocks.set(wsId, current);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (workspaceRechargeLocks.get(wsId) === current) workspaceRechargeLocks.delete(wsId);
+    }
+  };
   const beginInFlightCreate = (wsId: string) => {
     inFlightCreates.set(wsId, (inFlightCreates.get(wsId) ?? 0) + 1);
   };
@@ -337,392 +350,394 @@ export function rechargeRoutes(
     const cloudHeaders = requireExpectedUserHeaders(userId);
     const wsSegment = encodeURIComponent(wallet.workspaceId);
 
-    const persistedPending = await pendingStore?.read(wallet.workspaceId) ?? null;
-    const requestedBonusCents = parsed.data.expectedBonusCents ?? 0;
-    const requestedClientOpId = parsed.data.clientOperationId;
-    const rotatedFromRequested = requestedClientOpId
-      ? getRotatedClientOp(wallet.workspaceId, requestedClientOpId)
-      : undefined;
-    const requestedEffectiveId = rotatedFromRequested ?? requestedClientOpId;
-    const samePersistedSelection = Boolean(
-      persistedPending && (
-        (persistedPending.clientOperationId && persistedPending.amountUsd !== undefined)
-          ? (persistedPending.amountUsd === parsed.data.amountUsd &&
-              (persistedPending.expectedBonusCents ?? 0) === requestedBonusCents)
-          : (requestedEffectiveId &&
-              (persistedPending.operationId.toLowerCase() === requestedEffectiveId.toLowerCase() ||
-                getRecentClientOp(wallet.workspaceId, persistedPending.operationId) ===
-                  requestedEffectiveId.toLowerCase()))
-      ),
-    );
-    const persistedClientOp = persistedPending?.clientOperationId;
-    const rotatedFromPersisted = persistedClientOp
-      ? getRotatedClientOp(wallet.workspaceId, persistedClientOp)
-      : undefined;
-    const effectiveClientOpId = samePersistedSelection && persistedClientOp
-      ? (rotatedFromPersisted ?? persistedClientOp)
-      : (requestedEffectiveId ?? randomUUID());
-    const prevOpId = persistedPending
-      ? (!samePersistedSelection ? persistedPending.operationId : undefined)
-      : parsed.data.previousOperationId;
-
-    const buildPreservedPendingRecord = (
-      targetOpId: string,
-      fallback?: { clientOperationId: string; amountUsd: number; expectedBonusCents: number },
-    ): PendingRechargeRecord => {
-      const matchingPersisted =
-        persistedPending && persistedPending.operationId.toLowerCase() === targetOpId.toLowerCase()
-          ? persistedPending
-          : null;
-      const clientOpId = matchingPersisted?.clientOperationId ?? fallback?.clientOperationId;
-      const amountUsd = matchingPersisted?.amountUsd ?? fallback?.amountUsd;
-      const expectedBonusCents = matchingPersisted?.expectedBonusCents ?? fallback?.expectedBonusCents;
-      return {
-        workspaceId: wallet.workspaceId,
-        operationId: targetOpId,
-        ...(clientOpId ? { clientOperationId: clientOpId } : {}),
-        ...(amountUsd !== undefined ? { amountUsd } : {}),
-        ...(expectedBonusCents !== undefined ? { expectedBonusCents } : {}),
-        updatedAt: Date.now(),
-      };
-    };
-
-    const cancelOperation = async (targetOpId: string): Promise<{ kind: 'proceed' } | { kind: 'response'; res: Response }> => {
-      const cancelSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
-      const cancelRes = await fetchOpenDesignJson(
-        `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges/${encodeURIComponent(targetOpId)}/cancel`,
-        token,
-        { method: 'POST', body: {}, headers: cloudHeaders, signal: cancelSignal },
+    return withWorkspaceRechargeLock(wallet.workspaceId, async () => {
+      const persistedPending = await pendingStore?.read(wallet.workspaceId) ?? null;
+      const requestedBonusCents = parsed.data.expectedBonusCents ?? 0;
+      const requestedClientOpId = parsed.data.clientOperationId;
+      const rotatedFromRequested = requestedClientOpId
+        ? getRotatedClientOp(wallet.workspaceId, requestedClientOpId)
+        : undefined;
+      const requestedEffectiveId = rotatedFromRequested ?? requestedClientOpId;
+      const samePersistedSelection = Boolean(
+        persistedPending && (
+          (persistedPending.clientOperationId && persistedPending.amountUsd !== undefined)
+            ? (persistedPending.amountUsd === parsed.data.amountUsd &&
+                (persistedPending.expectedBonusCents ?? 0) === requestedBonusCents)
+            : (requestedEffectiveId &&
+                (persistedPending.operationId.toLowerCase() === requestedEffectiveId.toLowerCase() ||
+                  getRecentClientOp(wallet.workspaceId, persistedPending.operationId) ===
+                    requestedEffectiveId.toLowerCase()))
+        ),
       );
-      if (cancelRes.ok) {
-        const cancelStatus = readStringField(cancelRes.data, 'status');
-        if (cancelStatus === 'already_completed') {
-          const rawOperation = cancelRes.data && typeof cancelRes.data === 'object' && 'operation' in cancelRes.data
-            ? (cancelRes.data as { operation?: unknown }).operation
-            : cancelRes.data;
-          const paymentStatus = readStringField(rawOperation, 'paymentStatus');
-          const entitlementStatus = readStringField(rawOperation, 'entitlementStatus') ?? 'pending';
-          if (paymentStatus === 'failed' || paymentStatus === 'expired') {
-            await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
-            clearRecentlyChecked(wallet.workspaceId, targetOpId);
-            return { kind: 'proceed' };
+      const persistedClientOp = persistedPending?.clientOperationId;
+      const rotatedFromPersisted = persistedClientOp
+        ? getRotatedClientOp(wallet.workspaceId, persistedClientOp)
+        : undefined;
+      const effectiveClientOpId = samePersistedSelection && persistedClientOp
+        ? (rotatedFromPersisted ?? persistedClientOp)
+        : (requestedEffectiveId ?? randomUUID());
+      const prevOpId = persistedPending
+        ? (!samePersistedSelection ? persistedPending.operationId : undefined)
+        : parsed.data.previousOperationId;
+
+      const buildPreservedPendingRecord = (
+        targetOpId: string,
+        fallback?: { clientOperationId: string; amountUsd: number; expectedBonusCents: number },
+      ): PendingRechargeRecord => {
+        const matchingPersisted =
+          persistedPending && persistedPending.operationId.toLowerCase() === targetOpId.toLowerCase()
+            ? persistedPending
+            : null;
+        const clientOpId = matchingPersisted?.clientOperationId ?? fallback?.clientOperationId;
+        const amountUsd = matchingPersisted?.amountUsd ?? fallback?.amountUsd;
+        const expectedBonusCents = matchingPersisted?.expectedBonusCents ?? fallback?.expectedBonusCents;
+        return {
+          workspaceId: wallet.workspaceId,
+          operationId: targetOpId,
+          ...(clientOpId ? { clientOperationId: clientOpId } : {}),
+          ...(amountUsd !== undefined ? { amountUsd } : {}),
+          ...(expectedBonusCents !== undefined ? { expectedBonusCents } : {}),
+          updatedAt: Date.now(),
+        };
+      };
+
+      const cancelOperation = async (targetOpId: string): Promise<{ kind: 'proceed' } | { kind: 'response'; res: Response }> => {
+        const cancelSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
+        const cancelRes = await fetchOpenDesignJson(
+          `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges/${encodeURIComponent(targetOpId)}/cancel`,
+          token,
+          { method: 'POST', body: {}, headers: cloudHeaders, signal: cancelSignal },
+        );
+        if (cancelRes.ok) {
+          const cancelStatus = readStringField(cancelRes.data, 'status');
+          if (cancelStatus === 'already_completed') {
+            const rawOperation = cancelRes.data && typeof cancelRes.data === 'object' && 'operation' in cancelRes.data
+              ? (cancelRes.data as { operation?: unknown }).operation
+              : cancelRes.data;
+            const paymentStatus = readStringField(rawOperation, 'paymentStatus');
+            const entitlementStatus = readStringField(rawOperation, 'entitlementStatus') ?? 'pending';
+            if (paymentStatus === 'failed' || paymentStatus === 'expired') {
+              await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
+              clearRecentlyChecked(wallet.workspaceId, targetOpId);
+              return { kind: 'proceed' };
+            }
+            await verifyCredentials(scope, userId);
+            if (isTerminalRechargeStatus(paymentStatus ?? 'paid', entitlementStatus)) {
+              await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
+              clearRecentlyChecked(wallet.workspaceId, targetOpId);
+            } else {
+              await pendingStore?.save(buildPreservedPendingRecord(targetOpId));
+              markRecentlyChecked(wallet.workspaceId, targetOpId);
+            }
+            return {
+              kind: 'response',
+              res: c.json({
+                mode: 'already_paid',
+                operationId: targetOpId,
+                paymentStatus: paymentStatus ?? 'paid',
+                entitlementStatus,
+              }),
+            };
           }
-          await verifyCredentials(scope, userId);
-          if (isTerminalRechargeStatus(paymentStatus ?? 'paid', entitlementStatus)) {
-            await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
-            clearRecentlyChecked(wallet.workspaceId, targetOpId);
-          } else {
+          if (cancelStatus !== 'cancelled' && cancelStatus !== 'already_expired') {
+            return { kind: 'response', res: c.json({ error: 'wallet_unavailable' }, 502) };
+          }
+          await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
+          clearRecentlyChecked(wallet.workspaceId, targetOpId);
+          return { kind: 'proceed' };
+        }
+        if (cancelRes.status === 404) {
+          await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
+          clearRecentlyChecked(wallet.workspaceId, targetOpId);
+          return { kind: 'proceed' };
+        }
+        if (cancelRes.status === 409) {
+          const cancelError = readStringField(cancelRes.errorData, 'error');
+          if (cancelError === 'account_changed') {
+            return { kind: 'response', res: c.json({ error: 'account_changed' }, 409) };
+          }
+          if (cancelError === 'checkout_payment_pending') {
+            await verifyCredentials(scope, userId);
             await pendingStore?.save(buildPreservedPendingRecord(targetOpId));
             markRecentlyChecked(wallet.workspaceId, targetOpId);
+            return {
+              kind: 'response',
+              res: c.json({
+                mode: 'already_paid',
+                operationId: targetOpId,
+                paymentStatus: 'awaiting_payment',
+                entitlementStatus: 'not_started',
+              }),
+            };
           }
-          return {
-            kind: 'response',
-            res: c.json({
-              mode: 'already_paid',
-              operationId: targetOpId,
-              paymentStatus: paymentStatus ?? 'paid',
-              entitlementStatus,
-            }),
-          };
+          return { kind: 'response', res: c.json({ error: 'order_conflict' }, 409) };
         }
-        if (cancelStatus !== 'cancelled' && cancelStatus !== 'already_expired') {
-          return { kind: 'response', res: c.json({ error: 'wallet_unavailable' }, 502) };
+        if (cancelRes.status === 503 && readStringField(cancelRes.errorData, 'error') === 'desktop_recharge_disabled') {
+          resetPricingCmsCache();
+          throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
         }
-        await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
-        clearRecentlyChecked(wallet.workspaceId, targetOpId);
-        return { kind: 'proceed' };
-      }
-      if (cancelRes.status === 404) {
-        await pendingStore?.clearIfMatches(wallet.workspaceId, targetOpId);
-        clearRecentlyChecked(wallet.workspaceId, targetOpId);
-        return { kind: 'proceed' };
-      }
-      if (cancelRes.status === 409) {
-        const cancelError = readStringField(cancelRes.errorData, 'error');
-        if (cancelError === 'account_changed') {
-          return { kind: 'response', res: c.json({ error: 'account_changed' }, 409) };
+        if (cancelRes.networkError) {
+          throw Object.assign(new Error('Cancel unavailable'), { status: cancelSignal.aborted ? 504 : 502 });
         }
-        if (cancelError === 'checkout_payment_pending') {
-          await verifyCredentials(scope, userId);
-          await pendingStore?.save(buildPreservedPendingRecord(targetOpId));
-          markRecentlyChecked(wallet.workspaceId, targetOpId);
-          return {
-            kind: 'response',
-            res: c.json({
-              mode: 'already_paid',
-              operationId: targetOpId,
-              paymentStatus: 'awaiting_payment',
-              entitlementStatus: 'not_started',
-            }),
-          };
-        }
-        return { kind: 'response', res: c.json({ error: 'order_conflict' }, 409) };
-      }
-      if (cancelRes.status === 503 && readStringField(cancelRes.errorData, 'error') === 'desktop_recharge_disabled') {
-        resetPricingCmsCache();
-        throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
-      }
-      if (cancelRes.networkError) {
-        throw Object.assign(new Error('Cancel unavailable'), { status: cancelSignal.aborted ? 504 : 502 });
-      }
-      throw Object.assign(new Error('Cancel unavailable'), { status: cancelRes.status });
-    };
+        throw Object.assign(new Error('Cancel unavailable'), { status: cancelRes.status });
+      };
 
-    const mappedLocale = mapCheckoutLocale(parsed.data.locale);
-    const createDirectOrder = async (
-      opClientId: string,
-      skipWalPrewrite = false,
-    ): Promise<
-      | { kind: 'ok'; data: unknown; derivedOpId: string; walWritten: boolean }
-      | { kind: 'terminal_unpaid'; operationId: string; derivedOpId: string; walWritten: boolean }
-      | { kind: 'response'; res: Response }
-    > => {
-      const derivedOpId = deriveDesktopOperationId(wallet.workspaceId, opClientId);
-      const walWritten = !skipWalPrewrite;
-      if (walWritten) {
+      const mappedLocale = mapCheckoutLocale(parsed.data.locale);
+      const createDirectOrder = async (
+        opClientId: string,
+        skipWalPrewrite = false,
+      ): Promise<
+        | { kind: 'ok'; data: unknown; derivedOpId: string; walWritten: boolean }
+        | { kind: 'terminal_unpaid'; operationId: string; derivedOpId: string; walWritten: boolean }
+        | { kind: 'response'; res: Response }
+      > => {
+        const derivedOpId = deriveDesktopOperationId(wallet.workspaceId, opClientId);
+        const walWritten = !skipWalPrewrite;
+        if (walWritten) {
+          await pendingStore?.save({
+            workspaceId: wallet.workspaceId,
+            operationId: derivedOpId,
+            clientOperationId: opClientId,
+            amountUsd: parsed.data.amountUsd,
+            expectedBonusCents: requestedBonusCents,
+            updatedAt: Date.now(),
+          });
+          rememberClientOp(wallet.workspaceId, derivedOpId, opClientId);
+        }
+        const clearPrewrittenWal = async () => {
+          if (!walWritten) return;
+          await pendingStore?.clearIfMatches(wallet.workspaceId, derivedOpId);
+          clearRecentlyChecked(wallet.workspaceId, derivedOpId);
+        };
+        const createSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
+        const createRes = await fetchOpenDesignJson(
+          `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges`,
+          token,
+          {
+            method: 'POST',
+            body: {
+              amountUsd: String(parsed.data.amountUsd),
+              clientOperationId: opClientId,
+              ...(parsed.data.expectedBonusCents !== undefined ? { expectedBonusCents: parsed.data.expectedBonusCents } : {}),
+              ...(mappedLocale ? { locale: mappedLocale } : {}),
+              source: 'opentv',
+              entry: 'desktop_pricing',
+            },
+            headers: cloudHeaders,
+            signal: createSignal,
+          },
+        );
+        if (createRes.ok) return { kind: 'ok', data: createRes.data, derivedOpId, walWritten };
+        if (createRes.status === 409) {
+          await clearPrewrittenWal();
+          const errorCode = readStringField(createRes.errorData, 'error');
+          if (errorCode === 'offer_changed') {
+            const actualBonusCents = readNonNegativeIntField(createRes.errorData, 'actualBonusCents');
+            return {
+              kind: 'response',
+              res: c.json({
+                error: 'offer_changed',
+                ...(actualBonusCents !== undefined ? { actualBonusCents } : {}),
+              }, 409),
+            };
+          }
+          if (errorCode === 'account_changed') {
+            return { kind: 'response', res: c.json({ error: 'account_changed' }, 409) };
+          }
+          return { kind: 'response', res: c.json({ error: 'order_conflict' }, 409) };
+        }
+        if (createRes.status === 503) {
+          if (readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
+            resetPricingCmsCache();
+            await clearPrewrittenWal();
+            throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
+          }
+          // Self-heal terminal creation failures (e.g. checkoutCreateState='failed' returning 503 with operation).
+          const failedOp =
+            createRes.errorData && typeof createRes.errorData === 'object' && 'operation' in createRes.errorData
+              ? rechargeStatusOperationSchema.safeParse((createRes.errorData as { operation?: unknown }).operation)
+              : null;
+          if (failedOp?.success && (failedOp.data.paymentStatus === 'failed' || failedOp.data.paymentStatus === 'expired')) {
+            return { kind: 'terminal_unpaid', operationId: failedOp.data.operationId, derivedOpId, walWritten };
+          }
+        }
+        if (createRes.status === 400) {
+          await clearPrewrittenWal();
+          return { kind: 'response', res: c.json({ error: 'invalid_selection' }, 400) };
+        }
+        if (createRes.status === 401 || createRes.status === 403 || createRes.status === 429) {
+          await clearPrewrittenWal();
+        }
+        if (createRes.networkError) {
+          throw Object.assign(new Error('Direct recharge unavailable'), { status: createSignal.aborted ? 504 : 502 });
+        }
+        throw Object.assign(new Error('Direct recharge unavailable'), { status: createRes.status });
+      };
+
+      const finalizeDirectCheckout = async (data: unknown, opClientId: string, derivedOpId: string, walWritten: boolean) => {
+        const direct = directRechargeResponseSchema.safeParse(data);
+        if (!direct.success || !isTrustedStripeCheckoutUrl(direct.data.checkoutUrl)) {
+          if (walWritten) {
+            await pendingStore?.clearIfMatches(wallet.workspaceId, derivedOpId);
+            clearRecentlyChecked(wallet.workspaceId, derivedOpId);
+          }
+          return c.json({ error: 'invalid_checkout_url' }, 502);
+        }
+        const normalizedCheckoutUrl = new URL(direct.data.checkoutUrl).href;
+        await verifyCredentials(scope, userId);
         await pendingStore?.save({
           workspaceId: wallet.workspaceId,
-          operationId: derivedOpId,
+          operationId: direct.data.operation.operationId,
           clientOperationId: opClientId,
           amountUsd: parsed.data.amountUsd,
           expectedBonusCents: requestedBonusCents,
           updatedAt: Date.now(),
         });
-        rememberClientOp(wallet.workspaceId, derivedOpId, opClientId);
-      }
-      const clearPrewrittenWal = async () => {
-        if (!walWritten) return;
-        await pendingStore?.clearIfMatches(wallet.workspaceId, derivedOpId);
-        clearRecentlyChecked(wallet.workspaceId, derivedOpId);
+        rememberClientOp(wallet.workspaceId, direct.data.operation.operationId, opClientId);
+        markRecentlyChecked(wallet.workspaceId, direct.data.operation.operationId);
+        return c.json({
+          mode: 'direct',
+          operationId: direct.data.operation.operationId,
+          checkoutUrl: normalizedCheckoutUrl,
+        });
       };
-      const createSignal = AbortSignal.timeout(DIRECT_RECHARGE_TIMEOUT_MS);
-      const createRes = await fetchOpenDesignJson(
-        `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges`,
-        token,
-        {
-          method: 'POST',
-          body: {
-            amountUsd: String(parsed.data.amountUsd),
-            clientOperationId: opClientId,
-            ...(parsed.data.expectedBonusCents !== undefined ? { expectedBonusCents: parsed.data.expectedBonusCents } : {}),
-            ...(mappedLocale ? { locale: mappedLocale } : {}),
-            source: 'opentv',
-            entry: 'desktop_pricing',
-          },
-          headers: cloudHeaders,
-          signal: createSignal,
-        },
+
+      const rotateAndCreateDirectOrder = async (deadOpId: string, prevDerivedOpId: string) => {
+        const cancelOutcome = await cancelOperation(deadOpId);
+        if (cancelOutcome.kind === 'response') return cancelOutcome.res;
+        if (prevDerivedOpId.toLowerCase() !== deadOpId.toLowerCase()) {
+          await pendingStore?.clearIfMatches(wallet.workspaceId, prevDerivedOpId);
+          clearRecentlyChecked(wallet.workspaceId, prevDerivedOpId);
+        }
+        const freshClientOperationId = randomUUID();
+        if (requestedClientOpId) {
+          rememberRotatedClientOp(wallet.workspaceId, requestedClientOpId, freshClientOperationId);
+        }
+        if (persistedClientOp && persistedClientOp.toLowerCase() !== requestedClientOpId?.toLowerCase()) {
+          rememberRotatedClientOp(wallet.workspaceId, persistedClientOp, freshClientOperationId);
+        }
+        const retryOutcome = await createDirectOrder(freshClientOperationId, false);
+        if (retryOutcome.kind === 'response') return retryOutcome.res;
+        if (retryOutcome.kind === 'terminal_unpaid') {
+          throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge unavailable');
+        }
+        return finalizeDirectCheckout(retryOutcome.data, freshClientOperationId, retryOutcome.derivedOpId, retryOutcome.walWritten);
+      };
+
+      if (prevOpId) {
+        const cancelOutcome = await cancelOperation(prevOpId);
+        if (cancelOutcome.kind === 'response') return cancelOutcome.res;
+      }
+
+      const alreadyPersistedSameClientOp = Boolean(
+        samePersistedSelection &&
+        persistedClientOp &&
+        persistedClientOp.toLowerCase() === effectiveClientOpId.toLowerCase(),
       );
-      if (createRes.ok) return { kind: 'ok', data: createRes.data, derivedOpId, walWritten };
-      if (createRes.status === 409) {
-        await clearPrewrittenWal();
-        const errorCode = readStringField(createRes.errorData, 'error');
-        if (errorCode === 'offer_changed') {
-          const actualBonusCents = readNonNegativeIntField(createRes.errorData, 'actualBonusCents');
-          return {
-            kind: 'response',
-            res: c.json({
-              error: 'offer_changed',
-              ...(actualBonusCents !== undefined ? { actualBonusCents } : {}),
-            }, 409),
-          };
+      beginInFlightCreate(wallet.workspaceId);
+      try {
+        const createOutcome = await createDirectOrder(effectiveClientOpId, alreadyPersistedSameClientOp);
+        if (createOutcome.kind === 'response') return createOutcome.res;
+        if (createOutcome.kind === 'terminal_unpaid') {
+          return await rotateAndCreateDirectOrder(createOutcome.operationId, createOutcome.derivedOpId);
         }
-        if (errorCode === 'account_changed') {
-          return { kind: 'response', res: c.json({ error: 'account_changed' }, 409) };
+
+        // Security invariant: if checkoutUrl is present (non-nullish), strictly validate it as a Stripe URL.
+        const rawCheckoutUrl =
+          createOutcome.data && typeof createOutcome.data === 'object' && 'checkoutUrl' in createOutcome.data
+            ? (createOutcome.data as { checkoutUrl?: unknown }).checkoutUrl
+            : undefined;
+        if (rawCheckoutUrl !== undefined && rawCheckoutUrl !== null) {
+          return await finalizeDirectCheckout(createOutcome.data, effectiveClientOpId, createOutcome.derivedOpId, createOutcome.walWritten);
         }
-        return { kind: 'response', res: c.json({ error: 'order_conflict' }, 409) };
-      }
-      if (createRes.status === 503) {
-        if (readStringField(createRes.errorData, 'error') === 'desktop_recharge_disabled') {
-          resetPricingCmsCache();
-          await clearPrewrittenWal();
-          throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge disabled');
-        }
-        // Self-heal terminal creation failures (e.g. checkoutCreateState='failed' returning 503 with operation).
-        const failedOp =
-          createRes.errorData && typeof createRes.errorData === 'object' && 'operation' in createRes.errorData
-            ? rechargeStatusOperationSchema.safeParse((createRes.errorData as { operation?: unknown }).operation)
-            : null;
-        if (failedOp?.success && (failedOp.data.paymentStatus === 'failed' || failedOp.data.paymentStatus === 'expired')) {
-          return { kind: 'terminal_unpaid', operationId: failedOp.data.operationId, derivedOpId, walWritten };
-        }
-      }
-      if (createRes.status === 400) {
-        await clearPrewrittenWal();
-        return { kind: 'response', res: c.json({ error: 'invalid_selection' }, 400) };
-      }
-      if (createRes.status === 401 || createRes.status === 403 || createRes.status === 429) {
-        await clearPrewrittenWal();
-      }
-      if (createRes.networkError) {
-        throw Object.assign(new Error('Direct recharge unavailable'), { status: createSignal.aborted ? 504 : 502 });
-      }
-      throw Object.assign(new Error('Direct recharge unavailable'), { status: createRes.status });
-    };
 
-    const finalizeDirectCheckout = async (data: unknown, opClientId: string, derivedOpId: string, walWritten: boolean) => {
-      const direct = directRechargeResponseSchema.safeParse(data);
-      if (!direct.success || !isTrustedStripeCheckoutUrl(direct.data.checkoutUrl)) {
-        if (walWritten) {
-          await pendingStore?.clearIfMatches(wallet.workspaceId, derivedOpId);
-          clearRecentlyChecked(wallet.workspaceId, derivedOpId);
-        }
-        return c.json({ error: 'invalid_checkout_url' }, 502);
-      }
-      const normalizedCheckoutUrl = new URL(direct.data.checkoutUrl).href;
-      await verifyCredentials(scope, userId);
-      await pendingStore?.save({
-        workspaceId: wallet.workspaceId,
-        operationId: direct.data.operation.operationId,
-        clientOperationId: opClientId,
-        amountUsd: parsed.data.amountUsd,
-        expectedBonusCents: requestedBonusCents,
-        updatedAt: Date.now(),
-      });
-      rememberClientOp(wallet.workspaceId, direct.data.operation.operationId, opClientId);
-      markRecentlyChecked(wallet.workspaceId, direct.data.operation.operationId);
-      return c.json({
-        mode: 'direct',
-        operationId: direct.data.operation.operationId,
-        checkoutUrl: normalizedCheckoutUrl,
-      });
-    };
-
-    const rotateAndCreateDirectOrder = async (deadOpId: string, prevDerivedOpId: string) => {
-      const cancelOutcome = await cancelOperation(deadOpId);
-      if (cancelOutcome.kind === 'response') return cancelOutcome.res;
-      if (prevDerivedOpId.toLowerCase() !== deadOpId.toLowerCase()) {
-        await pendingStore?.clearIfMatches(wallet.workspaceId, prevDerivedOpId);
-        clearRecentlyChecked(wallet.workspaceId, prevDerivedOpId);
-      }
-      const freshClientOperationId = randomUUID();
-      if (requestedClientOpId) {
-        rememberRotatedClientOp(wallet.workspaceId, requestedClientOpId, freshClientOperationId);
-      }
-      if (persistedClientOp && persistedClientOp.toLowerCase() !== requestedClientOpId?.toLowerCase()) {
-        rememberRotatedClientOp(wallet.workspaceId, persistedClientOp, freshClientOperationId);
-      }
-      const retryOutcome = await createDirectOrder(freshClientOperationId, false);
-      if (retryOutcome.kind === 'response') return retryOutcome.res;
-      if (retryOutcome.kind === 'terminal_unpaid') {
-        throw rechargeHttpError(503, 'wallet_unavailable', 'Direct recharge unavailable');
-      }
-      return finalizeDirectCheckout(retryOutcome.data, freshClientOperationId, retryOutcome.derivedOpId, retryOutcome.walWritten);
-    };
-
-    if (prevOpId) {
-      const cancelOutcome = await cancelOperation(prevOpId);
-      if (cancelOutcome.kind === 'response') return cancelOutcome.res;
-    }
-
-    const alreadyPersistedSameClientOp = Boolean(
-      samePersistedSelection &&
-      persistedClientOp &&
-      persistedClientOp.toLowerCase() === effectiveClientOpId.toLowerCase(),
-    );
-    beginInFlightCreate(wallet.workspaceId);
-    try {
-      const createOutcome = await createDirectOrder(effectiveClientOpId, alreadyPersistedSameClientOp);
-      if (createOutcome.kind === 'response') return createOutcome.res;
-      if (createOutcome.kind === 'terminal_unpaid') {
-        return await rotateAndCreateDirectOrder(createOutcome.operationId, createOutcome.derivedOpId);
-      }
-
-      // Security invariant: if checkoutUrl is present (non-nullish), strictly validate it as a Stripe URL.
-      const rawCheckoutUrl =
-        createOutcome.data && typeof createOutcome.data === 'object' && 'checkoutUrl' in createOutcome.data
-          ? (createOutcome.data as { checkoutUrl?: unknown }).checkoutUrl
-          : undefined;
-      if (rawCheckoutUrl !== undefined && rawCheckoutUrl !== null) {
-        return await finalizeDirectCheckout(createOutcome.data, effectiveClientOpId, createOutcome.derivedOpId, createOutcome.walWritten);
-      }
-
-      // Idempotent 200 without checkoutUrl: dispatch by operation.paymentStatus instead of failing with 502.
-      const rawOp =
-        createOutcome.data && typeof createOutcome.data === 'object' && 'operation' in createOutcome.data
-          ? (createOutcome.data as { operation?: unknown }).operation
-          : undefined;
-      const parsedOp = rechargeStatusOperationSchema.safeParse(rawOp);
-      if (!parsedOp.success) {
-        if (createOutcome.walWritten) {
-          await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
-          clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
-        }
-        return c.json({ error: 'invalid_checkout_url' }, 502);
-      }
-      const opId = parsedOp.data.operationId;
-      const paymentStatus = parsedOp.data.paymentStatus;
-      let entitlementStatus = parsedOp.data.entitlementStatus ?? 'pending';
-
-      if (paymentStatus === 'paid') {
-        if (entitlementStatus !== 'applied') {
-          try {
-            const reconcileSignal = AbortSignal.timeout(STATUS_POLL_TIMEOUT_MS);
-            const reconcileRes = await fetchOpenDesignJson(
-              `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges/${encodeURIComponent(opId)}`,
-              token,
-              { method: 'GET', headers: cloudHeaders, signal: reconcileSignal },
-            );
-            if (reconcileRes.ok) {
-              const rawReconciled = reconcileRes.data && typeof reconcileRes.data === 'object' && 'operation' in reconcileRes.data
-                ? (reconcileRes.data as { operation?: unknown }).operation
-                : reconcileRes.data;
-              const parsedReconciled = rechargeStatusOperationSchema.safeParse(rawReconciled);
-              if (parsedReconciled.success && parsedReconciled.data.operationId.toLowerCase() === opId.toLowerCase()) {
-                entitlementStatus = parsedReconciled.data.entitlementStatus ?? entitlementStatus;
-              }
-            }
-          } catch {
-            // fail-open: return already_paid with current entitlementStatus if best-effort reconcile fails.
-          }
-        }
-        await verifyCredentials(scope, userId);
-        if (isTerminalRechargeStatus('paid', entitlementStatus)) {
-          await pendingStore?.clearIfMatches(wallet.workspaceId, opId);
-          clearRecentlyChecked(wallet.workspaceId, opId);
-          if (createOutcome.derivedOpId.toLowerCase() !== opId.toLowerCase()) {
+        // Idempotent 200 without checkoutUrl: dispatch by operation.paymentStatus instead of failing with 502.
+        const rawOp =
+          createOutcome.data && typeof createOutcome.data === 'object' && 'operation' in createOutcome.data
+            ? (createOutcome.data as { operation?: unknown }).operation
+            : undefined;
+        const parsedOp = rechargeStatusOperationSchema.safeParse(rawOp);
+        if (!parsedOp.success) {
+          if (createOutcome.walWritten) {
             await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
             clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
           }
-        } else {
+          return c.json({ error: 'invalid_checkout_url' }, 502);
+        }
+        const opId = parsedOp.data.operationId;
+        const paymentStatus = parsedOp.data.paymentStatus;
+        let entitlementStatus = parsedOp.data.entitlementStatus ?? 'pending';
+
+        if (paymentStatus === 'paid') {
+          if (entitlementStatus !== 'applied') {
+            try {
+              const reconcileSignal = AbortSignal.timeout(STATUS_POLL_TIMEOUT_MS);
+              const reconcileRes = await fetchOpenDesignJson(
+                `${apiUrl}/api/v1/workspaces/${wsSegment}/billing/desktop-recharges/${encodeURIComponent(opId)}`,
+                token,
+                { method: 'GET', headers: cloudHeaders, signal: reconcileSignal },
+              );
+              if (reconcileRes.ok) {
+                const rawReconciled = reconcileRes.data && typeof reconcileRes.data === 'object' && 'operation' in reconcileRes.data
+                  ? (reconcileRes.data as { operation?: unknown }).operation
+                  : reconcileRes.data;
+                const parsedReconciled = rechargeStatusOperationSchema.safeParse(rawReconciled);
+                if (parsedReconciled.success && parsedReconciled.data.operationId.toLowerCase() === opId.toLowerCase()) {
+                  entitlementStatus = parsedReconciled.data.entitlementStatus ?? entitlementStatus;
+                }
+              }
+            } catch {
+              // fail-open: return already_paid with current entitlementStatus if best-effort reconcile fails.
+            }
+          }
+          await verifyCredentials(scope, userId);
+          if (isTerminalRechargeStatus('paid', entitlementStatus)) {
+            await pendingStore?.clearIfMatches(wallet.workspaceId, opId);
+            clearRecentlyChecked(wallet.workspaceId, opId);
+            if (createOutcome.derivedOpId.toLowerCase() !== opId.toLowerCase()) {
+              await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
+              clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
+            }
+          } else {
+            await pendingStore?.save(buildPreservedPendingRecord(opId, {
+              clientOperationId: effectiveClientOpId,
+              amountUsd: parsed.data.amountUsd,
+              expectedBonusCents: requestedBonusCents,
+            }));
+            markRecentlyChecked(wallet.workspaceId, opId);
+          }
+          return c.json({ mode: 'already_paid', operationId: opId, paymentStatus: 'paid', entitlementStatus });
+        }
+
+        if (paymentStatus === 'failed' || paymentStatus === 'expired') {
+          return await rotateAndCreateDirectOrder(opId, createOutcome.derivedOpId);
+        }
+
+        if (paymentStatus === 'awaiting_payment' || paymentStatus === 'created' || paymentStatus === 'unknown') {
+          await verifyCredentials(scope, userId);
           await pendingStore?.save(buildPreservedPendingRecord(opId, {
             clientOperationId: effectiveClientOpId,
             amountUsd: parsed.data.amountUsd,
             expectedBonusCents: requestedBonusCents,
           }));
           markRecentlyChecked(wallet.workspaceId, opId);
+          return c.json({
+            mode: 'already_paid',
+            operationId: opId,
+            paymentStatus,
+            entitlementStatus: parsedOp.data.entitlementStatus ?? 'not_started',
+          });
         }
-        return c.json({ mode: 'already_paid', operationId: opId, paymentStatus: 'paid', entitlementStatus });
-      }
 
-      if (paymentStatus === 'failed' || paymentStatus === 'expired') {
-        return await rotateAndCreateDirectOrder(opId, createOutcome.derivedOpId);
+        if (createOutcome.walWritten) {
+          await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
+          clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
+        }
+        return c.json({ error: 'invalid_checkout_url' }, 502);
+      } finally {
+        endInFlightCreate(wallet.workspaceId);
       }
-
-      if (paymentStatus === 'awaiting_payment' || paymentStatus === 'created' || paymentStatus === 'unknown') {
-        await verifyCredentials(scope, userId);
-        await pendingStore?.save(buildPreservedPendingRecord(opId, {
-          clientOperationId: effectiveClientOpId,
-          amountUsd: parsed.data.amountUsd,
-          expectedBonusCents: requestedBonusCents,
-        }));
-        markRecentlyChecked(wallet.workspaceId, opId);
-        return c.json({
-          mode: 'already_paid',
-          operationId: opId,
-          paymentStatus,
-          entitlementStatus: parsedOp.data.entitlementStatus ?? 'not_started',
-        });
-      }
-
-      if (createOutcome.walWritten) {
-        await pendingStore?.clearIfMatches(wallet.workspaceId, createOutcome.derivedOpId);
-        clearRecentlyChecked(wallet.workspaceId, createOutcome.derivedOpId);
-      }
-      return c.json({ error: 'invalid_checkout_url' }, 502);
-    } finally {
-      endInFlightCreate(wallet.workspaceId);
-    }
+    });
   });
   return routes;
 }

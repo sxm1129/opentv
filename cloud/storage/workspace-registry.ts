@@ -2,8 +2,9 @@ import path from 'node:path';
 import type { CloudProjectHooks } from '../../server/cloud-contracts.ts';
 import type { ProjectMetadata } from '../../shared/types.ts';
 import { type PgPool, withTransaction } from '../db.ts';
+import type { CloudLogger } from '../logger.ts';
 import { PgS3AssetStorage } from './asset-storage.ts';
-import type { S3Client } from './s3-client.ts';
+import { S3Error, type S3Client } from './s3-client.ts';
 
 function assertSafeWorkspaceId(workspaceId: string): string {
   const clean = workspaceId.trim();
@@ -19,6 +20,7 @@ export class PgWorkspaceRegistry {
   private readonly s3: S3Client;
   private readonly redirectReadsEnabled: () => boolean;
   private readonly evictionEnabled: () => boolean;
+  private readonly logger?: CloudLogger;
   private readonly ownedCache = new Map<string, Set<string>>();
   private readonly cacheEpoch = new Map<string, number>();
 
@@ -28,12 +30,14 @@ export class PgWorkspaceRegistry {
     s3: S3Client;
     redirectReadsEnabled: () => boolean;
     evictionEnabled?: () => boolean;
+    logger?: CloudLogger;
   }) {
     this.pool = options.pool;
     this.baseProjectsRoot = options.baseProjectsRoot;
     this.s3 = options.s3;
     this.redirectReadsEnabled = options.redirectReadsEnabled;
     this.evictionEnabled = options.evictionEnabled ?? (() => false);
+    this.logger = options.logger;
   }
 
   private bumpEpoch(workspaceId: string): void {
@@ -172,10 +176,53 @@ export class PgWorkspaceRegistry {
         this.ownedCache.get(workspaceId)?.delete(projectId);
         if (shouldDeletePrefix) {
           await this.s3.deletePrefix(`workspaces/${workspaceId}/projects/${projectId}/`);
+          await this.pool.query(
+            `UPDATE projects_index
+             SET s3_deleted_at = COALESCE(s3_deleted_at, now()), updated_at = now()
+             WHERE workspace_id = $1 AND project_id = $2 AND publication = 'deleting'`,
+            [workspaceId, projectId],
+          );
         }
       },
       assetStorage,
       isEvictionEnabled: this.evictionEnabled,
     };
+  }
+
+  async reapPendingProjectDeletions(
+    limit = 50,
+  ): Promise<{ attempted: number; completed: number; failed: number }> {
+    const safeLimit = Number.isFinite(limit) ? Math.min(500, Math.trunc(limit)) : 50;
+    if (safeLimit <= 0) return { attempted: 0, completed: 0, failed: 0 };
+    const pending = await this.pool.query<{ workspace_id: string; project_id: string }>(
+      `SELECT workspace_id, project_id
+       FROM projects_index
+       WHERE publication = 'deleting' AND s3_deleted_at IS NULL
+       ORDER BY updated_at ASC
+       LIMIT $1`,
+      [safeLimit],
+    );
+    let completed = 0;
+    let failed = 0;
+    for (const row of pending.rows) {
+      try {
+        await this.s3.deletePrefix(`workspaces/${row.workspace_id}/projects/${row.project_id}/`);
+        await this.pool.query(
+          `UPDATE projects_index
+           SET s3_deleted_at = COALESCE(s3_deleted_at, now()), updated_at = now()
+           WHERE workspace_id = $1 AND project_id = $2 AND publication = 'deleting'`,
+          [row.workspace_id, row.project_id],
+        );
+        completed += 1;
+      } catch (error) {
+        failed += 1;
+        this.logger?.warn({
+          event: 'S3_DELETE_REAP_FAILED',
+          wsId: row.workspace_id,
+          errorCategory: error instanceof S3Error ? `s3_${error.status}` : 's3_delete_error',
+        });
+      }
+    }
+    return { attempted: pending.rows.length, completed, failed };
   }
 }

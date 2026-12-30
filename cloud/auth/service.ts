@@ -42,6 +42,9 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_COOLDOWN_SEC = 60;
 const OTP_IP_PER_MIN = 3;
 const OTP_IP_PER_HOUR = 15;
+const LOGIN_LOCKOUT_THRESHOLD = 5;
+const LOGIN_LOCKOUT_BASE_SEC = 30;
+const LOGIN_LOCKOUT_MAX_SEC = 900;
 const OTP_EMAIL_RE = /^[^@\s<>\u0000-\u001f\u007f]+@[^@\s<>\u0000-\u001f\u007f]+\.[^@\s<>\u0000-\u001f\u007f]+$/;
 const MAX_PASSWORD_LENGTH = 256;
 const NOTIFY_SESSION_BATCH_SIZE = 200;
@@ -203,7 +206,7 @@ export class CloudAuthService {
     const codeHash = shouldSend ? hashOtp(email, input.purpose, code, this.otpPepper) : sha256Hex(randomBytes(32).toString('hex'));
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
-    await withTransaction(this.pool, async (client) => {
+    const otpId = await withTransaction(this.pool, async (client) => {
       // Deterministic advisory lock order prevents concurrent cooldown & IP-limit bypasses.
       if (ip) {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`otp_ip:${ip}`]);
@@ -212,7 +215,8 @@ export class CloudAuthService {
       const cool = await client.query<{ recent: boolean }>(
         `SELECT EXISTS (
           SELECT 1 FROM email_verifications
-          WHERE email = $1 AND purpose = $2 AND created_at > now() - ($3::int * interval '1 second')
+          WHERE email = $1 AND purpose = $2 AND delivery_failed = FALSE
+            AND created_at > now() - ($3::int * interval '1 second')
         ) AS recent`,
         [email, input.purpose, OTP_COOLDOWN_SEC],
       );
@@ -225,7 +229,7 @@ export class CloudAuthService {
             count(*) FILTER (WHERE created_at > now() - interval '1 minute') AS per_min,
             count(*) FILTER (WHERE created_at > now() - interval '1 hour') AS per_hour
            FROM email_verifications
-           WHERE requester_ip = $1`,
+           WHERE requester_ip = $1 AND delivery_failed = FALSE`,
           [ip],
         );
         const perMin = Number(ipLimit.rows[0]?.per_min ?? '0');
@@ -239,20 +243,42 @@ export class CloudAuthService {
          WHERE email = $1 AND purpose = $2 AND consumed_at IS NULL`,
         [email, input.purpose],
       );
-      await client.query(
+      const inserted = await client.query<{ id: string }>(
         `INSERT INTO email_verifications (email, purpose, code_sha256, requester_ip, expires_at, consumed_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
         [email, input.purpose, codeHash, ip, expiresAt, shouldSend ? null : new Date()],
       );
+      return inserted.rows[0]?.id;
     });
 
     if (!shouldSend) return;
     const dict = getAuthDictionary(input.locale ?? 'en');
-    await this.sendEmail({
-      to: email,
-      subject: dict.otpSubject,
-      text: `${dict.otpBodyPrefix}${code}${dict.otpBodySuffix}`,
-    });
+    try {
+      await this.sendEmail({
+        to: email,
+        subject: dict.otpSubject,
+        text: `${dict.otpBodyPrefix}${code}${dict.otpBodySuffix}`,
+      });
+    } catch (error) {
+      if (otpId !== undefined) {
+        await this.pool.query(
+          `UPDATE email_verifications
+           SET delivery_failed = TRUE, consumed_at = COALESCE(consumed_at, now())
+           WHERE id = $1`,
+          [otpId],
+        ).catch((markErr: unknown) => {
+          const codeField = markErr && typeof markErr === 'object' && 'code' in markErr
+            ? (markErr as { code?: unknown }).code
+            : undefined;
+          this.logger?.error({
+            event: 'OTP_DELIVERY_FAILURE_MARK_FAILED',
+            errorCategory: typeof codeField === 'string' ? codeField : 'db_update_error',
+          });
+        });
+      }
+      throw error;
+    }
   }
 
   private async verifyAndConsumeOtp(email: string, purpose: OtpPurpose, otpCode: string): Promise<number> {
@@ -432,6 +458,24 @@ export class CloudAuthService {
     }
   }
 
+  private async recordLoginFailure(email: string): Promise<boolean> {
+    const res = await this.pool.query<{ locked: boolean }>(
+      `INSERT INTO auth_login_attempts (email, failures, locked_until, updated_at)
+       VALUES ($1, 1, NULL, now())
+       ON CONFLICT (email) DO UPDATE
+       SET failures = auth_login_attempts.failures + 1,
+           locked_until = CASE
+             WHEN auth_login_attempts.failures + 1 >= $2
+             THEN now() + (LEAST($4::int, ($3::bigint * (1::bigint << LEAST(auth_login_attempts.failures + 1 - $2, 10))))::int * interval '1 second')
+             ELSE NULL
+           END,
+           updated_at = now()
+       RETURNING (locked_until IS NOT NULL AND locked_until > now()) AS locked`,
+      [email, LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_BASE_SEC, LOGIN_LOCKOUT_MAX_SEC],
+    );
+    return Boolean(res.rows[0]?.locked);
+  }
+
   async login(input: {
     email: string;
     password: string;
@@ -439,6 +483,19 @@ export class CloudAuthService {
     userAgent?: string;
   }): Promise<{ session: CloudAuthSession; rawToken: string; cookie: string }> {
     const email = normalizeEmail(input.email);
+    if (!email || email.length > 254) {
+      throw new CloudAuthError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+    }
+    const lockRes = await this.pool.query<{ locked: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM auth_login_attempts
+         WHERE email = $1 AND locked_until IS NOT NULL AND locked_until > now()
+       ) AS locked`,
+      [email],
+    );
+    if (lockRes.rows[0]?.locked) {
+      throw new CloudAuthError(429, 'RATE_LIMITED', 'Too many login attempts. Please try again later.');
+    }
     const res = await this.pool.query<{
       id: string;
       email: string;
@@ -453,6 +510,10 @@ export class CloudAuthService {
     );
     const user = res.rows[0];
     if (!user || user.status !== 'active' || input.password.length > MAX_PASSWORD_LENGTH || !(await verifyPassword(input.password, user.password_hash))) {
+      const locked = await this.recordLoginFailure(email);
+      if (locked) {
+        throw new CloudAuthError(429, 'RATE_LIMITED', 'Too many login attempts. Please try again later.');
+      }
       throw new CloudAuthError(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
     }
     const wsRes = await this.pool.query<{
@@ -486,6 +547,7 @@ export class CloudAuthService {
         [sessionId, tokenHash, user.id, ws.workspace_id, csrfToken, input.ipAddress ?? null, input.userAgent?.slice(0, 256) ?? null, expiresAt],
       );
       await client.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
+      await client.query('DELETE FROM auth_login_attempts WHERE email = $1', [email]);
     });
 
     const session: CloudAuthSession = {

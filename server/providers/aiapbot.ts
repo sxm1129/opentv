@@ -30,7 +30,7 @@ import type { DnsResolver } from '../net/public-ip.ts'; import {
   readId, readJson, readStatus, redactAiapbotError, submitSignal, type AiapbotFetch,
 } from './aiapbot-http.ts';
 import { videoFromSuccess, videoOutputFromSuccess } from './aiapbot-video-output.ts';
-import { clearImageTaskKeys, recordImageTaskKey } from './aiapbot-images.ts';
+import { clearImageTaskKeys, pollWithTransientRetry, recordImageTaskKey } from './aiapbot-images.ts';
 import { enrichAiapbotImageCapabilities, resolveAiapbotImageSize } from './aiapbot-image-size.ts';
 import { fitAiapbotVideoFrame } from './aiapbot-video-frames.ts';
 import { isAiapbotUpscaleRequest, prepareAiapbotVideoUpscale } from './aiapbot-video-upscale.ts';
@@ -400,7 +400,7 @@ export async function generateAiapbotVideo(
   const receipt = makeReceipt(id);
   await req.onReceipt?.({ ...receipt, status: 'pending' });
   const started = clock.now();
-  let serverErrors = 0;
+  const pollState = { serverErrors: 0 };
   let videoSucceeded = false;
   const pending = async () => {
     if (!videoSucceeded) await req.onReceipt?.({ ...receipt, status: 'pending', waitTimedOut: true });
@@ -409,16 +409,11 @@ export async function generateAiapbotVideo(
   try {
     for (;;) {
       if (signal.aborted || clock.now() - started > model.pollBudgetMs) throw await pending();
-      const response = await request(`${baseUrl}/video/jobs/${encodeURIComponent(id)}`, {
-        method: 'GET', headers: aiapbotHeaders(req.apiKey, true), signal,
+      const response = await pollWithTransientRetry({
+        request: () => request(`${baseUrl}/video/jobs/${encodeURIComponent(id)}`, { method: 'GET', headers: aiapbotHeaders(req.apiKey, true), signal }),
+        signal, wait: (ms, s) => clock.wait(ms, s), intervalMs: POLL_INTERVAL_MS, limit: POLL_5XX_LIMIT,
+        state: pollState, onPending: pending, expired: () => clock.now() - started > model.pollBudgetMs,
       });
-      if (response.status >= 500) {
-        serverErrors += 1;
-        await cancelResponseBody(response);
-        if (serverErrors >= POLL_5XX_LIMIT) throw await pending();
-        await clock.wait(POLL_INTERVAL_MS, signal);
-        continue;
-      }
       const body = await readJson(response, req.apiKey, req.prompt);
       if (!response.ok) {
         if (response.status === 402) throw aiapbotPortalError(id);
@@ -592,7 +587,7 @@ export async function generateAiapbotImage(
     return isCurrentTask() ? billingStillOpen(id, 'image') : new Error(`Aiapbot image task ${id} may still be running. Check the task before resubmitting.`);
   };
   const started = clock.now();
-  let serverErrors = 0;
+  const pollState = { serverErrors: 0 };
   let initial = current !== undefined;
   let currentStatus = readStatus(current) || 'processing';
   try {
@@ -617,12 +612,11 @@ export async function generateAiapbotImage(
       }
       if (kind === 'unknown' || clock.now() - started > model.pollBudgetMs) throw await unresolved();
       if (skipWait) skipWait = false; else await clock.wait(POLL_INTERVAL_MS, signal);
-      const polled = await request(`${baseUrl}/images/jobs/${encodeURIComponent(id)}`, { method: 'GET', headers: aiapbotHeaders(req.apiKey, true), signal });
-      if (polled.status >= 500) {
-        serverErrors += 1; await cancelResponseBody(polled);
-        if (serverErrors >= POLL_5XX_LIMIT) throw await unresolved();
-        continue;
-      }
+      const polled = await pollWithTransientRetry({
+        request: () => request(`${baseUrl}/images/jobs/${encodeURIComponent(id)}`, { method: 'GET', headers: aiapbotHeaders(req.apiKey, true), signal }),
+        signal, wait: (ms, s) => clock.wait(ms, s), intervalMs: POLL_INTERVAL_MS, limit: POLL_5XX_LIMIT,
+        state: pollState, onPending: unresolved, expired: () => clock.now() - started > model.pollBudgetMs,
+      });
       try { current = await readJson(polled, req.apiKey, req.prompt); } catch (err) { if (!imageSucceeded && !signal.aborted) await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true }); throw err; }
       if (!polled.ok) {
         if (polled.status === 402) { if ((!accepted || isCurrentTask()) && !imageSucceeded) await req.onImageReceipt?.({ taskId: id, accountHash, modelId: model.id, status: 'pending', waitTimedOut: true }); throw aiapbotPortalError(id); }

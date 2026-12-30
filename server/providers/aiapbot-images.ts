@@ -37,6 +37,40 @@ function accountHash(apiKey: string): string {
   return createHash('sha256').update(apiKey.trim()).digest('hex');
 }
 
+export async function pollWithTransientRetry(opts: {
+  request: () => Promise<Response>;
+  signal: AbortSignal;
+  wait: (ms: number, signal: AbortSignal) => Promise<void>;
+  intervalMs: number;
+  limit: number;
+  state: { serverErrors: number };
+  onPending: () => Promise<Error>;
+  expired?: () => boolean;
+}): Promise<Response> {
+  for (;;) {
+    if (opts.signal.aborted || opts.expired?.()) throw await opts.onPending();
+    let response: Response;
+    try {
+      response = await opts.request();
+    } catch (error) {
+      if (opts.signal.aborted) throw await opts.onPending();
+      opts.state.serverErrors += 1;
+      if (opts.state.serverErrors >= opts.limit) throw await opts.onPending();
+      console.warn('[aiapbot] transient poll error, retrying:', error instanceof Error ? error.name : 'unknown');
+      await opts.wait(opts.intervalMs, opts.signal);
+      continue;
+    }
+    if (response.status >= 500) {
+      opts.state.serverErrors += 1;
+      await cancelResponseBody(response);
+      if (opts.state.serverErrors >= opts.limit) throw await opts.onPending();
+      await opts.wait(opts.intervalMs, opts.signal);
+      continue;
+    }
+    return response;
+  }
+}
+
 export async function recoverAiapbotImage(
   order: Pick<ImageOrder, 'taskId' | 'providerId' | 'accountHash' | 'status'>,
   apiKey: string | undefined,
@@ -61,6 +95,8 @@ export async function recoverAiapbotImage(
     if (!response.ok) {
       await cancelResponseBody(response);
       if (response.status === 402) throw aiapbotPortalError(order.taskId);
+      if (response.status === 401 || response.status === 403) throw new VideoRecoveryAccessError(response.status);
+      if (response.status === 404) throw new Error(`Aiapbot image job ${order.taskId} not found (HTTP 404).`);
       if (current !== 'succeeded') await mark('pending');
       return undefined;
     }

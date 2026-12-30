@@ -461,12 +461,14 @@ test('S04 P2: batchIdx > 0 unguarded->guarded retry adopts .pending owner before
   assert.equal(posts, 2);
 
   b1Mode = 'throw';
-  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-batch-own', { guarded: true, idempotencyKey: 'k-bo' }), /network reset/);
+  // P1-18 retries transient network errors up to POLL_5XX_LIMIT and marks waitTimedOut: true before surfacing billing open.
+  await assert.rejects(() => executor.runNode(project.id, canvas.id, 'img-batch-own', { guarded: true, idempotencyKey: 'k-bo' }), /still billing/);
   const receipt = new ExecutionReceipt(project.rootDir, canvas.id, 'img-batch-own');
   const pendingJob = await receipt.pendingJob();
   assert.ok(pendingJob);
   const adopted = (await store.getProject(project.id)).imageOrders?.find(o => o.taskId === 'ord-bo-1');
   assert.equal(adopted?.jobId, pendingJob);
+  assert.equal(adopted?.waitTimedOut, true);
   assert.ok(adopted?.completionDigest);
 
   b1Mode = 'ok';

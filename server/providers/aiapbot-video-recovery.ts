@@ -6,7 +6,7 @@ import {
   AIAPBOT_ORDER_WORKSPACE, aiapbotAccountHash, classifyStatus,
 } from './aiapbot.ts';
 import {
-  aiapbotHeaders, cancelResponseBody, readJson, readStatus, type AiapbotFetch,
+  aiapbotHeaders, aiapbotPortalError, cancelResponseBody, readJson, readStatus, type AiapbotFetch,
 } from './aiapbot-http.ts';
 import { videoOutputFromSuccess } from './aiapbot-video-output.ts';
 import { VideoRecoveryAccessError } from './errors.ts';
@@ -41,6 +41,9 @@ export async function recoverAiapbotVideoOutput(
     });
     if (!response.ok) {
       await cancelResponseBody(response);
+      if (response.status === 402) throw aiapbotPortalError(order.taskId);
+      if (response.status === 401 || response.status === 403) throw new VideoRecoveryAccessError(response.status);
+      if (response.status === 404) throw new Error(`Aiapbot video job ${order.taskId} not found (HTTP 404).`);
       if (current !== 'succeeded') await mark('pending');
       return undefined;
     }

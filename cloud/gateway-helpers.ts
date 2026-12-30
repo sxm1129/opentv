@@ -183,9 +183,15 @@ export function computeTextActualMicroFromUsage(
 ): bigint | undefined {
   if (modality !== 'text' || !metadata?.usage || typeof metadata.usage !== 'object') return undefined;
   const usage = metadata.usage as { promptTokens?: unknown; completionTokens?: unknown };
-  const inTok = typeof usage.promptTokens === 'number' && Number.isFinite(usage.promptTokens) && usage.promptTokens >= 0 ? usage.promptTokens : undefined;
-  const outTok = typeof usage.completionTokens === 'number' && Number.isFinite(usage.completionTokens) && usage.completionTokens >= 0 ? usage.completionTokens : undefined;
+  const parseNonNegToken = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const inTok = parseNonNegToken(usage.promptTokens);
+  const outTok = parseNonNegToken(usage.completionTokens);
+  if ((usage.promptTokens !== undefined && inTok === undefined) || (usage.completionTokens !== undefined && outTok === undefined)) {
+    return undefined;
+  }
   if (inTok === undefined && outTok === undefined) return undefined;
+  if ((inTok ?? 0) === 0 && (outTok ?? 0) === 0) return 0n;
   try {
     return quoteOperation({ modelId, modality: 'text', maxInputTokens: inTok ?? 0, maxOutputTokens: outTok ?? 0 }).estimateMicro;
   } catch {
