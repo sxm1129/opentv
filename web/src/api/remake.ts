@@ -11,6 +11,7 @@ import type {
   RemakeLibraryKind,
 } from '@shared/remake-types';
 import { ApiError, apiRequest } from './client';
+import { apiFetch, apiUrl, ensureCloudCsrfToken, handleCloudAuthFailure } from './transport';
 import { detectClientSurface, getTrackingRequestHeaders, shouldSuppressServerTracking } from '../tracking/tracert';
 
 export interface AnalyzeReferenceOptions {
@@ -142,14 +143,17 @@ function remakeTrackingHeaders(): Record<string, string> {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData || !init?.body ? {} : { 'Content-Type': 'application/json' }),
-      ...remakeTrackingHeaders(),
-      ...(init?.headers ?? {}),
-    },
-  });
+  const base: Record<string, string> = {
+    ...(init?.body instanceof FormData || !init?.body ? {} : { 'Content-Type': 'application/json' }),
+    ...remakeTrackingHeaders(),
+  };
+  let headers: Record<string, string> = base;
+  if (init?.headers) {
+    const merged = new Headers(base);
+    new Headers(init.headers).forEach((value, key) => merged.set(key, value));
+    headers = Object.fromEntries(merged);
+  }
+  const res = await apiFetch(url, { ...init, headers });
   const parsed = parseBody(await res.text());
   if (!res.ok) throw toApiError(res.status, parsed);
   return parsed as T;
@@ -160,18 +164,30 @@ function postJson<T>(url: string, body: unknown, method: 'POST' | 'PATCH' = 'POS
 }
 
 /** fetch() cannot report request-body progress, so large video uploads go through XHR. */
-function uploadForm<T>(url: string, form: FormData, onProgress?: (fraction: number) => void): Promise<T> {
+async function uploadForm<T>(url: string, form: FormData, onProgress?: (fraction: number) => void): Promise<T> {
+  const resolvedUrl = apiUrl(url);
+  const { csrfToken, authRedirectRes } = await ensureCloudCsrfToken();
+  if (authRedirectRes) {
+    throw toApiError(authRedirectRes.status, parseBody(await authRedirectRes.clone().text()));
+  }
   return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', url);
+    xhr.open('POST', resolvedUrl);
+    xhr.withCredentials = false; // matches credentials: 'same-origin' in transport.ts
     for (const [key, value] of Object.entries(remakeTrackingHeaders())) {
       xhr.setRequestHeader(key, value);
+    }
+    if (csrfToken) {
+      xhr.setRequestHeader('X-CSRF-Token', csrfToken);
     }
     xhr.upload.onprogress = (evt) => {
       if (evt.lengthComputable && evt.total > 0) onProgress?.(evt.loaded / evt.total);
     };
     xhr.onload = () => {
       const parsed = parseBody(xhr.responseText);
+      if (xhr.status === 401 || xhr.status === 503) {
+        handleCloudAuthFailure(xhr.status, parsed);
+      }
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(parsed as T);
       } else {

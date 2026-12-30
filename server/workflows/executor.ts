@@ -2919,22 +2919,21 @@ export class WorkflowExecutor {
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const textOrPrompt = audioGenerationPrompt(effectiveNode, canvas, combinedPrompt);
-        let effectiveVoiceId = audioMode === 'text-to-speech'
-          ? effectiveNode.data.speakerVoice || effectiveNode.data.voiceId : undefined;
+        let effectiveVoiceId = audioMode === 'text-to-speech' ? effectiveNode.data.speakerVoice || effectiveNode.data.voiceId : undefined;
+        let usedDefaultFallback = false;
         if (audioMode === 'text-to-speech' && (effectiveNode.id.startsWith('adapt-') || project.tags?.includes('adaptation'))) {
           const model = requestedModel ?? '';
           // Older adaptation canvases only recorded the speaker in the display label.
-          const suppliedVoice = options.overrides?.voiceId || options.overrides?.speakerVoice ||
-            effectiveNode.data.voiceId || effectiveNode.data.speakerVoice;
+          const suppliedVoice = options.overrides?.voiceId || options.overrides?.speakerVoice || effectiveNode.data.voiceId || effectiveNode.data.speakerVoice;
           effectiveVoiceId = compatibleVoice(model, suppliedVoice);
           if (!effectiveVoiceId && speechVoices(model).length) {
-            const speaker = effectiveNode.data.speakerName ||
-              effectiveNode.data.label.match(/^S\d+ 配音 · (.+)$/)?.[1];
+            const speaker = effectiveNode.data.speakerName || effectiveNode.data.label.match(/^S\d+ 配音 · (.+)$/)?.[1];
             const cast = (project.entities ?? []).filter(e => e.kind === 'character');
-            effectiveVoiceId = (speaker && castVoices(model, cast).get(speaker.trim())) ||
-              speechVoices(model)[0].value;
-            updatePatch.voiceId = effectiveVoiceId;
-          }
+            effectiveVoiceId = (speaker && castVoices(model, cast).get(speaker.trim())) || speechVoices(model)[0].value;
+            usedDefaultFallback = true;
+            updatePatch.voiceId = updatePatch.speakerVoice = effectiveVoiceId;
+            updatePatch.voiceSource = 'default';
+          } else if (!effectiveVoiceId && suppliedVoice) updatePatch.voiceId = updatePatch.speakerVoice = updatePatch.voiceSource = undefined;
         }
         resolvedTakeDurationSec = effectiveNode.data.durationSec;
         const cloneSource = audioMode === 'text-to-speech'
@@ -2964,7 +2963,7 @@ export class WorkflowExecutor {
         trace.move('save');
         if (audioMode === 'text-to-speech' && res.voiceId) {
           updatePatch.voiceId = updatePatch.speakerVoice = res.voiceId;
-          updatePatch.voiceSource = effectiveVoiceId ? effectiveNode.data.voiceSource ?? 'selected' : 'default';
+          updatePatch.voiceSource = usedDefaultFallback ? 'default' : effectiveVoiceId ? effectiveNode.data.voiceSource ?? 'selected' : 'default';
         }
 
         const savedRefs: AssetRef[] = [];

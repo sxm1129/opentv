@@ -817,7 +817,7 @@ function BreakdownPanel({ label, children }: { label: string; children: React.Re
 
 export function AdaptStudio() {
   const navigate = useNavigate();
-  const { app, home, remake: { studio: t } } = useI18n();
+  const { app, home, editorSave, remake: { studio: t } } = useI18n();
   const locale = useAppStore(s => s.locale);
   const isZh = locale === 'zh-CN';
   const steps = [t.breakdown, t.cast, t.shoot];
@@ -896,36 +896,46 @@ export function AdaptStudio() {
   const [historyState, setHistoryState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
 
-  // The debounced draft save is cancelled when the draft is replaced, so leaving the
-  // workspace or switching adaptations has to flush an edit made in the last 800 ms itself.
-  const pendingSaveRef = useRef(false);
+  // Flush pending edits on leave/switch because draft replacement cancels the debounce timer.
+  const pendingSaveRef = useRef<string | null>(null);
   const latestDraftRef = useRef<AdaptDraft | null>(null);
   latestDraftRef.current = draft;
-  // The draft exactly as the server last returned it. Saving bumps `updatedAt`, which decides
-  // which adaptation counts as the latest, so merely opening one must not save it.
-  const cleanDraftRef = useRef<AdaptDraft | null>(null);
+  // Serialized draft last confirmed by the server; avoids bumping `updatedAt` just by opening.
+  const cleanDraftRef = useRef<string | null>(null);
+  const saveSeqRef = useRef({ next: 0, resolved: 0 });
   const analysisIdRef = useRef<string | null>(null);
   analysisIdRef.current = analysis?.id ?? null;
   const sessionRequestRef = useRef(0);
   const nextVideoId = useRef(0);
   const hashRequestRef = useRef(0);
-
   useEffect(() => () => portraitLock.current?.abort(), [activeStep]);
 
   const adoptDraft = (next: AdaptDraft | null) => {
     portraitLock.current?.abort();
     setPortraitErrors(new Map());
-    cleanDraftRef.current = next;
+    saveSeqRef.current.resolved = saveSeqRef.current.next;
+    cleanDraftRef.current = next ? JSON.stringify(next) : null;
     setDraft(next);
   };
 
-  const flushPendingSave = async (): Promise<boolean> => {
+  const flushPendingSave = async (refresh = false): Promise<boolean> => {
     const pending = latestDraftRef.current;
     if (!pendingSaveRef.current || !pending?.analysisId) return false;
-    pendingSaveRef.current = false;
-    cleanDraftRef.current = pending;
-    await remakeApi.saveAdaptDraft(pending.analysisId, pending).catch(() => {});
-    return true;
+    const savingKey = JSON.stringify(pending);
+    const saveSeq = ++saveSeqRef.current.next;
+    try {
+      await remakeApi.saveAdaptDraft(pending.analysisId, pending);
+      if (latestDraftRef.current?.analysisId === pending.analysisId && saveSeq > saveSeqRef.current.resolved) {
+        saveSeqRef.current.resolved = saveSeq;
+        cleanDraftRef.current = savingKey;
+      }
+      if (pendingSaveRef.current === savingKey) pendingSaveRef.current = null;
+      if (refresh) refreshHistory();
+      return true;
+    } catch (err) {
+      pushToast(remakeErrorMessage(err, editorSave.failed), 'error');
+      return false;
+    }
   };
 
   const syncSessionUrl = (id: string | null, runId: string | null) => {
@@ -1099,17 +1109,13 @@ export function AdaptStudio() {
   }, [analysis?.id, activeRunId, workflow?.projectId]);
 
   useEffect(() => {
-    if (!draft?.analysisId || draft === cleanDraftRef.current) {
-      pendingSaveRef.current = false;
+    const key = draft ? JSON.stringify(draft) : null;
+    if (!draft?.analysisId || key === cleanDraftRef.current) {
+      pendingSaveRef.current = null;
       return;
     }
-    pendingSaveRef.current = true;
-    const timer = window.setTimeout(() => {
-      if (!pendingSaveRef.current) return;
-      pendingSaveRef.current = false;
-      cleanDraftRef.current = draft;
-      void remakeApi.saveAdaptDraft(draft.analysisId, draft).then(() => refreshHistory()).catch(() => {});
-    }, 800);
+    pendingSaveRef.current = key;
+    const timer = window.setTimeout(() => void flushPendingSave(true), 800);
     return () => window.clearTimeout(timer);
   }, [draft]);
 
@@ -1357,6 +1363,8 @@ export function AdaptStudio() {
       setDraftError('你选择了「自己写改编方向」，请先写下你的改编故事或题材方向。');
       return;
     }
+    const reqId = sessionRequestRef.current;
+    const targetAnalysisId = analysis.id;
     setDrafting(true);
     setDraftError(null);
     setBuildError(null);
@@ -1364,17 +1372,13 @@ export function AdaptStudio() {
       trackUiClick('remake', 'draft_script', { aspect_ratio: aspectRatio });
       // Every script is a new adaptation, so the one open now is saved first and left as it is.
       await flushPendingSave();
+      if (reqId !== sessionRequestRef.current || analysisIdRef.current !== targetAnalysisId) return;
       const result = await remakeApi.draftAdaptScript({
-        analysisId: analysis.id,
-        videoModel: scriptVideo.id,
-        videoModelMode: scriptModelId ? 'fixed' : 'auto',
-        suggestionId: selectedSug?.id,
-        useCustomOnly,
-        customDirection: customDirection.trim() || undefined,
-        targetStyle: liveAction ? LIVE_ACTION_STYLE : selectedSug?.visualStyle,
-        shotCount,
-        aspectRatio,
+        analysisId: targetAnalysisId, videoModel: scriptVideo.id, videoModelMode: scriptModelId ? 'fixed' : 'auto',
+        suggestionId: selectedSug?.id, useCustomOnly, customDirection: customDirection.trim() || undefined,
+        targetStyle: liveAction ? LIVE_ACTION_STYLE : selectedSug?.visualStyle, shotCount, aspectRatio,
       });
+      if (reqId !== sessionRequestRef.current || analysisIdRef.current !== targetAnalysisId) return;
       adoptDraft(result);
       setActiveRunId(result.runId ?? null);
       setWorkflow(null);
@@ -1383,7 +1387,7 @@ export function AdaptStudio() {
       setActiveShotIdx(0);
       setActiveStep(2);
       refreshLibrary();
-      refreshRuns(analysis.id);
+      refreshRuns(targetAnalysisId);
       pushToast(
         runs.length > 0
           ? `已另存为新的改编版「${result.adaptedTitle}」，之前的 ${runs.length} 个改编版原样保留`
@@ -1391,7 +1395,7 @@ export function AdaptStudio() {
         'success',
       );
     } catch (err) {
-      setDraftError(remakeErrorMessage(err, '生成改编剧本草案失败，请重试。'));
+      if (reqId === sessionRequestRef.current) setDraftError(remakeErrorMessage(err, '生成改编剧本草案失败，请重试。'));
     } finally {
       setDrafting(false);
     }
@@ -1557,43 +1561,36 @@ export function AdaptStudio() {
 
   const handleBuildWorkflow = async () => {
     if (!analysis || !draft || building) return;
-    trackUiClick('remake', 'build_workflow', {
-      aspect_ratio: draft.aspectRatio,
-      shot_count: draft.shots.length,
-    });
+    const reqId = sessionRequestRef.current;
+    const targetAnalysisId = analysis.id;
+    trackUiClick('remake', 'build_workflow', { aspect_ratio: draft.aspectRatio, shot_count: draft.shots.length });
     setBuilding(true);
     setBuildError(null);
     try {
       const result = await remakeApi.buildAdaptWorkflow({
-        analysisId: analysis.id,
-        runId: draft.runId,
-        suggestionId: draft.suggestionId,
-        customDirection: customDirection.trim() || undefined,
-        targetStyle: draft.visualStyle,
-        shotCount: draft.shots.length,
-        aspectRatio: draft.aspectRatio,
-        directVideo: production.directVideo,
+        analysisId: targetAnalysisId, runId: draft.runId, suggestionId: draft.suggestionId,
+        customDirection: customDirection.trim() || undefined, targetStyle: draft.visualStyle,
+        shotCount: draft.shots.length, aspectRatio: draft.aspectRatio, directVideo: production.directVideo,
         autoFilmReview: Boolean(production.autoFilmReview),
         autoRetake: Boolean(production.autoFilmReview && production.autoRetake),
-        audioSyncMode: production.audioSyncMode,
-        burnSubtitles: production.burnSubtitles,
-        imageModel: production.imageModel || undefined,
-        audioModel: production.audioModel || undefined,
-        videoModel: production.videoModel || undefined,
-        videoModelMode: production.videoModelMode,
-        draft,
+        audioSyncMode: production.audioSyncMode, burnSubtitles: production.burnSubtitles,
+        imageModel: production.imageModel || undefined, audioModel: production.audioModel || undefined,
+        videoModel: production.videoModel || undefined, videoModelMode: production.videoModelMode, draft,
       });
+      if (reqId !== sessionRequestRef.current || analysisIdRef.current !== targetAnalysisId) return;
       setWorkflow(result);
       setActiveStep(3);
       void refreshProjects();
-      refreshRuns(analysis.id);
+      refreshRuns(targetAnalysisId);
       pushToast(
         production.directVideo ? '剧本已就绪，可直接按段落生成视频' :
           `已带图搭建 ${result.nodeCount} 节点工作流（${result.lockedCastCount}/${result.characters.length} 角色已定妆锁定）`,
         'success',
       );
     } catch (err) {
-      setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。', { PORTRAIT_INPUT_REVIEW: t.editedPortraitAuto }));
+      if (reqId === sessionRequestRef.current) {
+        setBuildError(remakeErrorMessage(err, '生成改编工作流失败，请重试。', { PORTRAIT_INPUT_REVIEW: t.editedPortraitAuto }));
+      }
     } finally {
       setBuilding(false);
     }

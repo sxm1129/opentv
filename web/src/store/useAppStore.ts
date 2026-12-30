@@ -302,9 +302,7 @@ const STALE_TRIGGER_KEYS: ReadonlyArray<keyof CanvasNodeData> = [
   'outscale',
   'durationSec',
   'generateAudio',
-  'voiceId',
-  'speakerVoice',
-  'audioTrackKind',
+  'voiceId', 'speakerVoice', 'voiceSource', 'audioTrackKind',
   'seed',
   'presets',
   'inputAssets',
@@ -2728,7 +2726,7 @@ function createAppStore(
       }
     }
 
-    if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice'].some(key => Object.hasOwn(dataPatch, key))) {
+    if (existingNode.type === 'audio' && ['model', 'providerId', 'mode', 'voiceId', 'speakerVoice', 'voiceSource', 'audioTrackKind'].some(key => Object.hasOwn(dataPatch, key))) {
       const model = selectAudioNodeModel(get(), dataPatch.model ?? existingNode.data.model, dataPatch.providerId ?? existingNode.data.providerId);
       dataPatch = { ...dataPatch, ...speechVoicePatch(existingNode.data, dataPatch, model) };
     }
@@ -4872,17 +4870,13 @@ function createAppStore(
     if (event.type === 'job:progress' && event.payload?.job) {
       const job = event.payload.job as WorkflowJob;
       updateJob(job);
-      if (job.status === 'completed' || job.status === 'error' || job.status === 'waiting') {
-        if (job.status === 'completed' && get().accountStatus?.signedIn) {
-          scheduleCloudBalanceRefresh(() => {
-            void get().refreshAccount(true, { skipModels: true });
-          });
+      if (job.status === 'completed' || job.status === 'error' || job.status === 'waiting' || job.status === 'cancelled') {
+        if (get().accountStatus?.signedIn) {
+          scheduleCloudBalanceRefresh(() => void get().refreshAccount(true, { skipModels: true }));
         }
-        if (event.projectId && event.canvasId) {
-          refreshRemoteCanvas(event.projectId, event.canvasId);
-        }
-        if (event.projectId) {
-          void state.refreshProjectAssets(event.projectId);
+        if (job.status !== 'cancelled') {
+          if (event.projectId && event.canvasId) refreshRemoteCanvas(event.projectId, event.canvasId);
+          if (event.projectId) void state.refreshProjectAssets(event.projectId);
         }
       }
       return;
@@ -4905,6 +4899,9 @@ function createAppStore(
       if (billing && !blockingAgentSessions.has(event.sessionId)
         && !showsBillingCard(state, event.projectId, event.sessionId)) {
         state.pushToast(errMsg || 'Agent request failed', 'error', billing);
+      }
+      if (event.type === 'agent:done' && get().accountStatus?.signedIn) {
+        scheduleCloudBalanceRefresh(() => void get().refreshAccount(true, { skipModels: true }));
       }
       if (managed) return;
       set((s) => {

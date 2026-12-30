@@ -24,13 +24,24 @@ import { cancelAllCanvasSaves } from '../../store/canvasSaves';
 import { useAppStore } from '../../store/useAppStore';
 import { clearLastAgentSelection } from '../../store/preferences';
 
-function clearTenantMemory() {
+export async function confirmCloudWorkspaceLeave(): Promise<boolean> {
+  const state = useAppStore.getState();
+  if (!state.canvasSaves?.hasUnsavedChanges?.()) return true;
+  return state.confirmCanvasLeave();
+}
+
+export function clearTenantMemory() {
   cancelAllCanvasSaves?.();
   closeAllApiEvents();
   clearLastAgentSelection();
+  const state = useAppStore.getState();
+  state.runReview?.finish?.();
+  state.confirmation?.finish?.(false);
+  for (const toast of state.toasts) state.dismissToast(toast.id);
   useAppStore.setState({
     projects: [],
     openProjectIds: [],
+    projectsLoaded: false,
     canvases: {},
     sessions: {},
     activeSessionId: {},
@@ -40,20 +51,42 @@ function clearTenantMemory() {
     jobs: [],
     models: [],
     modelsLoaded: false,
+    modelsStatus: 'idle',
+    modelWarnings: [],
+    modelDefaults: {},
     providers: [],
     localAgents: [],
     allLocalAgents: [],
+    customAgents: [],
+    lastAgentSelection: null,
     projectAssets: {},
     allAssets: [],
     canvasMediaHealth: {},
     usageAnalytics: null,
     historyPast: {},
     historyFuture: {},
+    canUndo: false,
+    canRedo: false,
     clipboard: null,
+    selectedNodeId: null,
+    selectedNodeIds: [],
+    selectedEdgeIds: [],
+    focusNodeId: null,
+    workflowErrors: undefined,
+    runReview: undefined,
+    confirmation: undefined,
     modal: null,
+    toasts: [],
+    sessionExpired: false,
+    syncState: 'synced',
     filePreview: null,
+    mcpConfig: null,
     templates: [],
+    billing: { available: false },
     accountStatus: null,
+    loginPolling: false,
+    loginNotice: undefined,
+    loginIncomplete: false,
     activeProjectId: null,
     activeCanvasId: null,
   });
@@ -156,8 +189,18 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
   const handleSwitchWorkspace = async (workspaceId: string) => {
     if (switchingRef.current || loggingOutRef.current || !session || workspaceId === session.workspace.id) return;
     switchingRef.current = true;
-    refreshSeqRef.current += 1;
     setSwitching(true);
+    let canLeave = false;
+    try {
+      canLeave = await confirmCloudWorkspaceLeave();
+    } finally {
+      if (!canLeave) {
+        switchingRef.current = false;
+        if (mountedRef.current) setSwitching(false);
+      }
+    }
+    if (!canLeave) return;
+    refreshSeqRef.current += 1;
     try {
       await switchCloudWorkspace(workspaceId);
       abortJobRequests();

@@ -161,6 +161,8 @@ async function prepareAgentSend(
 ): Promise<Destination | undefined> {
   if (signal.aborted || pending?.sending) return;
   if (pending) pending.sending = true;
+  let handedOff = false;
+  try {
   const revision = await saving;
   if (!revision || signal.aborted) return;
   if (options.resumeRevision && options.resumeRevision !== revision) {
@@ -208,7 +210,10 @@ async function prepareAgentSend(
     agentNotice(store, signIn ? 'auth' : 'model');
     return;
   }
-  if (live) return { session: live, modelId, revision };
+  if (live) {
+    handedOff = true;
+    return { session: live, modelId, revision };
+  }
 
   const created = await state.createSession(projectId, {
     canvasId, agentId, modelId, mode: draft.mode, permissionMode: draft.permissionMode,
@@ -221,7 +226,11 @@ async function prepareAgentSend(
     agentNotice(store, 'model');
     return;
   }
+  handedOff = true;
   return { session: created, modelId, revision };
+  } finally {
+    if (pending && !handedOff) pending.sending = false;
+  }
 }
 
 export async function sendMessage(
@@ -368,31 +377,42 @@ export async function sendMessage(
       : stale
         ? (get().locale === 'zh-CN' ? '画布已改变。请核对最新内容与选中节点后重新发送。' : 'Canvas changed. Review the canvas and selection before resending.')
         : err instanceof Error ? err.message : 'Agent request failed';
+    const finalizeOptimisticMessage = () => {
+      if (delivery === 'turn') return;
+      set((state) => {
+        const list = state.sessions[projectId] ?? [];
+        const updated = list.map((s) => {
+          if (s.id !== sessionId) return s;
+          if (rejected) {
+            return { ...s, messages: s.messages.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId) };
+          }
+          return {
+            ...s,
+            messages: s.messages.map((m) =>
+              m.id === tempAssistantId
+                ? { ...m, streaming: false, content: m.content || formatUserError(msg, get().locale, { context: 'agent' }) }
+                : m,
+            ),
+          };
+        });
+        return { sessions: { ...state.sessions, [projectId]: updated } };
+      });
+    };
     const billing = linkBilling(err);
     if (billing) {
-      await get().loadSessions(projectId);
-      if (showsBillingCard(get(), projectId, sessionId)) return reject();
+      try {
+        await get().loadSessions(projectId);
+      } catch {
+        // fail-open: finalize optimistic streaming state even if session reload fails.
+      }
+      if (showsBillingCard(get(), projectId, sessionId)) {
+        finalizeOptimisticMessage();
+        return reject();
+      }
     }
     get().pushToast(msg, 'error', billing);
     if (delivery === 'turn') return reject();
-    set((state) => {
-      const list = state.sessions[projectId] ?? [];
-      const updated = list.map((s) => {
-        if (s.id !== sessionId) return s;
-        if (rejected) {
-          return { ...s, messages: s.messages.filter((m) => m.id !== tempUserId && m.id !== tempAssistantId) };
-        }
-        return {
-          ...s,
-          messages: s.messages.map((m) =>
-            m.id === tempAssistantId
-              ? { ...m, streaming: false, content: m.content || formatUserError(msg, get().locale, { context: 'agent' }) }
-              : m,
-          ),
-        };
-      });
-      return { sessions: { ...state.sessions, [projectId]: updated } };
-    });
+    finalizeOptimisticMessage();
     return reject();
   } finally {
     if (delivery === 'message') {

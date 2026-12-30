@@ -193,6 +193,80 @@ function redirectToCloudLogin(): void {
   window.location.assign(`/auth/login?next=${encodeURIComponent(next)}`);
 }
 
+function extractHostedAuthCode(body: unknown): string | undefined {
+  const record = typeof body === 'object' && body !== null ? (body as { code?: unknown; error?: unknown }) : undefined;
+  const errField = record?.error;
+  const rawCode = record?.code ?? (typeof errField === 'object' && errField !== null ? (errField as { code?: unknown }).code : errField);
+  return typeof rawCode === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(rawCode) ? rawCode : undefined;
+}
+
+export async function ensureCloudCsrfToken(
+  signal?: AbortSignal,
+): Promise<{ csrfToken?: string; authRedirectRes?: Response }> {
+  if (mounted !== undefined || mountedBuild || !isCloudDomMarker()) return {};
+  if (cloudCsrfToken) return { csrfToken: cloudCsrfToken };
+  if (!cloudCsrfFlight) {
+    const gen = cloudCsrfGen;
+    const flight: Promise<{ csrfToken?: string; authRedirectRes?: Response }> = standaloneFetch(apiUrl('/cloud/session'), { cache: 'no-store' })
+      .then(async (r) => {
+        if (r.status === 401) {
+          const body = await r.clone().json().catch(() => {
+            // fail-open: treat non-JSON 401 session response as non-cloud-auth error.
+            return null;
+          }) as { code?: unknown } | null;
+          const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+          if (gen === cloudCsrfGen && shouldRedirectCloudAuth(401, body?.code, pathname)) {
+            redirectToCloudLogin();
+            return { authRedirectRes: r };
+          }
+          return {};
+        }
+        if (!r.ok) return {};
+        const d = await r.json().catch(() => {
+          // fail-open: treat non-JSON session response as missing CSRF token.
+          return null;
+        }) as { csrfToken?: unknown } | null;
+        if (gen === cloudCsrfGen && !cloudLogoutSuppressed && typeof d?.csrfToken === 'string' && d.csrfToken.length > 0) {
+          cloudCsrfToken = d.csrfToken;
+          return { csrfToken: cloudCsrfToken };
+        }
+        return {};
+      })
+      .catch(() => ({})) // fail-open: let server reject missing CSRF token cleanly instead of throwing before dispatch.
+      .finally(() => { if (cloudCsrfFlight === flight) cloudCsrfFlight = undefined; });
+    cloudCsrfFlight = flight;
+  }
+  const boot = await cloudCsrfFlight;
+  signal?.throwIfAborted();
+  return boot;
+}
+
+export function handleCloudAuthFailure(status: number, body: unknown): boolean {
+  const host = mounted;
+  if (host !== undefined) {
+    if (host !== null && (status === 401 || status === 503)) {
+      const code = extractHostedAuthCode(body);
+      if ((status === 401 && code?.toLowerCase() !== 'byok_auth_failed') || code?.toLowerCase() === 'auth_unavailable') {
+        void reportFailure(host, { status, ...(code ? { code } : {}) }).catch(() => {
+          // fail-open: preserve the original HTTP error even when shell reporting fails.
+        });
+      }
+    }
+    return false;
+  }
+  if (mountedBuild || !isCloudDomMarker() || status !== 401) return false;
+  const code = typeof body === 'object' && body !== null && 'code' in body
+    ? (body as { code?: unknown }).code
+    : undefined;
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  if (shouldRedirectCloudAuth(status, code, pathname)) {
+    // Never replay writes or redirect on provider 401 / 402 / 503.
+    redirectToCloudLogin();
+    return true;
+  }
+  return false;
+}
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const host = mounted;
   const url = apiUrl(path);
@@ -212,39 +286,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     if (!mountedBuild && isCloudDomMarker() && init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase())) {
       const normPath = url.slice(standaloneApiPrefix.length).split('?')[0];
       if (!cloudCsrfToken && normPath !== '/cloud/session') {
-        if (!cloudCsrfFlight) {
-          const gen = cloudCsrfGen;
-          const flight: Promise<{ csrfToken?: string; authRedirectRes?: Response }> = standaloneFetch(apiUrl('/cloud/session'), { cache: 'no-store' })
-            .then(async (r) => {
-              if (r.status === 401) {
-                const body = await r.clone().json().catch(() => {
-                  // fail-open: treat non-JSON 401 session response as non-cloud-auth error.
-                  return null;
-                }) as { code?: unknown } | null;
-                const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
-                if (gen === cloudCsrfGen && shouldRedirectCloudAuth(401, body?.code, pathname)) {
-                  redirectToCloudLogin();
-                  return { authRedirectRes: r };
-                }
-                return {};
-              }
-              if (!r.ok) return {};
-              const d = await r.json().catch(() => {
-                // fail-open: treat non-JSON session response as missing CSRF token.
-                return null;
-              }) as { csrfToken?: unknown } | null;
-              if (gen === cloudCsrfGen && !cloudLogoutSuppressed && typeof d?.csrfToken === 'string' && d.csrfToken.length > 0) {
-                cloudCsrfToken = d.csrfToken;
-                return { csrfToken: cloudCsrfToken };
-              }
-              return {};
-            })
-            .catch(() => ({})) // fail-open: let server reject missing CSRF token cleanly instead of throwing before dispatch.
-            .finally(() => { if (cloudCsrfFlight === flight) cloudCsrfFlight = undefined; });
-          cloudCsrfFlight = flight;
-        }
-        const boot = await cloudCsrfFlight;
-        init?.signal?.throwIfAborted();
+        const boot = await ensureCloudCsrfToken(init?.signal ?? undefined);
         if (boot.authRedirectRes) return boot.authRedirectRes.clone();
       }
       if (cloudCsrfToken) {
@@ -257,11 +299,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     if (!mountedBuild && isCloudDomMarker() && response.status === 401) {
       // fail-open: treat non-JSON 401 bodies as non-cloud-auth errors (never redirect blindly).
       const body = await response.clone().json().catch(() => null);
-      const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
-      if (shouldRedirectCloudAuth(response.status, body?.code, pathname)) {
-        // Never replay writes or redirect on provider 401 / 402 / 503.
-        redirectToCloudLogin();
-      }
+      handleCloudAuthFailure(response.status, body);
     }
     return response;
   }
@@ -276,8 +314,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     const body = await response.clone().json().catch(() => null);
     signal.throwIfAborted();
     // Only pass machine codes across the bridge, never a free-form error message.
-    const rawCode = body?.code ?? body?.error?.code ?? body?.error;
-    const code = typeof rawCode === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(rawCode) ? rawCode : undefined;
+    const code = extractHostedAuthCode(body);
     if ((response.status === 401 && code?.toLowerCase() !== 'byok_auth_failed') || code?.toLowerCase() === 'auth_unavailable') {
       // Return the original failure even when the shell is unavailable. Never replay writes.
       void reportFailure(host, { status: response.status, ...(code ? { code } : {}) }).catch(() => {});

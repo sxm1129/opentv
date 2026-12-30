@@ -625,8 +625,12 @@ export class InteractiveStoryService {
     });
   }
 
-  async deleteStory(projectId: string, storyId: string) {
+  async deleteStory(projectId: string, storyId: string, beforeDelete?: () => Promise<void>) {
     await this.locked(projectId, storyId, async file => {
+      if (beforeDelete) {
+        if (!(await lstat(file)).isFile()) fail(400, 'Unsafe story file.');
+        await beforeDelete();
+      }
       this.store.onWrite?.(projectId);
       await unlink(file);
     });

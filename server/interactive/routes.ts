@@ -28,6 +28,12 @@ const sharePublishSchema = z.strictObject({
   title: z.string().trim().min(1).max(120).optional(),
 });
 
+function isRemoteShareGoneError(error: unknown): boolean {
+  const detail = error as { status?: number; code?: string } | null;
+  if (!detail || typeof detail !== 'object') return false;
+  return detail.status === 404 || detail.status === 410 || detail.code === 'NOT_FOUND';
+}
+
 async function body(context: Context) {
   if (!context.req.raw.body) return {};
   if (context.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -187,7 +193,27 @@ export function registerInteractiveRoutes(app: Hono, opts: RegisterInteractiveRo
   });
   api.delete(item, async context => {
     const { projectId, storyId } = params.parse(context.req.param());
-    await service.deleteStory(projectId, storyId);
+    await service.deleteStory(projectId, storyId, async () => {
+      if (opts.store.hosted || !opts.store.userDataRoot) return;
+      try {
+        await shareService.unpublishShare(projectId, storyId);
+      } catch (error) {
+        if (isRemoteShareGoneError(error)) return;
+        const detail = error as { status?: number; code?: string };
+        if (
+          detail?.code === 'ENOENT'
+          || error instanceof SyntaxError
+          || error instanceof z.ZodError
+          || (detail?.status !== undefined && [401, 402, 403, 409, 429, 502, 503].includes(detail.status))
+        ) {
+          throw error;
+        }
+        throw Object.assign(
+          new Error(error instanceof Error ? error.message : 'Could not stop the public share before deleting this story.'),
+          { status: 502, code: 'SHARE_FAILED' },
+        );
+      }
+    });
     await shareService.deleteShareState(projectId, storyId);
     return context.json({ ok: true });
   });

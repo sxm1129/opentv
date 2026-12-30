@@ -18,6 +18,11 @@ import { maasCopy } from '../../i18n/maas';
 import { isMaasOnly, useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import voiceCss from '@/components/voice/voiceStyles';
+import {
+  cancelVoiceLocalModel, deleteVoiceLocalModel, downloadVoiceLocalModel,
+  getVoiceCompanionStatus, getVoiceOsPermissions, listVoiceLocalModels,
+  requestVoiceOsPermission, startVoiceLocalModel, stopVoiceLocalModel,
+} from '../../api/voiceCompanion';
 import { OpenSkydiveLocalModelLibrary, mlxHardware, type LocalModelEntry } from './OpenSkydiveLocalModelLibrary';
 import {
   observeOpenSkydiveVisibility,
@@ -73,18 +78,13 @@ export function OpenSkydiveSettingsSection() {
     const signal = visibleSignal.current;
     if (!signal || signal.aborted || document.hidden) return;
     try {
-      const qs = `?locale=${encodeURIComponent(locale)}`;
-      const [statusRes, localRes] = await Promise.all([
-        fetch(`/api/voice-companion/status${qs}${duplex ? '&duplex=1' : ''}`, { signal }),
-        fetch(`/api/voice-companion/local-models${qs}`, { signal }),
+      const [statusRes, localRes] = await Promise.allSettled([
+        getVoiceCompanionStatus(locale, { duplex, signal }),
+        listVoiceLocalModels(locale, signal),
       ]);
-      if (statusRes.ok) {
-        const data = (await statusRes.json()) as {
-          amphionLiveReady?: boolean;
-          visionModels?: VisionModelOption[];
-          defaultVisionModel?: string;
-        };
-        if (signal.aborted) return;
+      if (signal.aborted) return;
+      if (statusRes.status === 'fulfilled') {
+        const data = statusRes.value;
         setDuplexReady(data.amphionLiveReady === true);
         if (Array.isArray(data.visionModels)) setVisionModels(data.visionModels);
         if (data.defaultVisionModel) {
@@ -96,14 +96,10 @@ export function OpenSkydiveSettingsSection() {
           }
         }
       }
-      if (localRes.ok) {
-        const ldata = (await localRes.json()) as { models: LocalModelEntry[]; totalInstalledMb: number | null };
-        if (signal.aborted) return;
-        setLocalModels(ldata.models || []);
-        setTotalMb(ldata.totalInstalledMb ?? null);
+      if (localRes.status === 'fulfilled') {
+        setLocalModels(localRes.value.models || []);
+        setTotalMb(localRes.value.totalInstalledMb ?? null);
       }
-    } catch {
-      // Ignore transient poll errors.
     } finally {
       if (!signal.aborted) setLoading(false);
     }
@@ -131,13 +127,10 @@ export function OpenSkydiveSettingsSection() {
       // Ignore unsupported permissions query.
     }
     try {
-      const res = await fetch('/api/voice-companion/os-permissions');
-      if (res.ok) {
-        const data = (await res.json()) as { supported: boolean; accessibility: boolean; screenCapture: boolean };
-        setOsPerms(data);
-      }
+      const data = await getVoiceOsPermissions();
+      setOsPerms(data);
     } catch {
-      // Ignore.
+      // Ignore transient OS permission poll errors.
     }
   }, [host]);
 
@@ -205,17 +198,17 @@ export function OpenSkydiveSettingsSection() {
     }
   };
 
+  const actionErrorText = (err: unknown) => {
+    const reason = err instanceof Error && err.message.trim() ? err.message.trim() : '';
+    return reason ? t.openskydive.failedWithReason.replace('{reason}', reason) : t.openskydive.failedRetry;
+  };
+
   const handleStartLocalVlm = async () => {
     setVlmStarting(true);
     try {
-      const res = await fetch('/api/voice-companion/local-models/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 'qwen2.5-vl-7b' }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; running?: boolean; starting?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        pushToast(data.error || (isZh ? '启动内置本地视觉模型失败' : 'Failed to start local VLM'), 'error');
+      const data = await startVoiceLocalModel('qwen2.5-vl-7b');
+      if (!data.ok) {
+        pushToast(data.error || t.openskydive.failedRetry, 'error');
       } else {
         pushToast(
           data.running ? t.agentFeedback.providerReady
@@ -224,6 +217,8 @@ export function OpenSkydiveSettingsSection() {
         );
       }
       await fetchStatus();
+    } catch (err) {
+      pushToast(actionErrorText(err), 'error');
     } finally {
       setVlmStarting(false);
     }
@@ -231,13 +226,12 @@ export function OpenSkydiveSettingsSection() {
   const handleStopLocalVlm = async () => {
     setBusyId('qwen2.5-vl-7b');
     try {
-      await fetch('/api/voice-companion/local-models/stop', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: 'qwen2.5-vl-7b' }),
-      });
-      pushToast(isZh ? '已停止内置本地视觉引擎，释放内存' : 'Stopped local VLM server', 'info');
+      const data = await stopVoiceLocalModel('qwen2.5-vl-7b');
+      if (!data.ok) pushToast(data.error || t.openskydive.failedRetry, 'error');
+      else pushToast(isZh ? '已停止内置本地视觉引擎，释放内存' : 'Stopped local VLM server', 'info');
       await fetchStatus();
+    } catch (err) {
+      pushToast(actionErrorText(err), 'error');
     } finally {
       setBusyId(null);
     }
@@ -246,16 +240,11 @@ export function OpenSkydiveSettingsSection() {
   const handleDownloadModel = async (id: string) => {
     setBusyId(id);
     try {
-      const res = await fetch('/api/voice-companion/local-models/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        pushToast(data.error || (isZh ? '下载启动失败' : 'Failed to start download'), 'error');
-      }
+      const data = await downloadVoiceLocalModel(id);
+      if (!data.ok) pushToast(data.error || t.openskydive.failedRetry, 'error');
       await fetchStatus();
+    } catch (err) {
+      pushToast(actionErrorText(err), 'error');
     } finally {
       setBusyId(null);
     }
@@ -264,12 +253,11 @@ export function OpenSkydiveSettingsSection() {
   const handlePauseModel = async (id: string) => {
     setBusyId(id);
     try {
-      await fetch('/api/voice-companion/local-models/cancel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
+      const data = await cancelVoiceLocalModel(id);
+      if (!data.ok) pushToast(data.error || t.openskydive.failedRetry, 'error');
       await fetchStatus();
+    } catch (err) {
+      pushToast(actionErrorText(err), 'error');
     } finally {
       setBusyId(null);
     }
@@ -281,14 +269,15 @@ export function OpenSkydiveSettingsSection() {
     }
     setBusyId(m.id);
     try {
-      const res = await fetch(`/api/voice-companion/local-models/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
-      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        pushToast(data.error || (isZh ? '删除失败' : 'Failed to delete'), 'error');
+      const data = await deleteVoiceLocalModel(m.id);
+      if (!data.ok) {
+        pushToast(data.error || t.openskydive.failedRetry, 'error');
       } else {
         pushToast(isZh ? `已清理 ${m.name} 本地权重` : `Deleted ${m.name}`, 'success');
       }
       await fetchStatus();
+    } catch (err) {
+      pushToast(actionErrorText(err), 'error');
     } finally {
       setBusyId(null);
     }
@@ -325,12 +314,13 @@ export function OpenSkydiveSettingsSection() {
         return;
       }
     }
-    await fetch('/api/voice-companion/request-os-permission', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: pane }),
-    });
-    void refreshPermissions();
+    try {
+      const data = await requestVoiceOsPermission(pane);
+      if (!data.ok) { pushToast(data.error || t.openskydive.failedRetry, 'error'); return; }
+      void refreshPermissions();
+    } catch (err) {
+      pushToast(actionErrorText(err), 'error');
+    }
   };
 
   const relaunchToSettings = () => relaunchAndReturn(host, () => window.localStorage, 'openskydive-settings');

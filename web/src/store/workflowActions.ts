@@ -33,6 +33,9 @@ function byokErrorMessage(code: string | undefined, locale: Parameters<typeof ge
   return undefined;
 }
 
+const activeNodeRuns = new Set<string>();
+const activeWorkflowRuns = new Set<string>();
+
 export async function runNode(
   ctx: WorkflowActionContext,
   nodeId: string,
@@ -56,6 +59,10 @@ export async function runNode(
 
   const { activeProjectId, activeCanvasId, canvases, locale, accountStatus, providers, models, bootstrapped } = get();
   if (!activeProjectId || !activeCanvasId) return;
+  const nodeRunKey = `${activeProjectId}:${activeCanvasId}:${nodeId}`;
+  if (activeNodeRuns.has(nodeRunKey)) return;
+  activeNodeRuns.add(nodeRunKey);
+  try {
   const currentCanvas = canvases[canvasKey(activeProjectId, activeCanvasId)];
   const {
     applyNodeOverrides, validateCanvasNodeInputs, needsProviderSetupForNode, setupProvider, reviewRow, reviewBeforeRun,
@@ -84,7 +91,7 @@ export async function runNode(
   // Without that choice the server only checks an unconfirmed order and places nothing.
   const checkOnly = changed && lastOrder?.status === 'pending' && !supersede;
   if (!changed && ((lastOrder?.status === 'pending' && lastOrder.waitTimedOut) || lastOrder?.status === 'succeeded')) {
-    return get().recoverVideoOrder(lastOrder.id);
+    return await get().recoverVideoOrder(lastOrder.id);
   }
 
   // Validate required inputs by nodeType + mode BEFORE provider setup modal,
@@ -194,7 +201,13 @@ export async function runNode(
     // Ask only once the new request passed every check. The order may settle meanwhile.
     const { videoOrders } = await import('../i18n/video-orders');
     if (!await get().requestConfirmation(videoOrders[locale].confirmNewOnceWarning(lastOrder!.taskId))) return;
-    await get().refreshProjects();
+    try {
+      await get().refreshProjects();
+    } catch (err) {
+      // fail-open: abort supersede rather than placing a blind duplicate order if refresh fails.
+      get().pushToast(err instanceof Error ? err.message : videoOrders[locale].orderChanged, 'warning');
+      return;
+    }
     const latest = get().getActiveProject()?.videoOrders?.findLast(o => o.canvasId === activeCanvasId && o.nodeId === nodeId);
     if (latest?.id !== lastOrder!.id || latest.status !== 'pending' || latest.supersededBy) {
       get().pushToast(videoOrders[locale].orderChanged, 'warning');
@@ -257,17 +270,29 @@ export async function runNode(
     void get().refreshProjectAssets(activeProjectId);
     void get().refreshProjects();
   } catch (err) {
-    if (handlePendingVideo(err, activeProjectId, activeCanvasId)) return;
+    const targetKey = canvasKey(activeProjectId, activeCanvasId);
+    const canUpdate = onTarget() && !hasUnsavedChanges(targetKey);
+    const clearOptimisticStatus = (nextStatus: CanvasNodeData['status']) => {
+      if (!onTarget()) return;
+      const cur = get().canvases[targetKey]?.nodes.find((n) => n.id === nodeId);
+      if (!cur || (cur.data.status !== 'running' && cur.data.status !== 'queued')) return;
+      get().updateNode(nodeId, { status: nextStatus }, false);
+    };
+    const latestNode = get().canvases[targetKey]?.nodes.find((n) => n.id === nodeId) ?? targetNode;
+    const restoredStatus: CanvasNodeData['status'] =
+      (latestNode?.data.outputAssets?.length || latestNode?.data.outputText?.trim()) ? 'completed' : 'idle';
+    const fallbackStatus: CanvasNodeData['status'] =
+      prevStatus === 'running' || prevStatus === 'queued' ? restoredStatus : prevStatus;
+    if (handlePendingVideo(err, activeProjectId, activeCanvasId)) {
+      clearOptimisticStatus(fallbackStatus);
+      return;
+    }
     const errorCode = classifyNodeError(err);
     const limitCode = errorCode ?? (err instanceof ApiError && err.status === 409 ? 'CANVAS_REVISION_CONFLICT' : undefined);
     const limit = limitCode ? mediaLimitMessage(limitCode, locale === 'zh-CN') ?? byokErrorMessage(limitCode, locale) : undefined;
-    const canUpdate = onTarget() && !hasUnsavedChanges(canvasKey(activeProjectId, activeCanvasId));
     if (err instanceof JobCancelledError) {
-      if (canUpdate) {
-        const latestNode = get().canvases[canvasKey(activeProjectId, activeCanvasId)]?.nodes.find((n) => n.id === nodeId) ?? targetNode;
-        const restoredStatus = (latestNode?.data.outputAssets?.length || latestNode?.data.outputText?.trim()) ? 'completed' : 'idle';
-        get().updateNode(nodeId, { status: restoredStatus, errorMessage: undefined, errorCode: undefined }, false);
-      }
+      if (canUpdate) get().updateNode(nodeId, { status: restoredStatus, errorMessage: undefined, errorCode: undefined }, false);
+      else clearOptimisticStatus(restoredStatus);
       return;
     }
     const detail =
@@ -298,19 +323,12 @@ export async function runNode(
     const workspaceError = workspaceFailure(detail?.code, msg);
     const isValidationError = detail?.code === 'node_validation_error' || workspaceError || isModelUnavailable;
     if (isValidationError || detail?.code === 'missing_provider_credentials') {
-      const fallbackIdle = (targetNode?.data.outputAssets?.length || targetNode?.data.outputText?.trim()) ? 'completed' : 'idle';
       if (canUpdate) get().updateNode(
         nodeId,
-        {
-          status: prevStatus === 'running' || prevStatus === 'queued' ? fallbackIdle : prevStatus,
-          errorMessage: prevErrorMessage,
-          errorCode: prevErrorCode,
-          stale: prevStale,
-          staleReason: prevStaleReason,
-          staleSince: prevStaleSince,
-        },
+        { status: fallbackStatus, errorMessage: prevErrorMessage, errorCode: prevErrorCode, stale: prevStale, staleReason: prevStaleReason, staleSince: prevStaleSince },
         false,
       );
+      else clearOptimisticStatus(fallbackStatus);
       if (detail?.code === 'missing_provider_credentials' && onTarget()) {
         promptForProvider(revision, true, detail.providerId);
       }
@@ -320,19 +338,25 @@ export async function runNode(
     if (detail?.code === 'provider_billing_open' || errorCode === 'provider_billing_open') {
       const billingMsg = getTranslations(locale).settings.providerBillingOpen;
       if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: billingMsg, errorCode: 'provider_billing_open' }, false);
+      else clearOptimisticStatus('error');
       get().pushToast(billingMsg, 'warning');
       return;
     }
     if (err instanceof ApiError && err.status === 409) {
+      clearOptimisticStatus(fallbackStatus);
       refreshRemoteCanvas(activeProjectId, activeCanvasId, true);
       get().pushToast(msg, 'warning');
       return;
     }
     if (canUpdate) get().updateNode(nodeId, { status: 'error', errorMessage: msg, errorCode }, false);
+    else clearOptimisticStatus('error');
     if (errorCode === 'auth_expired' && get().accountStatus?.signedIn) {
       set({ sessionExpired: true });
     }
     get().pushToast(msg, 'error', linkBilling(err));
+  }
+  } finally {
+    activeNodeRuns.delete(nodeRunKey);
   }
 }
 
@@ -356,6 +380,10 @@ export async function runWorkflow(
 
   const { activeProjectId, activeCanvasId, locale, accountStatus, providers, models, bootstrapped } = get();
   if (!activeProjectId || !activeCanvasId) return;
+  const workflowRunKey = `${activeProjectId}:${activeCanvasId}`;
+  if (activeWorkflowRuns.has(workflowRunKey)) return;
+  activeWorkflowRuns.add(workflowRunKey);
+  try {
   get().dismissWorkflowErrors();
   const canvas = get().getActiveCanvas();
   const {
@@ -496,7 +524,8 @@ export async function runWorkflow(
     }
   }
   const rollbackClearedErrors = () => {
-    if (clearedErrorSnapshots.size === 0 || !onTarget() || hasUnsavedChanges(targetKey)) return;
+    if (clearedErrorSnapshots.size === 0 || !onTarget()) return;
+    const onlyStatus = hasUnsavedChanges(targetKey);
     set((state) => {
       const latest = state.canvases[targetKey];
       if (!latest) return state;
@@ -507,12 +536,9 @@ export async function runWorkflow(
         restored = true;
         return {
           ...n,
-          data: {
-            ...n.data,
-            status: snap.status,
-            errorMessage: snap.errorMessage,
-            errorCode: snap.errorCode,
-          },
+          data: onlyStatus
+            ? { ...n.data, status: snap.status }
+            : { ...n.data, status: snap.status, errorMessage: snap.errorMessage, errorCode: snap.errorCode },
         };
       });
       if (!restored) return state;
@@ -615,6 +641,9 @@ export async function runWorkflow(
       return;
     }
     get().pushToast(msg, 'error', linkBilling(err));
+  }
+  } finally {
+    activeWorkflowRuns.delete(workflowRunKey);
   }
 }
 
