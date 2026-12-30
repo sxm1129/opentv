@@ -631,7 +631,7 @@ function requestOpenDesign(input: { kind: 'catalog' } | ({ kind: 'account'; url:
       Accept: 'application/json', ...buildOpenDesignWorkspaceHeaders(account.workspaceId),
       ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
     } : undefined,
-    signal: account?.signal ?? AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000),
+    signal: account?.signal ? combinedSignal(15_000, account.signal) : AbortSignal.timeout(account ? ACCOUNT_REMOTE_TIMEOUT_MS : 6000), // >= recharge 15s
     redirect: account ? 'error' : 'follow',
   });
 }
@@ -2482,7 +2482,7 @@ async function uploadOpenDesignReference(
     method: 'POST',
     headers: { ...baseHeaders, 'Idempotency-Key': initKey },
     body: JSON.stringify({ size_bytes: bytes.length, mime_type: mimeType }),
-    signal: signal ?? AbortSignal.timeout(30_000),
+    signal: combinedSignal(30_000, signal),
   });
   if (!createRes.ok) {
     if (createRes.status === 401 || createRes.status === 402 || createRes.status === 403 || createRes.status === 429) {
@@ -2500,7 +2500,7 @@ async function uploadOpenDesignReference(
     method: 'PUT',
     headers: { 'Content-Type': mimeType, 'Content-Length': String(bytes.length) },
     body: bytes as unknown as BodyInit,
-    signal: signal ?? AbortSignal.timeout(60_000),
+    signal: combinedSignal(60_000, signal),
   });
   if (!putRes.ok) {
     await putRes.body?.cancel().catch(() => {});
@@ -2511,7 +2511,7 @@ async function uploadOpenDesignReference(
     method: 'POST',
     headers: { ...baseHeaders, 'Idempotency-Key': commitKey },
     body: '{}',
-    signal: signal ?? AbortSignal.timeout(30_000),
+    signal: combinedSignal(30_000, signal),
   });
   if (!commitRes.ok) {
     if (commitRes.status === 401 || commitRes.status === 402 || commitRes.status === 403 || commitRes.status === 429) {
@@ -3395,7 +3395,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
         method: 'POST',
         headers: postHeaders,
         body: JSON.stringify(payload),
-        signal: opts.signal ?? AbortSignal.timeout(90_000),
+        signal: combinedSignal(90_000, opts.signal),
       }).catch(unknownSubmission);
 
       currentGeneration()?.response(submitRes.status);
@@ -3627,7 +3627,7 @@ export async function generateOpenDesignAudio(opts: {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
+    signal: combinedSignal(90_000, opts.signal),
   });
   currentGeneration()?.response(submitRes.status);
   if (!submitRes.ok) {

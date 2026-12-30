@@ -1,5 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import { authorization, type McpSession } from './session.ts';
+import { PayloadTooLargeError, readTextWithByteLimit } from './body-limit.ts';
 import { stringify as stringifyYaml } from 'yaml';
 import { mediaType, trustedSource, type Peer } from '../request-guard.ts';
 import { sessions, fallbackState, createSession, type HttpSessionRecord } from './http-sessions.ts';
@@ -830,26 +831,17 @@ export async function handleMcpHttp(
 
   let rawBody = '';
   try {
-    const buf = Buffer.from(await req.arrayBuffer());
-    if (buf.byteLength > MAX_BODY_BYTES) {
-      return jsonResponse(
-        413,
-        {
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32000, message: 'MCP request body exceeds 2 MiB limit' },
-        },
-        allowedOrigin,
-      );
-    }
-    rawBody = buf.toString('utf8').trim();
-  } catch {
+    rawBody = (await readTextWithByteLimit(req, MAX_BODY_BYTES)).trim();
+  } catch (error) {
+    const tooLarge = error instanceof PayloadTooLargeError;
     return jsonResponse(
-      400,
+      tooLarge ? 413 : 400,
       {
         jsonrpc: '2.0',
         id: null,
-        error: { code: -32700, message: 'Failed to read request body' },
+        error: tooLarge
+          ? { code: -32000, message: 'MCP request body exceeds 2 MiB limit' }
+          : { code: -32700, message: 'Failed to read request body' },
       },
       allowedOrigin,
     );

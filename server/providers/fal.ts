@@ -10,6 +10,11 @@ export { DEFAULT_FAL_CATALOG_URL, DEFAULT_FAL_QUEUE_URL, falCatalogUrl };
 const CATALOG_TTL_MS = 15 * 60_000;
 let cachedFalModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 
+function withTimeoutSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 function falHeaders(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     Authorization: `Key ${apiKey}`,
@@ -52,7 +57,7 @@ export async function listFalModels(options: {
           Accept: 'application/json',
           ...(options.apiKey ? { Authorization: `Key ${options.apiKey}` } : {}),
         },
-        signal: options.signal ?? AbortSignal.timeout(12_000),
+        signal: withTimeoutSignal(options.signal, 12_000),
       });
       if (!res.ok) return [];
       const body = (await res.json()) as { models?: any[]; next_cursor?: string };
@@ -142,7 +147,7 @@ export async function generateFalMedia(opts: {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
+    signal: withTimeoutSignal(opts.signal, 90_000),
   });
   if (!submitRes.ok) {
     const safe = redactProviderDetail(await submitRes.text().catch(() => ''), opts.apiKey);
@@ -169,10 +174,13 @@ export async function generateFalMedia(opts: {
     await delay(2_500, undefined, { signal: opts.signal });
     const statusRes = await fetch(statusUrl.href, {
       headers: falHeaders(opts.apiKey),
-      signal: opts.signal ?? AbortSignal.timeout(30_000),
+      signal: withTimeoutSignal(opts.signal, 30_000),
     });
     if (!statusRes.ok) {
-      if (statusRes.status >= 500 || statusRes.status === 429) continue;
+      if (statusRes.status >= 500 || statusRes.status === 429) {
+        await statusRes.body?.cancel().catch(() => undefined); // fail-open: discard transient poll error body before retry
+        continue;
+      }
       throw providerHttpError({
         status: statusRes.status, message: `fal status poll HTTP ${statusRes.status}`, providerId: 'fal', providerKind: 'fal',
         taskId: submitted.request_id, code: statusRes.status === 402 ? 'provider_billing_open' : undefined,
@@ -185,7 +193,7 @@ export async function generateFalMedia(opts: {
       }
       const res = await fetch(responseUrl.href, {
         headers: falHeaders(opts.apiKey),
-        signal: opts.signal ?? AbortSignal.timeout(30_000),
+        signal: withTimeoutSignal(opts.signal, 30_000),
       });
       if (!res.ok) {
         throw providerHttpError({

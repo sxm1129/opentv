@@ -17,6 +17,7 @@ import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/s
 import { aliasAiapbotModelId } from '../shared/aiapbot-models.ts'; import { isMaasOnlyMode } from '../shared/maas-mode.ts';
 import { buildEffectiveRuntimeConfig, installMaasApiGuards } from './routes/maas-guards.ts'; import type { CloudServerOptions } from './cloud-contracts.ts';
 import { registerAssetUploadRoutes } from './routes/asset-upload.ts';
+import { parseByteRange, redactUnhandledErrorMessage } from './asset-range.ts';
 import { assetFileSecurityHeaders } from './routes/asset-security.ts';
 import { guardApiRequests, hasEmptyBody, localRequestPort, peerSocket } from './request-guard.ts';
 import { monitorDesktopStalls, monitorHeap, watchDesktopParent } from './desktop-watchdog.ts';
@@ -307,6 +308,23 @@ function dimensionsForAspectRatio(aspectRatio: AspectRatio | undefined): {
   }
 }
 
+const CLIENT_BAD_REQUEST_PREFIXES = [
+  'Cannot delete the only remaining canvas in a project',
+  'Cannot add a duplicate provider.',
+  'Cannot save changed provider settings.',
+  'Cannot delete built-in workflow template',
+];
+
+export function formatUnhandledApiError(err: unknown, hosted: boolean): { status: 400 | 404 | 500; error: string } {
+  const redacted = redactUnhandledErrorMessage(err instanceof Error ? err.message : String(err));
+  const status = redacted.includes('not found') || redacted.includes('Not found')
+    ? 404
+    : redacted.includes('Unsafe') || redacted.includes('Invalid') || CLIENT_BAD_REQUEST_PREFIXES.some(prefix => redacted.startsWith(prefix))
+      ? 400
+      : 500;
+  return { status, error: hosted && status >= 500 ? 'Internal server error' : redacted };
+}
+
 export async function createServer(
   options: ServerOptions = {},
 ): Promise<OpenTvServerHandle> {
@@ -543,14 +561,9 @@ export async function createServer(
         err.statusCode as 400 | 404 | 409 | 500 | 502 | 503,
       );
     }
-    const message = err instanceof Error ? err.message : String(err);
-    const status = message.includes('not found') || message.includes('Not found')
-      ? 404
-      : message.includes('Unsafe') || message.includes('Invalid') || message.includes('Cannot')
-        ? 400
-        : 500;
+    const { status, error } = formatUnhandledApiError(err, Boolean(options.cloud || options.canAccessProject));
     recordServerError(status);
-    return c.json({ error: message }, status);
+    return c.json({ error }, status);
   });
 
   // ==================== HEALTH & SSE ====================
@@ -1184,28 +1197,11 @@ export async function createServer(
     const rangeHeader = c.req.header('range');
 
     if (c.req.method === 'GET' && validator.rangeAllowed && rangeHeader?.startsWith('bytes=')) {
-      const [startRaw, endRaw] = rangeHeader.replace('bytes=', '').split('-');
-      let start = startRaw ? Number.parseInt(startRaw, 10) : 0;
-      let end = endRaw ? Number.parseInt(endRaw, 10) : fileSize - 1;
-
-      if (Number.isNaN(start) && !Number.isNaN(end)) {
-        // suffix-byte-range-spec: bytes=-500
-        start = Math.max(0, fileSize - end);
-        end = fileSize - 1;
+      const parsedRange = parseByteRange(rangeHeader, fileSize);
+      if (!parsedRange) {
+        return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
       }
-      if (
-        Number.isNaN(start) ||
-        Number.isNaN(end) ||
-        start < 0 ||
-        start >= fileSize ||
-        end < start
-      ) {
-        return new Response(null, {
-          status: 416,
-          headers: { 'Content-Range': `bytes */${fileSize}` },
-        });
-      }
-      end = Math.min(end, fileSize - 1);
+      const { start, end } = parsedRange;
       const chunkSize = end - start + 1;
       const webStream = Readable.toWeb(createReadStream(absPath, { start, end }), { strategy: { highWaterMark: 2 } }) as ReadableStream;
       return new Response(webStream, {

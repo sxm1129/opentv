@@ -2,6 +2,7 @@ import { runCommand as run } from '../child-processes.ts';
 import { copyFile, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { readScreenCaptions } from './caption-evidence.ts';
+import { ffmpegSafeInputArgs } from '../media/ffmpeg-safety.ts';
 
 const FPS = 8;
 const PIXELS = 80 * 48;
@@ -58,19 +59,31 @@ export function actionGroups(gray: Uint8Array) {
   });
 }
 
-export async function extractActionEvidence(ffmpeg: string, video: string, dir: string, portrait: boolean, start: number, duration: number) {
+export async function extractActionEvidence(
+  ffmpeg: string,
+  video: string,
+  dir: string,
+  portrait: boolean,
+  start: number,
+  duration: number,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   // Keep the entire timeline in the evidence sheet. Bound pixel count instead of
   // cutting off the input when an episode has a short output budget.
   const fps = Math.min(FPS, 768 / duration);
-  const input = ['-nostdin', '-y', '-loglevel', 'error', '-ss', String(start), '-t', String(duration), '-i', video, '-an', '-sn'];
+  const input = [
+    '-nostdin', '-y', '-loglevel', 'error', ...ffmpegSafeInputArgs('video'),
+    '-ss', String(start), '-t', String(duration), '-i', video, '-an', '-sn',
+  ];
   const { stdout } = await run(
     ffmpeg,
     [...input, '-vf', `fps=${fps},scale=80:48:flags=fast_bilinear,format=gray`, '-f', 'rawvideo', 'pipe:1'],
-    { encoding: 'buffer', timeout: 180000, maxBuffer: 12 * 1024 * 1024, windowsHide: true },
+    { encoding: 'buffer', signal, timeout: 180000, maxBuffer: 12 * 1024 * 1024, windowsHide: true },
   );
   const groups = actionGroups(stdout);
   const tmp = await mkdtemp(path.join(dir, '.evidence-'));
-  const opts = { timeout: 180000, windowsHide: true };
+  const opts = { signal, timeout: 180000, windowsHide: true };
   try {
     const pattern = path.join(tmp, 'ev-%03d.jpg');
     // Bound the FFmpeg expression tree depth for a whole episode.
@@ -136,6 +149,7 @@ export async function extractActionEvidence(ffmpeg: string, video: string, dir: 
       ],
       opts,
     );
+    signal?.throwIfAborted();
     const cues = await readScreenCaptions(
       ffmpeg,
       video,

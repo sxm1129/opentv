@@ -1,9 +1,10 @@
 import { BRAND } from '../../shared/brand.ts';
-import { readFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { AdaptService } from '../remake/adapt.ts';
 import { RemakeService } from '../remake/service.ts';
+import { MAX_UPLOAD_BYTES } from '../remake/url-ingest.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { McpDeps, McpToolDefinition } from './tools.ts';
 
@@ -35,12 +36,20 @@ function assertUnscopedForAdaptationMutation(deps: McpDeps, action: string): voi
 export interface CreateAdaptMcpToolsDeps {
   validateExternalMediaPath: (
     rawPath: string,
-    options: { allowedExtensions: Set<string>; projectsRoot: string },
-  ) => Promise<{ realPath: string }>;
+    options: { allowedExtensions: Set<string>; projectsRoot: string; maxBytes?: number },
+  ) => Promise<{ realPath: string; sizeBytes?: number }>;
   videoExtensions: Set<string>;
+  maxVideoBytes?: number;
+}
+
+function formatByteLimit(maxBytes: number): string {
+  return maxBytes >= 1024 * 1024
+    ? `${Math.round(maxBytes / (1024 * 1024))} MB`
+    : `${maxBytes} bytes`;
 }
 
 export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDefinition[] {
+  const maxVideoBytes = helpers.maxVideoBytes ?? MAX_UPLOAD_BYTES;
   return [
     {
       name: 'opentv_adapt_analyze',
@@ -72,11 +81,26 @@ export function createAdaptMcpTools(helpers: CreateAdaptMcpToolsDeps): McpToolDe
           const validated = await helpers.validateExternalMediaPath(String(args.filePath), {
             allowedExtensions: helpers.videoExtensions,
             projectsRoot: deps.projectStore.projectsRoot,
+            maxBytes: maxVideoBytes,
           });
-          videoFile = {
-            filename: path.basename(validated.realPath),
-            buffer: await readFile(validated.realPath),
-          };
+          const fh = await open(validated.realPath, 'r');
+          try {
+            const info = await fh.stat();
+            if (!info.isFile()) {
+              throw new Error(`Path is not a regular file: ${path.basename(validated.realPath)}`);
+            }
+            if (info.size > maxVideoBytes) {
+              throw new Error(
+                `Video file exceeds ${formatByteLimit(maxVideoBytes)} limit (${info.size} bytes > ${maxVideoBytes} bytes).`,
+              );
+            }
+            videoFile = {
+              filename: path.basename(validated.realPath),
+              buffer: await fh.readFile(),
+            };
+          } finally {
+            await fh.close();
+          }
         }
 
         const adapt = resolveMcpAdaptService(deps);

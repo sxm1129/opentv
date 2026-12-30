@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import busboy from 'busboy';
 import { Hono, type Context } from 'hono';
 import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
@@ -230,27 +231,190 @@ async function json(c: Context) {
   return c.req.json().catch(() => { throw new RemakeError(400, 'INVALID_INPUT', 'Invalid JSON body.'); });
 }
 
-async function input(c: Context, creating: boolean) {
-  if (mediaType(c) !== 'multipart/form-data') return { fields: await json(c) };
+const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
+const MAX_MULTIPART_FIELD_BYTES = 128 * 1024;
+
+export async function readMultipartWithLimit(
+  req: Request,
+  creating: boolean,
+  maxFileBytes = MAX_UPLOAD_BYTES,
+  overheadBytes = MULTIPART_OVERHEAD_BYTES,
+): Promise<{
+  fields: Record<string, string>;
+  videoFile?: UploadedFilePayload;
+  actorPhotoFile?: UploadedFilePayload;
+}> {
+  const envelopeLimit = maxFileBytes + overheadBytes;
+  const declaredRaw = req.headers.get('content-length')?.trim();
+  if (declaredRaw && /^\d+$/.test(declaredRaw) && Number(declaredRaw) > envelopeLimit) {
+    throw new RemakeError(413, 'MEDIA_TOO_LARGE', 'The media limit is 500 MB.');
+  }
+  if (!req.body) {
+    throw new RemakeError(400, 'INVALID_INPUT', 'Invalid multipart body.');
+  }
   const fields: Record<string, string> = Object.create(null);
   let videoFile: UploadedFilePayload | undefined;
   let actorPhotoFile: UploadedFilePayload | undefined;
-  let total = 0;
-  const form = await c.req.formData().catch(() => {
-    throw new RemakeError(400, 'INVALID_INPUT', 'Invalid multipart body.');
-  });
-  for (const [key, value] of form) {
-    if (typeof value === 'string') {
-      fields[key] = value;
-      continue;
-    }
-    checkSize(total += value.size);
-    const file = { filename: value.name, buffer: Buffer.from(await value.arrayBuffer()) };
-    if (creating && (key === 'video' || key === 'file') && !videoFile) videoFile = file;
-    else if ((key === 'actorPhoto' || (!creating && key === 'file')) && !actorPhotoFile) actorPhotoFile = file;
-    else throw new RemakeError(400, 'INVALID_UPLOAD', 'Unexpected upload field.');
+  let hasVideo = false;
+  let hasActor = false;
+  let totalFileBytes = 0;
+  let rawBytes = 0;
+  let parseError: RemakeError | undefined;
+  let parserClosed = false;
+  const invalidBody = () => new RemakeError(400, 'INVALID_INPUT', 'Invalid multipart body.');
+  const tooLarge = () => new RemakeError(413, 'MEDIA_TOO_LARGE', 'The media limit is 500 MB.');
+  const setError = (err: RemakeError) => {
+    parseError ??= err;
+  };
+  let parser: busboy.Busboy;
+  try {
+    parser = busboy({
+      headers: { 'content-type': req.headers.get('content-type') ?? '' },
+      defParamCharset: 'utf8',
+      limits: {
+        fieldSize: MAX_MULTIPART_FIELD_BYTES,
+        fields: 64,
+        files: 4,
+        parts: 68,
+        fileSize: maxFileBytes,
+      },
+    });
+  } catch {
+    throw invalidBody();
   }
-  return { fields, videoFile, actorPhotoFile };
+  const done = new Promise<void>((resolve, reject) => {
+    const fail = (err: RemakeError) => {
+      setError(err);
+      if (!parserClosed) parser.destroy();
+      reject(parseError);
+    };
+    parser.on('field', (key, value, info) => {
+      if (info.nameTruncated || info.valueTruncated) {
+        fail(invalidBody());
+        return;
+      }
+      fields[key] = value;
+    });
+    parser.on('file', (key, stream, info) => {
+      // Always attach an error listener before destroy() can emit on this stream.
+      stream.on('error', () => fail(invalidBody()));
+      const isVideo = creating && (key === 'video' || key === 'file') && !hasVideo;
+      const isActor = !isVideo && (key === 'actorPhoto' || (!creating && key === 'file')) && !hasActor;
+      if (!isVideo && !isActor) {
+        stream.resume();
+        fail(new RemakeError(400, 'INVALID_UPLOAD', 'Unexpected upload field.'));
+        return;
+      }
+      if (isVideo) hasVideo = true;
+      else hasActor = true;
+      const chunks: Buffer[] = [];
+      let fileBytes = 0;
+      stream.on('data', (chunk: Buffer) => {
+        if (parseError) return;
+        fileBytes += chunk.length;
+        totalFileBytes += chunk.length;
+        if (totalFileBytes > maxFileBytes) {
+          fail(tooLarge());
+          return;
+        }
+        chunks.push(chunk);
+      });
+      stream.on('limit', () => fail(tooLarge()));
+      stream.on('end', () => {
+        if (parseError) return;
+        if (stream.truncated) {
+          fail(tooLarge());
+          return;
+        }
+        const buffer = chunks.length === 0
+          ? Buffer.alloc(0)
+          : chunks.length === 1
+            ? chunks[0]
+            : Buffer.concat(chunks, fileBytes);
+        const payload: UploadedFilePayload = { filename: info.filename || '', buffer };
+        if (isVideo) videoFile = payload;
+        else actorPhotoFile = payload;
+      });
+    });
+    parser.on('filesLimit', () => fail(new RemakeError(400, 'INVALID_UPLOAD', 'Unexpected upload field.')));
+    parser.on('fieldsLimit', () => fail(invalidBody()));
+    parser.on('partsLimit', () => fail(invalidBody()));
+    parser.on('error', () => fail(invalidBody()));
+    parser.on('close', () => {
+      parserClosed = true;
+      if (parseError) reject(parseError);
+      else resolve();
+    });
+  });
+  // fail-open: surfaced via await done once reader unwinds.
+  void done.catch(() => undefined);
+
+  const reader = req.body.getReader();
+  const cancelReader = async () => {
+    // fail-open: cancellation is best-effort after an overflow or parse error.
+    await reader.cancel().catch(() => undefined);
+  };
+  try {
+    for (;;) {
+      if (parseError) {
+        await cancelReader();
+        throw parseError;
+      }
+      const { done: eof, value } = await reader.read();
+      if (eof) {
+        if (!parserClosed) parser.end();
+        break;
+      }
+      if (!value || value.byteLength === 0) continue;
+      rawBytes += value.byteLength;
+      if (rawBytes > envelopeLimit) {
+        setError(tooLarge());
+        if (!parserClosed) parser.destroy();
+        await cancelReader();
+        throw parseError!;
+      }
+      if (parserClosed) {
+        await cancelReader();
+        break;
+      }
+      const writable = parser.write(value);
+      if (parseError) {
+        await cancelReader();
+        throw parseError;
+      }
+      if (!writable && !parserClosed) {
+        await new Promise<void>(resolve => {
+          const onDone = () => {
+            parser.removeListener('drain', onDone);
+            parser.removeListener('close', onDone);
+            resolve();
+          };
+          parser.once('drain', onDone);
+          parser.once('close', onDone);
+        });
+      }
+    }
+    await done;
+    return { fields, videoFile, actorPhotoFile };
+  } catch (error) {
+    if (!parserClosed) parser.destroy();
+    await cancelReader();
+    if (parseError) throw parseError;
+    if (error instanceof RemakeError) throw error;
+    throw invalidBody();
+  }
+}
+
+async function input(c: Context, creating: boolean): Promise<{
+  fields: unknown;
+  videoFile?: UploadedFilePayload;
+  actorPhotoFile?: UploadedFilePayload;
+}> {
+  if (mediaType(c) !== 'multipart/form-data') return { fields: await json(c) };
+  const parsed = await readMultipartWithLimit(c.req.raw, creating);
+  if (parsed.videoFile) checkSize(parsed.videoFile.buffer.length);
+  if (parsed.actorPhotoFile) checkSize(parsed.actorPhotoFile.buffer.length);
+  return parsed;
 }
 
 async function withMultipartUploadLimit<T>(
@@ -294,10 +458,13 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     }
     return next();
   });
-  api.use('*', bodyLimit({
+  const nonMultipartBodyLimit = bodyLimit({
     maxSize: MAX_UPLOAD_BYTES,
     onError: c => c.json({ error: 'The upload limit is 500 MB.', code: 'MEDIA_TOO_LARGE' }, 413),
-  }));
+  });
+  api.use('*', (c, next) =>
+    mediaType(c) === 'multipart/form-data' ? next() : nonMultipartBodyLimit(c, next),
+  );
   api.get('/capabilities', async c => c.json({ capabilities: await service.capabilities() }));
   api.get('/samples', c => c.json({ samples: service.listSamples() }));
   api.get('/sample-media/:sampleId/:kind', async c => {

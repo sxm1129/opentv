@@ -139,13 +139,16 @@ function sanitizeCode(value: unknown): string | undefined {
   return trimmed;
 }
 
+const ROUTE_ID_SEGMENT_RE =
+  /\/(agents\/custom|projects|canvases|canvas|storyboard|remake|jobs|sessions|nodes|assets|templates|skills|providers|agents(?!\/custom(?:\/|$))|local-models|adapt|image-orders|video-orders|queue|takes)\/[^/]+/g;
+
 export function sanitizeRouteTemplate(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim().split('?')[0].split('#')[0];
   if (!trimmed.startsWith('/')) return undefined;
-  // Replace dynamic project/canvas/job/session IDs if a raw path was passed.
+  // Replace dynamic resource IDs if a raw path was passed.
   const normalized = trimmed
-    .replace(/\/(projects|canvases|canvas|storyboard|remake|jobs|sessions|nodes|assets|templates|skills)\/[^/]+/g, '/$1/:id')
+    .replace(ROUTE_ID_SEGMENT_RE, '/$1/:id')
     .slice(0, 120);
   return SAFE_ROUTE_RE.test(normalized) ? normalized : undefined;
 }

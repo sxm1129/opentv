@@ -3,9 +3,11 @@ import type { SubtitleStyleKind } from '../../shared/types.ts';
 import { editorAss } from './editor-captions.ts';
 import { runCommand as execFileAsync } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { findExecutable, pathCandidates, toolPath } from '../executables.ts';
+import { FFMPEG_FORMAT_WHITELISTS, ffmpegSafeInputArgs, remakeFormats, stillImageDemuxer } from './ffmpeg-safety.ts';
+export { remakeFormats, stillImageDemuxer };
 import {
   TranscodedVideoTooLargeError,
   transcodeVideoBufferWithDeps,
@@ -273,7 +275,7 @@ export async function probeMedia(filePath: string, signal?: AbortSignal, allowed
       'json',
       '-show_format',
       '-show_streams',
-      ...(allowedFormats ? ['-protocol_whitelist', 'file', '-format_whitelist', allowedFormats] : []),
+      ...ffmpegSafeInputArgs('media', allowedFormats),
       filePath,
     ],
     { signal, timeout: 15000, maxBuffer: 4 * 1024 * 1024 },
@@ -463,7 +465,7 @@ async function burnSubtitleVideo(
   const filters = await runFfmpeg(ffmpeg, ['-hide_banner', '-filters'], 15_000, signal);
   const size = Math.max(14, Math.round(Math.min(width, height) * 0.055));
   const cues = captionCues(srt, Math.max(1, Math.floor(width * 0.85 / size)), source?.filter(cue => cue.text?.trim()));
-  const args = ['-y', '-i', input];
+  const args = ['-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', input];
   const font = process.platform === 'darwin' ? 'PingFang SC' : process.platform === 'win32' ? 'Microsoft YaHei' : 'Noto Sans CJK SC';
   const libass = /\bsubtitles\s+V->V/.test(filters);
   if (libass && cues.some(cue => cue.style)) {
@@ -596,13 +598,8 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         const segDur = Math.max(0.5, clip.durationSec ?? 3);
         const imageVf = buildClipVideoFilter(clip, width, height, fps, 1, true);
         await encode([
-          '-y',
-          '-loop',
-          '1',
-          '-t',
-          String(segDur),
-          '-i',
-          absClipPath,
+          '-y', '-nostdin', '-loop', '1', '-t', String(segDur),
+          ...ffmpegSafeInputArgs(ext === '.avif' ? 'media' : 'image'), '-i', absClipPath,
           '-f',
           'lavfi',
           '-t',
@@ -640,7 +637,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           : 1;
       const vf = buildClipVideoFilter(clip, width, height, fps, speed, false);
 
-      const args: string[] = ['-y'];
+      const args: string[] = ['-y', '-nostdin', ...ffmpegSafeInputArgs('video')];
       if (clip.trimStartSec !== undefined && clip.trimStartSec > 0) {
         args.push('-ss', String(clip.trimStartSec));
       }
@@ -745,7 +742,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
         const xfadeArgs: string[] = ['-y'];
         for (const p of normalizedPaths) {
-          xfadeArgs.push('-i', p);
+          xfadeArgs.push(...ffmpegSafeInputArgs('video'), '-i', p);
         }
 
         const filterSteps: string[] = [];
@@ -866,7 +863,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       const mixedPath = path.join(tempDir, 'mixed.mp4');
       const totalVideoDur = Math.max(1, stitchedProbe?.durationSec || 5);
 
-      const mixArgs: string[] = ['-y', '-i', stitchedVideoPath];
+      const mixArgs: string[] = ['-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', stitchedVideoPath];
       const filterParts: string[] = [];
       const audioInputsForMix: string[] = ['[0:a]'];
 
@@ -876,7 +873,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         if (track.loop) {
           mixArgs.push('-stream_loop', '-1');
         }
-        mixArgs.push('-i', path.resolve(track.path));
+        mixArgs.push(...ffmpegSafeInputArgs('audio'), '-i', path.resolve(track.path));
 
         const defaultVol = track.role === 'bgm' ? 0.25 : 1.0;
         const vol = track.volume ?? defaultVol;
@@ -952,11 +949,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       } else {
         try {
           await encode([
-            '-y',
-            '-i',
-            currentVideoPath,
-            '-i',
-            srtPath,
+            '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', currentVideoPath, '-i', srtPath,
             '-map',
             '0:v:0',
             '-map',
@@ -987,9 +980,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
     options.signal?.throwIfAborted();
     options.onProgress?.(95);
     await encode([
-      '-y',
-      '-i',
-      currentVideoPath,
+      '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', currentVideoPath,
       '-map',
       '0',
       '-c',
@@ -1157,47 +1148,41 @@ export interface DetectRemakeShotsResult {
   sceneCutsSec: number[];
 }
 
-// Reject playlists, concat scripts and network protocols before any untrusted
-// file is passed to a decoder. FFprobe sniffs contents independently of the suffix.
-export const remakeFormats = {
-  image: 'png_pipe,jpeg_pipe,webp_pipe',
-  video: 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
-  audio: 'mp3,wav,ogg,aac,flac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
-};
-
-export async function probeRemakeInput(file: string, kind: keyof typeof remakeFormats) {
-  const probe = await probeMedia(file, undefined, remakeFormats[kind]);
+export async function probeRemakeInput(file: string, kind: keyof typeof remakeFormats, signal?: AbortSignal) {
+  const probe = await probeMedia(file, signal, remakeFormats[kind]);
   if (kind === 'audio' ? !probe.hasAudio : !probe.hasVideo || !probe.width || !probe.height ||
       probe.width * probe.height > 50_000_000) throw new Error('Invalid media stream');
   if (kind !== 'image' && probe.durationSec <= 0) throw new Error('Invalid media duration');
   return probe;
 }
 
-export async function convertRemakePortrait(input: string, output: string) {
+export async function convertRemakePortrait(input: string, output: string, signal?: AbortSignal) {
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('FFmpeg unavailable');
-  await probeRemakeInput(input, 'image');
-  await runFfmpeg(ffmpeg, ['-y', '-i', input, '-frames:v', '1', output]);
+  await probeRemakeInput(input, 'image', signal);
+  await runFfmpeg(ffmpeg, ['-y', '-nostdin', ...ffmpegSafeInputArgs('image', remakeFormats.image), '-i', input, '-frames:v', '1', output], undefined, signal);
 }
 
-export async function trimRemakeSource(input: string, output: string, start: number, duration: number) {
+export async function trimRemakeSource(input: string, output: string, start: number, duration: number, signal?: AbortSignal) {
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('FFmpeg unavailable');
-  const probe = await probeRemakeInput(input, 'video');
+  const probe = await probeRemakeInput(input, 'video', signal);
   await runFfmpeg(ffmpeg, [
-    '-y', '-ss', String(start), '-i', input, '-t', String(duration), '-map', '0:v:0', '-map', '0:a:0?',
+    '-y', '-nostdin', ...ffmpegSafeInputArgs('video', remakeFormats.video),
+    '-ss', String(start), '-i', input, '-t', String(duration), '-map', '0:v:0', '-map', '0:a:0?',
     '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
     ...await videoEncoderArgs(ffmpeg, probe.width, probe.height, 24),
     '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', output,
-  ]);
+  ], undefined, signal);
 }
 
 export async function detectRemakeShots(
   videoPath: string,
-  opts?: { maxDurationSec?: number; maxShots?: number },
+  opts?: { maxDurationSec?: number; maxShots?: number; signal?: AbortSignal },
 ): Promise<DetectRemakeShotsResult> {
+  opts?.signal?.throwIfAborted();
   const absVideo = path.resolve(videoPath);
-  const probe = await probeMedia(absVideo);
+  const probe = await probeMedia(absVideo, opts?.signal, FFMPEG_FORMAT_WHITELISTS.video);
   if (!probe.hasVideo) {
     throw new Error(`Input file has no video stream: ${absVideo}`);
   }
@@ -1220,18 +1205,12 @@ export async function detectRemakeShots(
       const { stderr } = await execFileAsync(
         ffmpeg,
         [
-          '-hide_banner',
-          '-t',
-          String(effectiveDur),
-          '-i',
-          absVideo,
-          '-vf',
-          "scale=320:-2,select='gt(scene,0.32)',showinfo",
-          '-f',
-          'null',
-          '-',
+          '-hide_banner', '-nostdin', ...ffmpegSafeInputArgs('video'),
+          '-t', String(effectiveDur), '-i', absVideo,
+          '-vf', "scale=320:-2,select='gt(scene,0.32)',showinfo",
+          '-f', 'null', '-',
         ],
-        { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
+        { signal: opts?.signal, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
       );
       const regex = /pts_time:([0-9]+(?:\.[0-9]+)?)/g;
       let match: RegExpExecArray | null;
@@ -1242,6 +1221,7 @@ export async function detectRemakeShots(
         }
       }
     } catch {
+      opts?.signal?.throwIfAborted();
       // Fall through cleanly to even-interval split if scene detection errors.
     }
   }
@@ -1302,10 +1282,12 @@ export async function extractShotAssets(
   shots: Array<{ index: number; startSec: number; endSec: number }>,
   outDir: string,
   hasAudio: boolean,
+  signal?: AbortSignal,
 ): Promise<{
   fullAudioPath: string | null;
   shots: ExtractedRemakeShotAsset[];
 }> {
+  signal?.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) {
     throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
@@ -1323,50 +1305,35 @@ export async function extractShotAssets(
     const candidateMp3 = path.join(absOutDir, 'full-audio.mp3');
     try {
       await runFfmpeg(ffmpeg, [
-        '-y',
-        '-i',
-        absVideo,
-        '-t',
-        String(Number(totalEndSec.toFixed(3))),
-        '-vn',
-        '-c:a',
-        'libmp3lame',
-        '-q:a',
-        '4',
-        candidateMp3,
-      ]);
+        '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', absVideo,
+        '-t', String(Number(totalEndSec.toFixed(3))), '-vn', '-c:a', 'libmp3lame', '-q:a', '4', candidateMp3,
+      ], undefined, signal);
       if (existsSync(candidateMp3)) {
         fullAudioPath = candidateMp3;
       }
     } catch {
+      signal?.throwIfAborted();
       const candidateM4a = path.join(absOutDir, 'full-audio.m4a');
       try {
         await runFfmpeg(ffmpeg, [
-          '-y',
-          '-i',
-          absVideo,
-          '-t',
-          String(Number(totalEndSec.toFixed(3))),
-          '-vn',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '160k',
-          candidateM4a,
-        ]);
+          '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', absVideo,
+          '-t', String(Number(totalEndSec.toFixed(3))), '-vn', '-c:a', 'aac', '-b:a', '160k', candidateM4a,
+        ], undefined, signal);
         if (existsSync(candidateM4a)) {
           fullAudioPath = candidateM4a;
         }
       } catch {
+        signal?.throwIfAborted();
         fullAudioPath = null;
       }
     }
   }
 
-  const dimensions = await probeMedia(absVideo);
+  const dimensions = await probeMedia(absVideo, signal, FFMPEG_FORMAT_WHITELISTS.video);
   const encoder = await videoEncoderArgs(ffmpeg, dimensions.width, dimensions.height, dimensions.fps ?? 24);
   const extractedShots: ExtractedRemakeShotAsset[] = [];
   for (const shot of shots) {
+    signal?.throwIfAborted();
     const tag = padShotIndex(shot.index);
     const shotDur = Math.max(0.4, Number((shot.endSec - shot.startSec).toFixed(3)));
     const midSec = Number((shot.startSec + shotDur * 0.5).toFixed(3));
@@ -1376,55 +1343,25 @@ export async function extractShotAssets(
     // 1. Mid-frame JPEG extraction with start-frame fallback near EOF.
     try {
       await runFfmpeg(ffmpeg, [
-        '-y',
-        '-ss',
-        String(midSec),
-        '-i',
-        absVideo,
-        '-frames:v',
-        '1',
-        '-q:v',
-        '3',
-        '-vf',
-        "scale='min(1080,iw)':-2",
-        framePath,
-      ]);
+        '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(midSec), '-i', absVideo,
+        '-frames:v', '1', '-q:v', '3', '-vf', "scale='min(1080,iw)':-2", framePath,
+      ], undefined, signal);
     } catch {
+      signal?.throwIfAborted();
       // Retry at shot start below if midSec missed a frame.
     }
     if (!existsSync(framePath)) {
       await runFfmpeg(ffmpeg, [
-        '-y',
-        '-ss',
-        String(Math.max(0, shot.startSec)),
-        '-i',
-        absVideo,
-        '-frames:v',
-        '1',
-        '-q:v',
-        '3',
-        '-vf',
-        "scale='min(1080,iw)':-2",
-        framePath,
-      ]);
+        '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(Math.max(0, shot.startSec)), '-i', absVideo,
+        '-frames:v', '1', '-q:v', '3', '-vf', "scale='min(1080,iw)':-2", framePath,
+      ], undefined, signal);
     }
 
     // 2. Per-shot trimmed MP4 clip for synchronized side-by-side audition.
     const clipArgs = [
-      '-y',
-      '-ss',
-      String(Math.max(0, shot.startSec)),
-      '-i',
-      absVideo,
-      '-t',
-      String(shotDur),
-      '-vf',
-      'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-      ...encoder,
-      '-pix_fmt',
-      'yuv420p',
-      '-movflags',
-      '+faststart',
+      '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(Math.max(0, shot.startSec)), '-i', absVideo,
+      '-t', String(shotDur), '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+      ...encoder, '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
     ];
     if (hasAudio) {
       clipArgs.push('-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
@@ -1432,7 +1369,7 @@ export async function extractShotAssets(
       clipArgs.push('-an');
     }
     clipArgs.push(clipPath);
-    await runFfmpeg(ffmpeg, clipArgs);
+    await runFfmpeg(ffmpeg, clipArgs, undefined, signal);
 
     // 3. Per-shot audio slice MP3 for hover preview.
     let audioPath: string | null = null;
@@ -1440,24 +1377,14 @@ export async function extractShotAssets(
       const candidateShotMp3 = path.join(absOutDir, `orig-audio-${tag}.mp3`);
       try {
         await runFfmpeg(ffmpeg, [
-          '-y',
-          '-ss',
-          String(Math.max(0, shot.startSec)),
-          '-i',
-          absVideo,
-          '-t',
-          String(shotDur),
-          '-vn',
-          '-c:a',
-          'libmp3lame',
-          '-q:a',
-          '4',
-          candidateShotMp3,
-        ]);
+          '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(Math.max(0, shot.startSec)), '-i', absVideo,
+          '-t', String(shotDur), '-vn', '-c:a', 'libmp3lame', '-q:a', '4', candidateShotMp3,
+        ], undefined, signal);
         if (existsSync(candidateShotMp3)) {
           audioPath = candidateShotMp3;
         }
       } catch {
+        signal?.throwIfAborted();
         audioPath = null;
       }
     }
@@ -1477,14 +1404,16 @@ export async function renderStillKenBurnsClip(
   imagePath: string,
   durationSec: number,
   outPath: string,
-  opts?: { width?: number; height?: number; fps?: number },
+  opts?: { width?: number; height?: number; fps?: number; signal?: AbortSignal },
 ): Promise<string> {
+  opts?.signal?.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) {
     throw new Error('ffmpeg binary not found; set FFMPEG_PATH or install ffmpeg');
   }
 
   const absImg = path.resolve(imagePath);
+  const imgInputArgs = ffmpegSafeInputArgs(path.extname(absImg).toLowerCase() === '.avif' ? 'media' : 'image');
   const absOut = path.resolve(outPath);
   await mkdir(path.dirname(absOut), { recursive: true });
 
@@ -1506,98 +1435,25 @@ export async function renderStillKenBurnsClip(
 
   try {
     await runFfmpeg(ffmpeg, [
-      '-y',
-      '-loop',
-      '1',
-      '-t',
-      String(dur),
-      '-i',
-      absImg,
-      '-f',
-      'lavfi',
-      '-t',
-      String(dur),
-      '-i',
-      'anullsrc=channel_layout=stereo:sample_rate=44100',
-      '-vf',
-      zoomFilter,
-      '-map',
-      '0:v:0',
-      '-map',
-      '1:a:0',
-      ...encoderArgs,
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-      '-ar',
-      '44100',
-      '-ac',
-      '2',
-      '-shortest',
-      '-movflags',
-      '+faststart',
-      absOut,
-    ]);
+      '-y', '-nostdin', '-loop', '1', '-t', String(dur), ...imgInputArgs, '-i', absImg,
+      '-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-vf', zoomFilter, '-map', '0:v:0', '-map', '1:a:0',
+      ...encoderArgs, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+      '-shortest', '-movflags', '+faststart', absOut,
+    ], undefined, opts?.signal);
     return absOut;
   } catch {
+    opts?.signal?.throwIfAborted();
     // Fallback to clean static loop if zoompan fails on unusual input dimensions.
     const staticFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${fps},format=yuv420p`;
     await runFfmpeg(ffmpeg, [
-      '-y',
-      '-loop',
-      '1',
-      '-t',
-      String(dur),
-      '-i',
-      absImg,
-      '-f',
-      'lavfi',
-      '-t',
-      String(dur),
-      '-i',
-      'anullsrc=channel_layout=stereo:sample_rate=44100',
-      '-vf',
-      staticFilter,
-      '-map',
-      '0:v:0',
-      '-map',
-      '1:a:0',
-      ...encoderArgs,
-      '-pix_fmt',
-      'yuv420p',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '192k',
-      '-ar',
-      '44100',
-      '-ac',
-      '2',
-      '-shortest',
-      '-movflags',
-      '+faststart',
-      absOut,
-    ]);
+      '-y', '-nostdin', '-loop', '1', '-t', String(dur), ...imgInputArgs, '-i', absImg,
+      '-f', 'lavfi', '-t', String(dur), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-vf', staticFilter, '-map', '0:v:0', '-map', '1:a:0',
+      ...encoderArgs, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+      '-shortest', '-movflags', '+faststart', absOut,
+    ], undefined, opts?.signal);
     return absOut;
-  }
-}
-
-// Pin known stills to single-file demuxers. Auto-probing can choose image2
-// (and interpret literal %d filenames as sequences), even for ordinary JPEGs.
-export async function stillImageDemuxer(file: string) {
-  const handle = await open(file, 'r');
-  try {
-    const header = Buffer.alloc(12);
-    await handle.read(header, 0, header.length, 0);
-    if (header.readUIntBE(0, 3) === 0xffd8ff) return 'jpeg_pipe';
-    if (header.readUInt32BE() === 0x89504e47) return 'png_pipe';
-    if (header.toString('latin1', 0, 2) === 'BM') return 'bmp_pipe';
-    if (header.toString('latin1', 0, 4) === 'RIFF' && header.toString('latin1', 8) === 'WEBP') return 'webp_pipe';
-  } finally {
-    await handle.close();
   }
 }
 
@@ -1608,6 +1464,7 @@ export async function extractVideoPosterFrame(
   signal?: AbortSignal,
   size = 640,
 ): Promise<boolean> {
+  signal?.throwIfAborted();
   try {
     const { ffmpeg } = await resolveMediaBinaries();
     if (!ffmpeg || !existsSync(videoPath)) return false;
@@ -1615,8 +1472,7 @@ export async function extractVideoPosterFrame(
     await mkdir(path.dirname(outputPath), { recursive: true });
     await execFileAsync(ffmpeg, [
       '-v', 'error', '-nostdin', '-y', '-threads', '1', '-filter_threads', '1',
-      '-protocol_whitelist', 'file',
-      '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,png_pipe,jpeg_pipe,bmp_pipe,gif,webp_pipe',
+      ...ffmpegSafeInputArgs('media'),
       ...(demuxer ? ['-f', demuxer] : []),
       '-i', videoPath, '-map', '0:v:0', '-frames:v', '1',
       '-vf', `scale='min(${size},iw)':'min(${size},ih)':force_original_aspect_ratio=decrease`,
