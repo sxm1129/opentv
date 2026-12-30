@@ -19,14 +19,13 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, resolveUpstreamAiapbotVideoOrder, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
-import { findOpenImageOrder, recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { imageOrderInputKey, persistImageOrder, recoverProjectImageOrder } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
+import { recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { adoptImageOrderOwner, canUseImageTail, persistImageOrder, prepareImageOrderGuard, recoverProjectImageOrder, resolveBatchImageOrder, type ImageOrderPlan } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
 import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
 import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
-import { applyImageScenarioToPrompt } from '../../shared/image-scenarios.ts';
 import {
   applyNodeOverrides,
   audioGenerationPrompt,
@@ -2223,7 +2222,7 @@ export class WorkflowExecutor {
     this.activeNodeJobs.set(nodeExecKey, jobId);
     let costUsd: number | undefined;
     let recovering = Boolean(accepted);
-    let videoOrder: VideoOrder | undefined; let imageOrder: ImageOrder | undefined;
+    let videoOrder: VideoOrder | undefined; let imageOrder: ImageOrder | undefined; let openImageOrder: ImageOrder | undefined;
     let supersededOrder: VideoOrder | undefined; // Marked once the new order is accepted, with or without a receipt.
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
@@ -2342,9 +2341,25 @@ export class WorkflowExecutor {
       if (!inputs && invalidInputs) throw invalidInputs;
       if (!inputs) throw new NodeValidationError('Video order unavailable / 视频订单不可用');
       const { upstream, videoMode, firstFramePath, lastFramePath } = inputs;
+      const emitOrderEvent = (e: { type: string; projectId: string; canvasId?: string; payload: Record<string, unknown> }) => emitEvent(e as Parameters<typeof emitEvent>[0]);
+      let imagePlan: ImageOrderPlan | undefined;
+      if (targetNode.type === 'image') {
+        ({ plan: imagePlan, openOrder: openImageOrder } = await prepareImageOrderGuard({
+          store: this.store, project, canvasId: canvas.id, nodeId, targetNode, effectiveNode,
+          combinedPrompt, aspectRatio: validationContext.aspectRatio, imagePaths: validationContext.imagePaths,
+          consistencyImagePaths: validationContext.consistencyImagePaths, nodeExecKey, guarded, receipt,
+          state, hasWorkflowRevision: Boolean(workflowRevision), hasOverrides: Boolean(options.overrides),
+          allowAiapbot: Boolean(this.providers.reviewFramesAllowAiapbot),
+          validationError: (message) => new NodeValidationError(message),
+        }));
+      }
       if (guarded) {
-        await receipt.claimRecovering(jobId, targetNode.type === 'image' ? recoveringImageJobId(await this.store.getProject(project.id), canvas.id, nodeId) : undefined);
+        await receipt.claimRecovering(jobId, openImageOrder ? (openImageOrder.jobId ?? openImageOrder.id) : undefined);
         claimed = true;
+        if (openImageOrder) {
+          openImageOrder = await adoptImageOrderOwner(this.store, emitOrderEvent, project.id, openImageOrder, jobId, receipt.completionDigest);
+          if ((openImageOrder.batchIdx ?? 0) === 0) imageOrder = openImageOrder;
+        }
       }
       const initialVisualStatus: NodeStatus = deferVideoRunning ? 'queued' : 'running';
       if (!preRegisteredOwned || initialVisualStatus !== currentNodeVisualStatus || options.frameReview || effectiveNode.data.adaptFrameReview) {
@@ -2514,39 +2529,17 @@ export class WorkflowExecutor {
           updatePatch.scriptShots = parsed.shots;
         }
       } else if (effectiveNode.type === 'image') {
-        const imageMode = normalizeImageMode(
-          effectiveNode.data.mode,
-          effectiveNode.data.model,
-        );
-        const requestedModel = effectiveNode.data.model?.trim() || undefined;
+        const plan = imagePlan!;
+        const { imageMode, requestedModel, imagePrompt, mode: imageOrderMode, aspectRatio, batchCount } = plan;
         usedModel = requestedModel;
-        const aspectRatio = validationContext.aspectRatio;
         resolvedTakeAspectRatio = aspectRatio;
-        const baseImagePrompt =
-          imageMode === 'image-to-image'
-            ? combinedPrompt ||
-              'refine and enhance the input image while preserving subject and composition'
-            : combinedPrompt;
-        const imagePrompt = applyImageScenarioToPrompt(
-          baseImagePrompt,
-          effectiveNode.data.imageScenarioId,
-          effectiveNode.data.imageBackground,
-        );
-        const batchCount = Math.max(1, Math.min(4, Math.round(effectiveNode.data.batchCount ?? 1)));
         // Only an unpainted, director-designated continuous action can
         // inherit pixels. Manual redraws, resets and reverse angles keep their inputs.
         let tail: Buffer | undefined;
-        if (state?.handoff === 'continue' && workflowRevision && !options.overrides &&
-            !currentNode.data.outputAssets?.length && !currentNode.data.takeHistory?.length &&
-            !currentNode.data.mode && !currentNode.data.prompt?.includes('data:')) {
-          const origin = (await this.store.readAssetIndex(project.rootDir))[state.source.relativePath];
-          if (origin?.id === state.source.id && origin.source === 'generated' &&
-              origin.nodeId === state.sourceNode && (origin.model?.startsWith('opendesign:') || (this.providers.reviewFramesAllowAiapbot && origin.model?.startsWith('lf/'))) &&
-              origin.canvasId === canvas.id) {
-            reportDirection('正在提取上一段收尾画面，接续同一动作…');
-            const source = await this.store.resolveAssetAbsolutePath(project.id, state.source.relativePath);
-            tail = await captureEnding(source, controller.signal);
-          }
+        if (state && await canUseImageTail({ store: this.store, project, canvasId: canvas.id, node: currentNode, state, hasWorkflowRevision: Boolean(workflowRevision), hasOverrides: Boolean(options.overrides), allowAiapbot: Boolean(this.providers.reviewFramesAllowAiapbot) })) {
+          reportDirection('正在提取上一段收尾画面，接续同一动作…');
+          const source = await this.store.resolveAssetAbsolutePath(project.id, state.source.relativePath);
+          tail = await captureEnding(source, controller.signal);
         }
         await checkCurrent();
 
@@ -2563,10 +2556,14 @@ export class WorkflowExecutor {
           currentTakeDispatched = dispatched;
           const batchSeed = effectiveNode.data.seed !== undefined ? effectiveNode.data.seed + batchIdx : undefined;
           const imgScope = batchIdx > 0 ? JSON.stringify([nodeExecKey, batchIdx]) : nodeExecKey;
-          const imgKey = imageOrderInputKey({ resumeScope: imgScope, model: requestedModel, prompt: imagePrompt, mode: effectiveNode.data.mode || imageMode, aspectRatio, resolution: effectiveNode.data.resolution, imagePaths: validationContext.imagePaths, consistencyImagePaths: validationContext.consistencyImagePaths });
+          const imgKey = plan.inputKeyForBatch(batchIdx);
           const imgOrdId = batchCount > 1 ? `${jobId}-b${batchIdx}` : jobId;
-          const latestProj = await this.store.getProject(project.id);
-          const openImg = (!mediaRoute.providerId || mediaRoute.providerId === 'aiapbot') ? findOpenImageOrder(latestProj, canvas.id, nodeId, imgKey, batchIdx) : undefined; if (!(batchIdx === 0 && tail) && openImg && guarded && claimed && (openImg.jobId !== jobId || openImg.completionDigest !== receipt.completionDigest)) { imageOrder = { ...openImg, jobId, completionDigest: receipt.completionDigest, updatedAt: new Date().toISOString() }; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, imageOrder, true); }
+          const openImg = await resolveBatchImageOrder({
+            store: this.store, emitEvent: emitOrderEvent, projectId: project.id, canvasId: canvas.id, nodeId,
+            providerId: mediaRoute.providerId, inputKey: imgKey, batchIdx, useTail: batchIdx === 0 && Boolean(tail),
+            adopt: guarded && claimed, jobId, completionDigest: receipt.completionDigest,
+          });
+          if (!(batchIdx === 0 && tail) && openImg) imageOrder = openImg;
           const res: Awaited<ReturnType<ProviderGatewayLike['generateImage']>> =
             batchIdx === 0 && tail
               ? { outputs: [{ buffer: tail, mimeType: 'image/png' }], model: 'local:previous-frame', costUsd: 0 }
@@ -2574,10 +2571,10 @@ export class WorkflowExecutor {
                   beforeDispatch, model: requestedModel, ...mediaRoute,
                   prompt: imagePrompt, negativePrompt: effectiveNode.data.negativePrompt, aspectRatio, resolution: effectiveNode.data.resolution,
                   background: effectiveNode.data.imageBackground, outscale: effectiveNode.data.outscale, imagePaths: validationContext.imagePaths,
-                  consistencyImagePaths: validationContext.consistencyImagePaths, seed: batchSeed, mode: effectiveNode.data.mode || imageMode,
+                  consistencyImagePaths: validationContext.consistencyImagePaths, seed: batchSeed, mode: imageOrderMode,
                   resumeScope: imgScope, idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
                   resumeImageOrder: openImg ? { taskId: openImg.taskId, accountHash: openImg.accountHash } : undefined,
-                  onImageReceipt: async (ev) => { const own = guarded && claimed; const ord: ImageOrder = { id: openImg?.id ?? imgOrdId, jobId: own ? jobId : (openImg?.jobId ?? jobId), taskId: ev.taskId, canvasId: canvas.id, nodeId, providerId: 'aiapbot', modelId: ev.modelId, accountHash: ev.accountHash, completionDigest: own ? receipt.completionDigest : openImg?.completionDigest, inputKey: imgKey, prompt: combinedPrompt, aspectRatio, resolution: effectiveNode.data.resolution, mode: effectiveNode.data.mode || imageMode, batchIdx, status: ev.status, waitTimedOut: ev.waitTimedOut, createdAt: openImg?.createdAt ?? startedAt, updatedAt: new Date().toISOString() }; imageOrder = ord; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, ord, own); },
+                  onImageReceipt: async (ev) => { const own = guarded && claimed; const ord: ImageOrder = { id: openImg?.id ?? imgOrdId, jobId: own ? jobId : (openImg?.jobId ?? jobId), taskId: ev.taskId, canvasId: canvas.id, nodeId, providerId: 'aiapbot', modelId: ev.modelId, accountHash: ev.accountHash, completionDigest: own ? receipt.completionDigest : openImg?.completionDigest, inputKey: imgKey, prompt: combinedPrompt, aspectRatio, resolution: effectiveNode.data.resolution, mode: imageOrderMode, batchIdx, status: ev.status, waitTimedOut: ev.waitTimedOut, createdAt: openImg?.createdAt ?? startedAt, updatedAt: new Date().toISOString() }; imageOrder = ord; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, ord, own); },
                   onProgress: (pct, msg) => { job = this.upsertJob({ ...job, progress: Math.max(job.progress ?? 10, Math.min(95, Math.round(pct))), ...(msg ? { message: msg } : {}) }); },
                   signal: controller.signal,
                 });
@@ -3295,7 +3292,7 @@ export class WorkflowExecutor {
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined) : undefined);
       const priorTakeCommitted = priorDispatch || priorVideoTake;
       const definiteReject = error instanceof MissingProviderCredentialsError || rejected;
-      if (claimed && !videoOrder && !imageOrder) {
+      if (claimed && !videoOrder && !imageOrder && !openImageOrder) {
         if (priorTakeCommitted) {
           if (isCancelled && !currentTakeDispatched) await receipt.release();
         } else if (!currentTakeDispatched || definiteReject) {

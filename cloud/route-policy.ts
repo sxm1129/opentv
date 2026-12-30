@@ -11,6 +11,7 @@ import {
   type UiPreferenceWriteSource,
 } from '../shared/ui-preferences.ts';
 import { type PgPool, withTransaction } from './db.ts';
+import type { CloudLogger } from './logger.ts';
 
 export interface CloudCapabilities {
   remake: boolean;
@@ -166,8 +167,88 @@ export function evaluateCloudRoute(
   return { action: 'deny', status: 404, code: 'route_not_found', message: 'Route not found' };
 }
 
+export type CloudWorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
+
+export function isRoleAllowedForRoute(role: string, method: string, pathname: string): boolean {
+  const normalized = normalizePath(pathname);
+  if (!normalized) return false;
+  if (role === 'owner' || role === 'admin' || role === 'editor') return true;
+  if (role === 'viewer') {
+    const upperMethod = method.toUpperCase();
+    return upperMethod === 'GET' || upperMethod === 'HEAD';
+  }
+  return false;
+}
+
 export function rejectsProjectRootDir(body: unknown): boolean {
   return Boolean(body && typeof body === 'object' && 'rootDir' in body && (body as { rootDir?: unknown }).rootDir !== undefined);
+}
+
+export const HEALTH_PG_TIMEOUT_MS = 1500;
+
+export async function checkPgHealth(
+  pool: PgPool,
+  logger: CloudLogger,
+  timeoutMs = HEALTH_PG_TIMEOUT_MS,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  try {
+    const queryPromise = Promise.resolve().then(() => pool.query('SELECT 1'));
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('pg_health_timeout')), timeoutMs);
+      timer.unref?.();
+    });
+    queryPromise.catch((err: unknown) => {
+      if (settled) {
+        logger.warn({
+          event: 'PG_HEALTH_CHECK_LATE_ERROR',
+          errorCategory: err instanceof Error ? err.name : 'pg_health_error',
+        });
+      }
+    });
+    await Promise.race([queryPromise, timeoutPromise]);
+    return true;
+  } catch (err: unknown) {
+    logger.warn({
+      event: 'PG_HEALTH_CHECK_FAILED',
+      errorCategory: err instanceof Error ? err.name : 'pg_health_error',
+    });
+    return false;
+  } finally {
+    settled = true;
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function handleCloudHealthRequest(input: {
+  pool: PgPool;
+  logger: CloudLogger;
+  draining: boolean;
+  hasCookieToken: boolean;
+  resolveAuthenticated: () => Promise<boolean>;
+  fetchUpstream: () => Promise<Response>;
+}): Promise<{ body: Record<string, unknown>; status: 200 | 503 }> {
+  if (input.draining) return { body: { ok: false }, status: 503 };
+  if (!(await checkPgHealth(input.pool, input.logger))) return { body: { ok: false }, status: 503 };
+  let authenticated = false;
+  if (input.hasCookieToken) {
+    try {
+      authenticated = await input.resolveAuthenticated();
+    } catch (err: unknown) {
+      input.logger.warn({
+        event: 'PG_HEALTH_SESSION_CHECK_FAILED',
+        errorCategory: err instanceof Error ? err.name : 'pg_health_error',
+      });
+      return { body: { ok: false }, status: 503 };
+    }
+  }
+  const upstreamRes = await input.fetchUpstream();
+  const upstream = await upstreamRes.json().catch(() => ({ ok: false })) as Record<string, unknown>;
+  return {
+    body: filterCloudHealthPayload(authenticated, upstream),
+    status: upstreamRes.ok ? 200 : 503,
+  };
 }
 
 export function filterCloudHealthPayload(

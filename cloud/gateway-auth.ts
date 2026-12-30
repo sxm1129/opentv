@@ -1,6 +1,12 @@
 import type { Context } from 'hono';
 import { httpOrigin } from '../server/request-guard.ts';
 import {
+  ipMatchesTrustedProxy,
+  normalizeIpAddress,
+  parseTrustedProxyCidr,
+  type ParsedIpCidr,
+} from './config.ts';
+import {
   renderLoginPage,
   renderResetPage,
   renderSignupPage,
@@ -140,21 +146,49 @@ function remainingCooldownSec(sentAt: number | undefined): number {
 
 class AuthBodyTooLargeError extends Error {}
 
-function isLoopbackAddr(raw: string | undefined): boolean {
-  if (!raw) return false;
-  const addr = raw.trim().toLowerCase();
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+const trustedProxyCache = new WeakMap<readonly string[], readonly ParsedIpCidr[]>();
+
+function compileTrustedProxies(trustedProxyIps: readonly string[] | undefined): readonly ParsedIpCidr[] {
+  if (!trustedProxyIps || trustedProxyIps.length === 0) return [];
+  const cached = trustedProxyCache.get(trustedProxyIps);
+  if (cached) return cached;
+  const parsed: ParsedIpCidr[] = [];
+  for (const entry of trustedProxyIps) {
+    const cidr = parseTrustedProxyCidr(entry);
+    if (cidr) parsed.push(cidr);
+  }
+  trustedProxyCache.set(trustedProxyIps, parsed);
+  return parsed;
 }
 
-export function extractClientIp(req: Request, socketRemoteAddr?: string): string {
-  // Only trust forwarded IP headers from a local/loopback reverse proxy peer.
-  if (isLoopbackAddr(socketRemoteAddr)) {
+function isLoopbackAddr(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const addr = normalizeIpAddress(raw);
+  return addr === '127.0.0.1' || addr === '::1';
+}
+
+export function extractClientIp(
+  req: Request,
+  socketRemoteAddr?: string,
+  trustedProxyIps?: readonly string[],
+): string {
+  const normalizedSocket = socketRemoteAddr ? normalizeIpAddress(socketRemoteAddr) : '';
+  const compiled = compileTrustedProxies(trustedProxyIps);
+  const isTrustedHop = (addr: string): boolean => isLoopbackAddr(addr) || ipMatchesTrustedProxy(addr, compiled);
+  // Only trust forwarded IP headers from a loopback peer or a configured trusted proxy CIDR.
+  if (normalizedSocket && isTrustedHop(normalizedSocket)) {
     const realIp = req.headers.get('x-real-ip')?.trim();
-    if (realIp) return realIp;
-    const xff = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-    if (xff) return xff;
+    if (realIp) return normalizeIpAddress(realIp) || realIp;
+    const xffRaw = req.headers.get('x-forwarded-for');
+    if (xffRaw) {
+      const hops = xffRaw.split(',').map((part) => part.trim()).filter(Boolean);
+      for (let i = hops.length - 1; i >= 0; i -= 1) {
+        const hop = normalizeIpAddress(hops[i]) || hops[i];
+        if (!isTrustedHop(hop)) return hop;
+      }
+    }
   }
-  return socketRemoteAddr?.trim() || 'unknown';
+  return normalizedSocket || 'unknown';
 }
 
 export function isTrustedRequestOrigin(req: Request, trustedOrigins: ReadonlySet<string>): boolean {

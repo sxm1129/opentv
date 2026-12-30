@@ -175,10 +175,8 @@ export class PgS3AssetStorage implements CloudAssetStorageAdapter {
   }
 
   private async rollbackPendingVersion(projectId: string, rel: string, versionId: string, objectKey: string): Promise<void> {
-    // fail-open: best-effort cleanup of uploaded object without masking original error.
-    await this.s3.deleteObject(objectKey).catch(() => undefined);
-    // fail-open: release reservation for staged/uploaded row if still unpromoted.
-    await withTransaction(this.pool, async (client) => {
+    let purged = false;
+    const committed = await withTransaction(this.pool, async (client) => {
       await client.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [this.workspaceId]);
       const upd = await client.query<{ size_bytes: string }>(
         `UPDATE asset_versions SET state = 'purged', updated_at = now()
@@ -186,14 +184,19 @@ export class PgS3AssetStorage implements CloudAssetStorageAdapter {
          RETURNING size_bytes::text`,
         [this.workspaceId, projectId, rel, versionId],
       );
-      if (upd.rows[0]) {
+      if (upd.rowCount === 1 && upd.rows[0]) {
         await client.query(
           `UPDATE workspaces SET storage_reserved_bytes = GREATEST(0, storage_reserved_bytes - $2) WHERE id = $1`,
           [this.workspaceId, upd.rows[0].size_bytes],
         );
+        purged = true;
       }
-    // fail-open: preserve original upload/promote error if reservation rollback hits a DB error.
-    }).catch(() => undefined);
+      return purged;
+    // fail-open: preserve original upload/promote error and never delete S3 when DB state is uncertain.
+    }).catch(() => false);
+    if (!committed) return;
+    // fail-open: best-effort cleanup of unpromoted object only after PG committed 'purged'.
+    await this.s3.deleteObject(objectKey).catch(() => undefined);
   }
 
   async putAssetFile(input: {

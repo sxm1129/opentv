@@ -3,6 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { JobLeaseHandle, JobSchedulerAdapter, JobScope, JobSnapshot } from '../../server/cloud-contracts.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { type PgPool, withTransaction } from '../db.ts';
+import type { CloudLogger } from '../logger.ts';
+
+export const DEFAULT_ORPHAN_RECOVERY_INTERVAL_MS = 30_000;
 
 const PRIVATE_JOB_KINDS = new Set(['import', 'template-project']);
 const MAX_RESULT_JSON_BYTES = 256 * 1024;
@@ -126,8 +129,8 @@ export class PgJobScheduler implements JobSchedulerAdapter {
     if (this.closed) return false;
     const res = await this.pool.query<{ global_cnt: string; ws_cnt: string }>(
       `SELECT
-         count(*) FILTER (WHERE status IN ('queued', 'running'))::text AS global_cnt,
-         count(*) FILTER (WHERE status IN ('queued', 'running') AND workspace_id = $1)::text AS ws_cnt
+         count(*) FILTER (WHERE status IN ('queued', 'running') AND (lease_until IS NULL OR lease_until > clock_timestamp()))::text AS global_cnt,
+         count(*) FILTER (WHERE status IN ('queued', 'running') AND (lease_until IS NULL OR lease_until > clock_timestamp()) AND workspace_id = $1)::text AS ws_cnt
        FROM cloud_jobs`,
       [scope.tenantWorkspaceId],
     );
@@ -174,8 +177,8 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       // Enforce queue limits inside accept() so fresh Idempotency-Key requests cannot bypass capacity.
       const capRes = await client.query<{ global_cnt: string; ws_cnt: string }>(
         `SELECT
-           count(*) FILTER (WHERE status IN ('queued', 'running'))::text AS global_cnt,
-           count(*) FILTER (WHERE status IN ('queued', 'running') AND workspace_id = $1)::text AS ws_cnt
+           count(*) FILTER (WHERE status IN ('queued', 'running') AND (lease_until IS NULL OR lease_until > clock_timestamp()))::text AS global_cnt,
+           count(*) FILTER (WHERE status IN ('queued', 'running') AND (lease_until IS NULL OR lease_until > clock_timestamp()) AND workspace_id = $1)::text AS ws_cnt
          FROM cloud_jobs`,
         [scope.tenantWorkspaceId],
       );
@@ -629,4 +632,38 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       };
     });
   }
+}
+
+export async function startOrphanRecoveryLoop(input: {
+  scheduler: PgJobScheduler;
+  logger: CloudLogger;
+  isDraining: () => boolean;
+  intervalMs?: number;
+}): Promise<{ stop: () => Promise<void> }> {
+  let stopped = false;
+  let active: Promise<void> | undefined;
+  const runOnce = (): Promise<void> => {
+    if (stopped || input.isDraining() || active) return active ?? Promise.resolve();
+    active = input.scheduler.recoverOrphans()
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        const errorCategory = error instanceof Error ? error.name : 'orphan_recovery_failed';
+        input.logger.warn({ event: 'ORPHAN_RECOVERY_FAILED', errorCategory });
+      })
+      .finally(() => { active = undefined; });
+    return active;
+  };
+  await runOnce();
+  const intervalMs = Math.max(10, input.intervalMs ?? DEFAULT_ORPHAN_RECOVERY_INTERVAL_MS);
+  const timer = setInterval(() => {
+    if (!stopped && !input.isDraining()) void runOnce();
+  }, intervalMs);
+  timer.unref();
+  return {
+    stop: async () => {
+      stopped = true;
+      clearInterval(timer);
+      if (active) await active;
+    },
+  };
 }

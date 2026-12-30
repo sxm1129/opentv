@@ -2002,40 +2002,37 @@ export class ProjectStore {
       throw new Error('Asset path must reside within project assets directory');
     }
 
-    if (existsSync(assetsRoot)) {
-      const realAssetsRoot = await realpath(assetsRoot);
-      const realProjectRoot = await realpath(project.rootDir);
-      if (!realAssetsRoot.startsWith(realProjectRoot + path.sep)) {
-        throw new Error('Unsafe assets directory outside project root');
+    const lstatOrNull = (p: string) => lstat(p).catch((err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? null : Promise.reject(err)));
+    const realpathNoDangling = (p: string, info: NonNullable<Awaited<ReturnType<typeof lstatOrNull>>>) =>
+      realpath(p).catch((err: NodeJS.ErrnoException) => {
+        if (info.isSymbolicLink() && err.code === 'ENOENT') throw new Error('Symbolic links are not permitted in project assets');
+        throw err;
+      });
+    const assetsRootInfo = await lstatOrNull(assetsRoot);
+    let targetInfo: Awaited<ReturnType<typeof lstatOrNull>> = null;
+    if (assetsRootInfo) {
+      const [realAssetsRoot, realProjectRoot] = await Promise.all([
+        realpathNoDangling(assetsRoot, assetsRootInfo),
+        realpath(project.rootDir),
+      ]);
+      if (!realAssetsRoot.startsWith(realProjectRoot + path.sep)) throw new Error('Unsafe assets directory outside project root');
+      targetInfo = await lstatOrNull(resolved);
+      if (targetInfo?.isSymbolicLink()) throw new Error('Symbolic links are not permitted in project assets');
+      let probe = targetInfo ? resolved : path.dirname(resolved);
+      let probeInfo = targetInfo;
+      while (!probeInfo && (probe === assetsRoot || probe.startsWith(assetsRoot + path.sep))) {
+        probeInfo = await lstatOrNull(probe);
+        if (probeInfo || path.dirname(probe) === probe) break;
+        probe = path.dirname(probe);
       }
-      if (existsSync(resolved)) {
-        const lInfo = await lstat(resolved);
-        if (lInfo.isSymbolicLink()) {
-          throw new Error('Symbolic links are not permitted in project assets');
-        }
-        const realTarget = await realpath(resolved);
-        if (realTarget !== realAssetsRoot && !realTarget.startsWith(realAssetsRoot + path.sep)) {
-          throw new Error('Asset path escapes project assets directory via symlink');
-        }
-      } else {
-        let ancestor = path.dirname(resolved);
-        while (ancestor.startsWith(assetsRoot) && !existsSync(ancestor)) {
-          const parent = path.dirname(ancestor);
-          if (parent === ancestor) break;
-          ancestor = parent;
-        }
-        if (existsSync(ancestor)) {
-          const realAncestor = await realpath(ancestor);
-          if (
-            realAncestor !== realAssetsRoot &&
-            !realAncestor.startsWith(realAssetsRoot + path.sep)
-          ) {
-            throw new Error('Asset parent escapes project assets directory via symlink');
-          }
+      if (probeInfo) {
+        const realProbe = await realpathNoDangling(probe, probeInfo);
+        if (realProbe !== realAssetsRoot && !realProbe.startsWith(realAssetsRoot + path.sep)) {
+          throw new Error(targetInfo ? 'Asset path escapes project assets directory via symlink' : 'Asset parent escapes project assets directory via symlink');
         }
       }
     }
-    if (opts?.materialize !== false && this.cloudHooks?.assetStorage && resolved !== assetsRoot && !existsSync(resolved)) {
+    if (opts?.materialize !== false && this.cloudHooks?.assetStorage && resolved !== assetsRoot && !targetInfo) {
       const relNorm = path.relative(project.rootDir, resolved).split(path.sep).join('/');
       await this.cloudHooks.assetStorage.materializeAsset({ projectId: project.id, rel: relNorm, destAbsPath: resolved });
     }

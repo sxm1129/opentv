@@ -343,3 +343,174 @@ test('PgWorkspaceRegistry isolates preparing/ready lifecycle, WorkspaceFsProject
   assert.equal(cliRes.exitCode, 0);
   assert.equal((JSON.parse(cliRes.output) as { ok: boolean }).ok, true);
 });
+
+test('PgS3AssetStorage rollbackPendingVersion executes PG CAS before S3 delete and preserves live assets on lost COMMIT ACK', async (t) => {
+  const db = await createIsolatedPg(t);
+  const mock = await createMockS3Server(t);
+  const tmpRoot = await mkdtemp(path.join(tmpdir(), 'opentv-m3-rollback-'));
+  // fail-open: clean temporary asset directory after test finishes.
+  t.after(() => rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined));
+
+  const s3 = new S3Client({
+    endpoint: mock.endpoint,
+    region: 'cn-hangzhou',
+    bucket: 'opentv-test',
+    accessKeyId: 'ak-test',
+    secretAccessKey: 'sk-test',
+    publicOrigin: mock.endpoint,
+  });
+
+  await db.appPool.query(`INSERT INTO users (id, email, password_hash, display_name) VALUES ('u1', 'u1@example.com', 'h', 'U1')`);
+  await db.appPool.query(`INSERT INTO workspaces (id, slug, name, owner_user_id, storage_limit_bytes) VALUES ('ws1', 'ws1', 'W1', 'u1', 100000)`);
+  await db.appPool.query(`INSERT INTO projects_index (project_id, workspace_id, created_by, name, publication) VALUES ('p1', 'ws1', 'u1', 'P1', 'ready')`);
+
+  const readAll = async (stream: AsyncIterable<Buffer | Uint8Array>) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    return Buffer.concat(chunks);
+  };
+
+  let failAfterPromoteCommit = false;
+  let failBeforePromoteCommit = false;
+  let failRollbackUpdate = false;
+  const wrappedPool = new Proxy(db.appPool, {
+    get(target, prop, receiver) {
+      if (prop === 'connect') {
+        return async () => {
+          const client = await target.connect();
+          let sawPromote = false;
+          return new Proxy(client, {
+            get(cTarget, cProp, cReceiver) {
+              if (cProp === 'query') {
+                return async (...args: unknown[]) => {
+                  const sql = typeof args[0] === 'string' ? args[0] : '';
+                  if (failBeforePromoteCommit && sql.includes("SET state = 'live'")) {
+                    failBeforePromoteCommit = false;
+                    throw new Error('simulated pre-commit promote failure');
+                  }
+                  if (failRollbackUpdate && sql.includes("SET state = 'purged'")) {
+                    failRollbackUpdate = false;
+                    throw new Error('simulated db outage during rollback');
+                  }
+                  if (failAfterPromoteCommit && sql.includes("SET state = 'live'")) {
+                    sawPromote = true;
+                  }
+                  const res = await (cTarget.query as (...a: unknown[]) => Promise<unknown>).apply(cTarget, args);
+                  if (sawPromote && sql.trim().toUpperCase() === 'COMMIT') {
+                    sawPromote = false;
+                    failAfterPromoteCommit = false;
+                    throw new Error('simulated lost COMMIT ACK');
+                  }
+                  return res;
+                };
+              }
+              const value = Reflect.get(cTarget, cProp, cReceiver);
+              return typeof value === 'function' ? value.bind(cTarget) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+  const storage = new PgS3AssetStorage({
+    pool: wrappedPool,
+    s3,
+    workspaceId: 'ws1',
+    redirectReadsEnabled: () => false,
+  });
+
+  // (a) Lost COMMIT ACK on Step 4: PG committed 'live', so rollbackPendingVersion MUST NOT delete S3 object.
+  const ackPayload = Buffer.from('live-asset-must-survive-lost-ack');
+  const ackSrc = path.join(tmpRoot, 'ack.bin');
+  await writeFile(ackSrc, ackPayload);
+  failAfterPromoteCommit = true;
+  await assert.rejects(
+    () => storage.putAssetFile({
+      projectId: 'p1',
+      rel: 'assets/files/ack-loss.bin',
+      sourcePath: ackSrc,
+      item: makeItem('p1', 'assets/files/ack-loss.bin', 'application/octet-stream', 'other', ackPayload.length),
+    }),
+    /simulated lost COMMIT ACK/,
+  );
+  const ackRow = await db.appPool.query<{ state: string; object_key: string }>(
+    `SELECT state, object_key FROM asset_versions WHERE workspace_id = 'ws1' AND project_id = 'p1' AND rel = 'assets/files/ack-loss.bin'`,
+  );
+  assert.equal(ackRow.rows[0]?.state, 'live');
+  const ackKey = ackRow.rows[0]!.object_key;
+  assert.equal((await s3.headObject(ackKey)).exists, true);
+  assert.deepEqual(await readAll((await s3.getObjectStream(ackKey)).stream), ackPayload);
+  const wsAfterAck = await db.appPool.query<{ storage_reserved_bytes: string }>(
+    `SELECT storage_reserved_bytes::text FROM workspaces WHERE id = 'ws1'`,
+  );
+  assert.equal(wsAfterAck.rows[0]?.storage_reserved_bytes, '0');
+
+  // (b) Normal failed PUT purges staged row and resets storage_reserved_bytes to 0.
+  mock.setFailNextPut(500);
+  const failPutSrc = path.join(tmpRoot, 'put-fail.bin');
+  await writeFile(failPutSrc, Buffer.alloc(200, 0x42));
+  await assert.rejects(() =>
+    storage.putAssetFile({
+      projectId: 'p1',
+      rel: 'assets/files/put-fail.bin',
+      sourcePath: failPutSrc,
+      item: makeItem('p1', 'assets/files/put-fail.bin', 'application/octet-stream', 'other', 200),
+    }),
+  );
+  const failPutRow = await db.appPool.query<{ state: string; object_key: string }>(
+    `SELECT state, object_key FROM asset_versions WHERE workspace_id = 'ws1' AND project_id = 'p1' AND rel = 'assets/files/put-fail.bin'`,
+  );
+  assert.equal(failPutRow.rows[0]?.state, 'purged');
+  assert.equal((await s3.headObject(failPutRow.rows[0]!.object_key)).exists, false);
+  const wsAfterPutFail = await db.appPool.query<{ storage_reserved_bytes: string }>(
+    `SELECT storage_reserved_bytes::text FROM workspaces WHERE id = 'ws1'`,
+  );
+  assert.equal(wsAfterPutFail.rows[0]?.storage_reserved_bytes, '0');
+
+  // (c) Pre-commit Step 4 failure transitions 'uploaded' -> 'purged', releases reservation, and deletes S3 object.
+  const promoteFailSrc = path.join(tmpRoot, 'promote-fail.bin');
+  await writeFile(promoteFailSrc, Buffer.from('unpromoted-object-must-be-deleted'));
+  failBeforePromoteCommit = true;
+  await assert.rejects(
+    () => storage.putAssetFile({
+      projectId: 'p1',
+      rel: 'assets/files/promote-fail.bin',
+      sourcePath: promoteFailSrc,
+      item: makeItem('p1', 'assets/files/promote-fail.bin', 'application/octet-stream', 'other', 33),
+    }),
+    /simulated pre-commit promote failure/,
+  );
+  const promoteFailRow = await db.appPool.query<{ state: string; object_key: string }>(
+    `SELECT state, object_key FROM asset_versions WHERE workspace_id = 'ws1' AND project_id = 'p1' AND rel = 'assets/files/promote-fail.bin'`,
+  );
+  assert.equal(promoteFailRow.rows[0]?.state, 'purged');
+  assert.equal((await s3.headObject(promoteFailRow.rows[0]!.object_key)).exists, false);
+  const wsAfterPromoteFail = await db.appPool.query<{ storage_reserved_bytes: string }>(
+    `SELECT storage_reserved_bytes::text FROM workspaces WHERE id = 'ws1'`,
+  );
+  assert.equal(wsAfterPromoteFail.rows[0]?.storage_reserved_bytes, '0');
+
+  // (d) Uncertain DB state during rollback MUST NOT delete the S3 object and preserves the original error.
+  const rollbackFailSrc = path.join(tmpRoot, 'rollback-fail.bin');
+  const rollbackFailPayload = Buffer.from('keep-object-when-rollback-db-throws');
+  await writeFile(rollbackFailSrc, rollbackFailPayload);
+  failBeforePromoteCommit = true;
+  failRollbackUpdate = true;
+  await assert.rejects(
+    () => storage.putAssetFile({
+      projectId: 'p1',
+      rel: 'assets/files/rollback-db-fail.bin',
+      sourcePath: rollbackFailSrc,
+      item: makeItem('p1', 'assets/files/rollback-db-fail.bin', 'application/octet-stream', 'other', rollbackFailPayload.length),
+    }),
+    /simulated pre-commit promote failure/,
+  );
+  const rollbackFailRow = await db.appPool.query<{ state: string; object_key: string }>(
+    `SELECT state, object_key FROM asset_versions WHERE workspace_id = 'ws1' AND project_id = 'p1' AND rel = 'assets/files/rollback-db-fail.bin'`,
+  );
+  assert.equal(rollbackFailRow.rows[0]?.state, 'uploaded');
+  assert.equal((await s3.headObject(rollbackFailRow.rows[0]!.object_key)).exists, true);
+});

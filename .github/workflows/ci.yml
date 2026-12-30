@@ -34,6 +34,7 @@ jobs:
       run_heavy_3d: ${{ steps.scope.outputs.run_heavy_3d }}
       run_desktop: ${{ steps.scope.outputs.run_desktop }}
       run_product: ${{ steps.scope.outputs.run_product }}
+      run_cloud: ${{ steps.scope.outputs.run_cloud }}
       run_ui_lint: ${{ steps.scope.outputs.run_ui_lint }}
       run_templates: ${{ steps.scope.outputs.run_templates }}
       run_harness: ${{ steps.scope.outputs.run_harness }}
@@ -72,7 +73,7 @@ jobs:
           changed=$(mktemp "$RUNNER_TEMP/opentv-changes.XXXXXXXX")
           if [[ -z "$BASE_SHA" ]] || ! git diff --no-renames --name-only -z "$BASE_SHA" HEAD -- > "$changed"; then
             echo "::warning::No usable diff. Running all checks."
-            printf '%s\n' run_core=true run_readme=false run_guidance=false run_release=false run_supply_chain=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
+            printf '%s\n' run_core=true run_readme=false run_guidance=false run_release=false run_supply_chain=false run_browser=true run_heavy_3d=true run_desktop=true run_product=true run_cloud=true run_ui_lint=true run_templates=true run_harness=true base_ref=HEAD~1 >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "base_ref=$BASE_SHA" >> "$GITHUB_OUTPUT"
@@ -93,6 +94,7 @@ jobs:
             run_heavy_3d=false
             run_desktop=false
             run_product=false
+            run_cloud=false
             run_ui_lint=false
             # Template index validation skips only Markdown/docs-only diffs.
             run_templates=false
@@ -164,6 +166,12 @@ jobs:
               esac
 
               case "$file" in
+                cloud/*|server/*|shared/*|docker/*|package.json|package-lock.json|.github/workflows/ci.yml)
+                  run_cloud=true
+                  ;;
+              esac
+
+              case "$file" in
                 web/*|packages/opentv/src/*|tests/fixtures/*|odui-lint.config.mjs|scripts/check-icon-imports.ts|.oxlintrc.json|package.json|package-lock.json|.github/workflows/ci.yml)
                   run_ui_lint=true
                   ;;
@@ -190,8 +198,8 @@ jobs:
               run_product=true
             fi
           fi
-          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_guidance=$run_guidance" "run_release=$run_release" "run_supply_chain=$run_supply_chain" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
-          echo "Scope: run_core=$run_core run_readme=$run_readme run_guidance=$run_guidance run_release=$run_release run_supply_chain=$run_supply_chain run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
+          printf '%s\n' "run_core=$run_core" "run_readme=$run_readme" "run_guidance=$run_guidance" "run_release=$run_release" "run_supply_chain=$run_supply_chain" "run_browser=$run_browser" "run_heavy_3d=$run_heavy_3d" "run_desktop=$run_desktop" "run_product=$run_product" "run_cloud=$run_cloud" "run_ui_lint=$run_ui_lint" "run_templates=$run_templates" >> "$GITHUB_OUTPUT"
+          echo "Scope: run_core=$run_core run_readme=$run_readme run_guidance=$run_guidance run_release=$run_release run_supply_chain=$run_supply_chain run_browser=$run_browser run_heavy_3d=$run_heavy_3d run_desktop=$run_desktop run_product=$run_product run_cloud=$run_cloud run_ui_lint=$run_ui_lint run_templates=$run_templates run_harness=$run_harness"
 
   core:
     name: Core, desktop and product
@@ -608,11 +616,62 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  cloud:
+    name: Cloud tests (PostgreSQL 16)
+    needs: scope
+    if: needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_cloud != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *setup-node
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: *npm-cache-key
+          restore-keys: npm-linux-v1-
+      - name: Install root and cloud dependencies
+        run: |
+          npm ci --include=optional --ignore-scripts --no-audit --no-fund
+          npm --prefix cloud ci --ignore-scripts --no-audit --no-fund
+      - name: Ensure PostgreSQL 16 is available
+        run: |
+          if [ -x /usr/lib/postgresql/16/bin/initdb ] && [ -x /usr/lib/postgresql/16/bin/pg_ctl ]; then
+            pg_bin=/usr/lib/postgresql/16/bin
+          elif command -v initdb >/dev/null 2>&1 && command -v pg_ctl >/dev/null 2>&1; then
+            pg_bin=$(dirname "$(command -v initdb)")
+          else
+            sudo apt-get update -qq -o Acquire::Languages=none
+            sudo apt-get install -y -qq --no-install-recommends postgresql-16
+            pg_bin=/usr/lib/postgresql/16/bin
+          fi
+          [ -x "$pg_bin/initdb" ] && [ -x "$pg_bin/pg_ctl" ] && [ -x "$pg_bin/postgres" ]
+          "$pg_bin/initdb" --version
+          echo "$pg_bin" >> "$GITHUB_PATH"
+      - name: Typecheck cloud package
+        run: npm --prefix cloud run typecheck
+      - name: Run cloud PostgreSQL tests
+        timeout-minutes: 15
+        run: npm --prefix cloud test
+      - name: Validate cloud Docker Compose config
+        env:
+          POSTGRES_BOOTSTRAP_PASSWORD: ci-dummy
+          OPENTV_DB_APP_PASSWORD: ci-dummy
+        run: |
+          if [ ! -e docker/.env.cloud ]; then
+            trap 'rm -f docker/.env.cloud' EXIT
+            cp docker/.env.cloud.example docker/.env.cloud
+          fi
+          docker compose -f docker/docker-compose.cloud.yml config -q
+
   checks:
     name: OpenTV checks
     permissions:
       actions: read
-    needs: [scope, core, browser]
+    needs: [scope, core, browser, cloud]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -622,13 +681,20 @@ jobs:
           SCOPE: ${{ needs.scope.result }}
           CORE: ${{ needs.core.result }}
           BROWSER: ${{ needs.browser.result }}
+          CLOUD: ${{ needs.cloud.result }}
           EXPECT_BROWSER: ${{ needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_browser != 'false' }}
+          EXPECT_CLOUD: ${{ needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_cloud != 'false' }}
         run: |
           [[ "$SCOPE" == success && "$CORE" == success ]]
           if [[ "$EXPECT_BROWSER" == true ]]; then
             [[ "$BROWSER" == success ]]
           else
             [[ "$BROWSER" == skipped ]]
+          fi
+          if [[ "$EXPECT_CLOUD" == true ]]; then
+            [[ "$CLOUD" == success ]]
+          else
+            [[ "$CLOUD" == skipped ]]
           fi
       - name: Show recent CI durations
         if: ${{ !cancelled() }}

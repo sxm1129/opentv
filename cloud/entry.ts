@@ -53,7 +53,8 @@ import {
 import {
   createPgTenantSettingsAdapter,
   evaluateCloudRoute,
-  filterCloudHealthPayload,
+  handleCloudHealthRequest,
+  isRoleAllowedForRoute,
   rejectsProjectRootDir,
 } from './route-policy.ts';
 import { PooledSubKeyProvisioner } from './keys/pool.ts';
@@ -63,7 +64,7 @@ import { isModelPriced, quoteOperation } from './billing/quote.ts';
 import { deriveOpId, QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
 import { PgWorkspaceRegistry } from './storage/workspace-registry.ts';
-import { PgJobScheduler } from './queue/pg-job-scheduler.ts';
+import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const API = standaloneApiPrefix;
@@ -87,6 +88,7 @@ export interface CloudGatewayDeps {
   skipDirProbe?: boolean;
   onJobFreed?: (payload: string) => void;
   webDistDir?: string;
+  orphanRecoveryIntervalMs?: number;
 }
 
 export interface CloudGatewayHandle {
@@ -482,6 +484,9 @@ export async function createCloudGateway(
     }
   };
   await connectListener();
+  const orphanRecovery = await startOrphanRecoveryLoop({
+    scheduler, logger, isDraining: () => draining, intervalMs: deps.orphanRecoveryIntervalMs,
+  });
 
   const outerApp = new Hono();
   const outerServer = createHttpServer(getRequestListener(outerApp.fetch));
@@ -496,7 +501,7 @@ export async function createCloudGateway(
     signupLimiter,
     otpLimiter,
     onSessionRevoked: abortSessionStreams,
-    getClientIp: (c: Context) => extractClientIp(c.req.raw, peerSocket(c)?.remoteAddress),
+    getClientIp: (c: Context) => extractClientIp(c.req.raw, peerSocket(c)?.remoteAddress, config.trustedProxyIps),
   };
 
   outerApp.use('*', async (c, next) => {
@@ -522,6 +527,9 @@ export async function createCloudGateway(
       if (!verifyCsrfToken(session.csrfToken, c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
         return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
       }
+    }
+    if (!isRoleAllowedForRoute(session.role, c.req.method, pathname)) {
+      return c.json({ error: 'Insufficient workspace role for this operation', code: 'role_forbidden' }, 403, { 'Cache-Control': 'no-store' });
     }
     if (
       c.req.method === 'POST' &&
@@ -586,17 +594,15 @@ export async function createCloudGateway(
         return c.json({ error: decision.message, code: decision.code }, decision.status, { 'Cache-Control': 'no-store' });
       }
       const rawToken = readSessionTokenFromCookie(c.req.raw.headers.get('cookie'), config.publicOrigin);
-      const session = await authService.getSessionByToken(rawToken);
       if (decision.handler === 'health') {
-        if (draining) return c.json({ ok: false }, 503, { 'Cache-Control': 'no-store' });
-        const upstreamRes = await coreHandle.app.fetch(c.req.raw, c.env);
-        const upstream = await upstreamRes.json().catch(() => ({ ok: false })) as Record<string, unknown>;
-        return c.json(
-          filterCloudHealthPayload(Boolean(session), upstream),
-          upstreamRes.ok ? 200 : 503,
-          { 'Cache-Control': 'no-store' },
-        );
+        const health = await handleCloudHealthRequest({
+          pool, logger, draining, hasCookieToken: Boolean(rawToken),
+          resolveAuthenticated: async () => Boolean(await authService.getSessionByToken(rawToken)),
+          fetchUpstream: () => Promise.resolve(coreHandle.app.fetch(c.req.raw, c.env)),
+        });
+        return c.json(health.body, health.status, { 'Cache-Control': 'no-store' });
       }
+      const session = await authService.getSessionByToken(rawToken);
       if (decision.handler === 'metrics') {
         if (!config.adminToken?.trim()) return c.json({ error: 'Metrics disabled', code: 'metrics_disabled' }, 403, { 'Cache-Control': 'no-store' });
         if (!verifyBearerAdminToken(c.req.raw.headers.get('authorization'), config.adminToken)) return c.json({ error: 'Unauthorized', code: 'unauthorized' }, 401, { 'Cache-Control': 'no-store' });
@@ -719,6 +725,7 @@ export async function createCloudGateway(
 
   const close = () => (closePromise ??= (async () => {
     draining = true;
+    const stopOrphans = orphanRecovery.stop();
     shutdownAbort.abort();
     for (const set of activeSseBySession.values()) {
       for (const ctrl of Array.from(set)) ctrl.abort();
@@ -733,6 +740,7 @@ export async function createCloudGateway(
       await listenerClient.end().catch(() => undefined);
       listenerClient = undefined;
     }
+    await stopOrphans;
     await outerHttp.close();
     scheduler.close();
     await coreHandle.close();

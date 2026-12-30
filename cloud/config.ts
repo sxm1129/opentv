@@ -1,4 +1,116 @@
+import { isIP, isIPv4, isIPv6 } from 'node:net';
+
 export type CloudEnv = Readonly<Record<string, string | undefined>>;
+
+export interface ParsedIpCidr {
+  family: 4 | 6;
+  bytes: Uint8Array;
+  prefix: number;
+}
+
+function parseIpv4Bytes(addr: string): Uint8Array | undefined {
+  if (!isIPv4(addr)) return undefined;
+  return Uint8Array.from(addr.split('.').map((octet) => Number(octet)));
+}
+
+function parseIpv6Bytes(addr: string): Uint8Array | undefined {
+  if (!isIPv6(addr)) return undefined;
+  let normalized = addr.toLowerCase();
+  const lastColon = normalized.lastIndexOf(':');
+  if (lastColon !== -1 && normalized.includes('.')) {
+    const v4 = parseIpv4Bytes(normalized.slice(lastColon + 1));
+    if (!v4) return undefined;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = normalized.split('::');
+  if (halves.length > 2) return undefined;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return undefined;
+  const groups = halves.length === 2 ? [...left, ...Array<string>(missing).fill('0'), ...right] : left;
+  if (groups.length !== 8) return undefined;
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    const value = Number.parseInt(groups[i], 16);
+    if (!Number.isInteger(value) || value < 0 || value > 0xffff) return undefined;
+    bytes[i * 2] = (value >> 8) & 0xff;
+    bytes[i * 2 + 1] = value & 0xff;
+  }
+  return bytes;
+}
+
+function isIpv4MappedIpv6Bytes(bytes: Uint8Array): boolean {
+  for (let i = 0; i < 10; i += 1) {
+    if (bytes[i] !== 0) return false;
+  }
+  return bytes[10] === 0xff && bytes[11] === 0xff;
+}
+
+export function normalizeIpAddress(raw: string): string {
+  const addr = raw.trim().toLowerCase();
+  if (!addr) return '';
+  if (isIPv4(addr)) return addr;
+  const bytes = parseIpv6Bytes(addr);
+  if (bytes && isIpv4MappedIpv6Bytes(bytes)) {
+    return `${bytes[12]}.${bytes[13]}.${bytes[14]}.${bytes[15]}`;
+  }
+  return addr;
+}
+
+export function parseTrustedProxyCidr(raw: string): ParsedIpCidr | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parts = trimmed.split('/');
+  if (parts.length > 2) return undefined;
+  const addrPart = parts[0];
+  const family = isIP(addrPart);
+  if (family !== 4 && family !== 6) return undefined;
+  const maxPrefix = family === 4 ? 32 : 128;
+  let prefix = maxPrefix;
+  if (parts.length === 2) {
+    if (!/^(?:0|[1-9]\d*)$/.test(parts[1])) return undefined;
+    prefix = Number(parts[1]);
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) return undefined;
+  }
+  if (family === 4) {
+    const bytes = parseIpv4Bytes(addrPart);
+    return bytes ? { family: 4, bytes, prefix } : undefined;
+  }
+  const bytes = parseIpv6Bytes(addrPart);
+  if (!bytes) return undefined;
+  if (isIpv4MappedIpv6Bytes(bytes) && prefix >= 96) {
+    return { family: 4, bytes: bytes.slice(12, 16), prefix: prefix - 96 };
+  }
+  return { family: 6, bytes, prefix };
+}
+
+function bytesMatchPrefix(a: Uint8Array, b: Uint8Array, prefix: number): boolean {
+  const fullBytes = Math.floor(prefix / 8);
+  for (let i = 0; i < fullBytes; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  const rem = prefix % 8;
+  if (rem === 0) return true;
+  const mask = (0xff << (8 - rem)) & 0xff;
+  return (a[fullBytes] & mask) === (b[fullBytes] & mask);
+}
+
+export function ipMatchesTrustedProxy(rawAddr: string, cidrs: readonly ParsedIpCidr[]): boolean {
+  if (cidrs.length === 0) return false;
+  const normalized = normalizeIpAddress(rawAddr);
+  const family = isIP(normalized);
+  if (family !== 4 && family !== 6) return false;
+  const bytes = family === 4 ? parseIpv4Bytes(normalized) : parseIpv6Bytes(normalized);
+  if (!bytes) return false;
+  for (const cidr of cidrs) {
+    if (cidr.family !== family) continue;
+    if (bytesMatchPrefix(bytes, cidr.bytes, cidr.prefix)) return true;
+  }
+  return false;
+}
 
 export interface CloudMasterKeyRing {
   currentVersion: number;
@@ -8,6 +120,8 @@ export interface CloudMasterKeyRing {
 export interface CloudConfig {
   publicOrigin: string;
   trustedOrigins: readonly string[];
+  /** Parsed from OPENTV_TRUSTED_PROXY_IPS; loadCloudConfig always populates this (default []). */
+  trustedProxyIps?: readonly string[];
   databaseUrl: string;
   masterKeys: CloudMasterKeyRing;
   otpPepper: string;
@@ -113,6 +227,15 @@ export function loadCloudConfig(
   const trustedOrigins = trustedRaw
     ? trustedRaw.split(',').map((item) => parseOrigin(item.trim(), 'OPENTV_TRUSTED_ORIGINS')).filter(Boolean)
     : [publicOrigin];
+  const trustedProxyRaw = env.OPENTV_TRUSTED_PROXY_IPS?.trim();
+  const trustedProxyIps = trustedProxyRaw
+    ? trustedProxyRaw.split(',').map((item) => item.trim()).filter(Boolean)
+    : [];
+  for (const entry of trustedProxyIps) {
+    if (!parseTrustedProxyCidr(entry)) {
+      throw new CloudConfigError(`Invalid IP or CIDR in OPENTV_TRUSTED_PROXY_IPS: ${entry}`);
+    }
+  }
   const databaseUrl = required(env, 'DATABASE_URL');
   if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
     throw new CloudConfigError('DATABASE_URL must use postgres:// or postgresql://');
@@ -167,6 +290,7 @@ export function loadCloudConfig(
   return {
     publicOrigin,
     trustedOrigins,
+    trustedProxyIps,
     databaseUrl,
     masterKeys,
     otpPepper,

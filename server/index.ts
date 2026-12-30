@@ -120,6 +120,7 @@ import {
   type SubtitleCue,
 } from './media/ffmpeg.ts';
 import { reviewCaptions } from './media/review-captions.ts';
+import { InvalidStitchOutputNameError, resolveStitchOutputName, resolveStitchOutputPaths } from './media/stitch-output.ts';
 import { assetThumbnail } from './media/thumbnails.ts';
 import { assertValidMediaInputs, inspectCanvasMediaHealth } from './media/validate-media.ts';
 import type { ConsumedMediaRef, MediaInputKind } from '../shared/node-validation.ts';
@@ -507,6 +508,10 @@ export async function createServer(
     if (err instanceof VideoRecoveryAccessError) {
       recordServerError(err.status, 'video_recovery_access');
       return c.json({ error: err.message, code: 'video_recovery_access' }, err.status);
+    }
+    if (err instanceof InvalidStitchOutputNameError) {
+      recordServerError(400, err.code);
+      return c.json({ error: err.message, code: err.code }, 400);
     }
     const failure = operationFailure(err);
     if (failure) {
@@ -1484,6 +1489,7 @@ export async function createServer(
       fps?: number;
     };
 
+    const outName = resolveStitchOutputName(body.outputName);
     const stitchCtx = extractRequestTrackingContext(c.req.raw);
     return jobs.run(c, { kind: 'stitch', projectId, canvasId, exportOptions: body, nodeId: body.nodeId, cancellable: true, message: '正在准备合成' }, async ({ jobId: submittedId, signal, progress }) => {
       const stitchStartedMs = Date.now();
@@ -1764,18 +1770,8 @@ export async function createServer(
       const effectiveFps = timeline?.fps ?? body.fps ?? editorSettings?.fps ?? 24;
       const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
 
-      const outName = body.outputName?.trim()
-        ? body.outputName.trim().endsWith('.mp4')
-          ? body.outputName.trim()
-          : `${body.outputName.trim()}.mp4`
-        : `final-${Date.now()}-${randomUUID()}.mp4`;
-      const relativePath = `assets/videos/${outName}`;
-      const absOutputPath = path.join(project.rootDir, relativePath);
-      // Shutdown cleanup must never remove a pre-existing named export.
-      const inVideoDir = path.dirname(absOutputPath) === path.join(project.rootDir, 'assets/videos');
-      const sidecarPath = absOutputPath.replace(/\.mp4$/i, '.srt');
-      const newVideo = inVideoDir && !existsSync(absOutputPath);
-      const newSidecar = inVideoDir && !existsSync(sidecarPath);
+      const { relativePath, absOutputPath, sidecarPath, newVideo, newSidecar } =
+        await resolveStitchOutputPaths(project.rootDir, outName);
 
       if (!resolvedSrt && subtitleCues?.length) {
         resolvedSrt = buildSrtFromCues(subtitleCues);
