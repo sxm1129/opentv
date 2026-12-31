@@ -1,19 +1,22 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import RiKey2Line from 'open-design-ui/icons/key-2-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiTeamLine from 'open-design-ui/icons/team-line';
 import RiWallet3Line from 'open-design-ui/icons/wallet-3-line';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
 import { getCloudLedger, type CloudLedgerSnapshot } from '../../api/cloud';
 import { cloudCopy } from '../../i18n/cloud';
 import { getCloudStudioCopy } from '../../i18n/cloud-studio';
+import { getEnterpriseCopy } from '../../i18n/enterprise';
 import { formatMicroCnyDisplay } from '../../store/cloudSession';
 import { useAppStore } from '../../store/useAppStore';
 
+const CloudMembersPanel = lazy(() => import('./CloudMembersPanel'));
 const CloudBillingPanel = lazy(() => import('./CloudBillingPanel'));
 const CloudPatPanel = lazy(() => import('./CloudPatPanel'));
 
-type CloudWorkspaceTab = 'overview' | 'billing' | 'pats';
+type CloudWorkspaceTab = 'overview' | 'members' | 'billing' | 'pats';
 
 function formatDeltaCny(raw: string | undefined): string {
   const trimmed = raw?.trim();
@@ -44,6 +47,7 @@ export function CloudWorkspaceSection() {
   const locale = useAppStore((s) => s.locale);
   const ct = cloudCopy(locale);
   const cst = getCloudStudioCopy(locale);
+  const et = getEnterpriseCopy(locale);
   const [tab, setTab] = useState<CloudWorkspaceTab>('overview');
   const [data, setData] = useState<CloudLedgerSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -91,12 +95,19 @@ export function CloudWorkspaceSection() {
           variant="line"
           size="small"
           onValueChange={(next) => {
-            if (next === 'overview' || next === 'billing' || next === 'pats') setTab(next);
+            if (next === 'overview' || next === 'members' || next === 'billing' || next === 'pats') setTab(next);
           }}
         >
           <TabsList style={{ marginBottom: 'var(--od-space-16)' }}>
             <TabsTrigger value="overview" data-testid="cloud-tab-overview">
               {cst.tabs.overview}
+            </TabsTrigger>
+            <TabsTrigger
+              value="members"
+              icon={<RiTeamLine size={14} aria-hidden="true" />}
+              data-testid="cloud-tab-members"
+            >
+              {et.tabs.members}
             </TabsTrigger>
             <TabsTrigger
               value="billing"
@@ -172,6 +183,14 @@ export function CloudWorkspaceSection() {
                 </div>
               )}
             </div>
+          </TabsPanel>
+
+          <TabsPanel value="members">
+            {tab === 'members' ? (
+              <Suspense fallback={panelFallback}>
+                <CloudMembersPanel />
+              </Suspense>
+            ) : null}
           </TabsPanel>
 
           <TabsPanel value="billing">

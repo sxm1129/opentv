@@ -127,7 +127,8 @@ export default defineConfig({
             normalized.startsWith(apiDir) &&
             !normalized.endsWith('/web/src/api/cloud-studio.ts') &&
             !normalized.endsWith('/web/src/api/cloud-upload.ts') &&
-            !normalized.endsWith('/web/src/api/cloud-sync-apps.ts')
+            !normalized.endsWith('/web/src/api/cloud-sync-apps.ts') &&
+            !normalized.endsWith('/web/src/api/cloud-members.ts')
           ) {
             return 'opentv-api';
           }

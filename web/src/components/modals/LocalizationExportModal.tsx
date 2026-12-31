@@ -4,7 +4,10 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import RiCloseLine from 'open-design-ui/icons/close-line';
 import RiClosedCaptioningLine from 'open-design-ui/icons/closed-captioning-line';
+import RiCodeBoxLine from 'open-design-ui/icons/code-box-line';
 import RiDownloadLine from 'open-design-ui/icons/download-line';
+import RiFileCodeLine from 'open-design-ui/icons/file-code-line';
+import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiGlobalLine from 'open-design-ui/icons/global-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import {
@@ -16,7 +19,14 @@ import {
   type LocalizationLocale,
   type LocalizationNodeTask,
 } from '../../../../shared/localization.ts';
+import {
+  buildNleProjectModel,
+  exportFcpxml,
+  exportJianyingDraftJson,
+  exportPremiereXml,
+} from '../../../../shared/nle-export.ts';
 import { getDamLocalizationCopy } from '../../i18n/dam-localization';
+import { getEnterpriseCopy } from '../../i18n/enterprise';
 import { useAppStore } from '../../store/useAppStore';
 import { useIsCloudViewer } from '../../utils/cloudCapabilities';
 import { LazyStyle } from '../common/LazyStyle';
@@ -99,7 +109,13 @@ export interface LocalizationExportModalProps {
   onClose: () => void;
   initialSelectedLocales?: readonly LocalizationLocale[];
   canvasOverride?: CanvasLike | null;
+  projectNameOverride?: string;
   roleOverride?: 'owner' | 'admin' | 'editor' | 'viewer';
+}
+
+function safeDownloadStem(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return cleaned.slice(0, 64) || 'opentv-project';
 }
 
 const DEFAULT_LOCALES: readonly LocalizationLocale[] = ['en-US', 'ja-JP'];
@@ -134,15 +150,20 @@ export function LocalizationExportModal({
   onClose,
   initialSelectedLocales,
   canvasOverride,
+  projectNameOverride,
   roleOverride,
 }: LocalizationExportModalProps) {
   const locale = useAppStore((s) => s.locale);
   const storeCanvas = useAppStore((s) => s.getActiveCanvas());
+  const storeProjectName = useAppStore((s) => s.projects.find((p) => p.id === s.activeProjectId)?.name);
   const storeIsViewer = useIsCloudViewer();
   const isViewer = roleOverride ? roleOverride === 'viewer' : storeIsViewer;
   const copy = getDamLocalizationCopy(locale).localization;
+  const nleCopy = getEnterpriseCopy(locale).nle;
 
   const canvas = canvasOverride === undefined ? storeCanvas : canvasOverride;
+  const projectName = (projectNameOverride ?? storeProjectName ?? 'OpenTV Project').trim() || 'OpenTV Project';
+  const fileStem = useMemo(() => safeDownloadStem(projectName), [projectName]);
   const [selectedLocales, setSelectedLocales] = useState<LocalizationLocale[]>(
     () => [...(initialSelectedLocales ?? DEFAULT_LOCALES)],
   );
@@ -160,6 +181,10 @@ export function LocalizationExportModal({
     () => buildLocalizationPlan(canvas, selectedLocales),
     [canvas, selectedLocales],
   );
+  const nleModel = useMemo(
+    () => buildNleProjectModel(projectName, canvas),
+    [projectName, canvas],
+  );
 
   const toggleLocale = (target: LocalizationLocale) => {
     setNotice(null);
@@ -171,6 +196,26 @@ export function LocalizationExportModal({
   const handleDownload = (fileName: string, content: string, mimeType: string) => {
     if (downloadSubtitleBlob(fileName, content, mimeType)) {
       setNotice(copy.exportSuccess(fileName));
+    }
+  };
+
+  const handleExportNle = (format: 'fcpxml' | 'premiere' | 'jianying') => {
+    const fileName =
+      format === 'fcpxml'
+        ? `${fileStem}.fcpxml`
+        : format === 'premiere'
+          ? `${fileStem}.xml`
+          : `${fileStem}.jianying.json`;
+    const content =
+      format === 'fcpxml'
+        ? exportFcpxml(nleModel)
+        : format === 'premiere'
+          ? exportPremiereXml(nleModel)
+          : exportJianyingDraftJson(nleModel);
+    const mimeType =
+      format === 'jianying' ? 'application/json;charset=utf-8' : 'application/xml;charset=utf-8';
+    if (downloadSubtitleBlob(fileName, content, mimeType)) {
+      setNotice(nleCopy.exportSuccess(fileName));
     }
   };
 
@@ -334,6 +379,54 @@ export function LocalizationExportModal({
               })}
             </div>
           )}
+        </div>
+
+        <div className="otv-loc-plan-card" data-testid="loc-nle-export-section">
+          <div className="otv-loc-section-head">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-2)' }}>
+              <span className="otv-loc-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--od-space-6)' }}>
+                <RiFilmLine size={13} aria-hidden="true" />
+                <span>{nleCopy.sectionTitle}</span>
+              </span>
+              <span className="otv-loc-sub" style={{ margin: 0 }}>{nleCopy.sectionDesc}</span>
+            </div>
+            <span className="otv-loc-pill">
+              {nleCopy.statsLabel(nleModel.videoClips.length, nleModel.audioClips.length, nleModel.subtitles.length)}
+            </span>
+          </div>
+          <div className="otv-loc-locales">
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              icon={<RiFileCodeLine size={12} aria-hidden="true" />}
+              data-testid="loc-export-fcpxml"
+              onClick={() => handleExportNle('fcpxml')}
+            >
+              {nleCopy.fcpxmlBtn}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              icon={<RiFileCodeLine size={12} aria-hidden="true" />}
+              data-testid="loc-export-premiere"
+              onClick={() => handleExportNle('premiere')}
+            >
+              {nleCopy.premiereBtn}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              icon={<RiCodeBoxLine size={12} aria-hidden="true" />}
+              data-testid="loc-export-jianying"
+              onClick={() => handleExportNle('jianying')}
+            >
+              {nleCopy.jianyingBtn}
+            </Button>
+          </div>
+          <span className="otv-loc-sub" style={{ margin: 0 }}>{nleCopy.viewerHint}</span>
         </div>
 
         {notice && <Alert variant="success" compact>{notice}</Alert>}

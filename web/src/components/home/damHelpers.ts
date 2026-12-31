@@ -28,6 +28,20 @@ export interface DamFilterOptions {
 
 const MAX_TAG_LENGTH = 32;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeMetaKey(key: string): boolean {
+  return key.length > 0 && !FORBIDDEN_META_KEYS.has(key);
+}
+
+function getMetaEntry(meta: WorkspaceDamMetaMap, key: string): DamAssetMeta | undefined {
+  if (!isSafeMetaKey(key) || !Object.hasOwn(meta, key)) return undefined;
+  return meta[key];
+}
+
+function toPlainMetaMap(map: WorkspaceDamMetaMap): WorkspaceDamMetaMap {
+  return Object.fromEntries(Object.entries(map));
+}
 
 export function damAssetKey(asset: Pick<AssetItem, 'projectId' | 'relativePath'>): string {
   return `${asset.projectId}:${asset.relativePath}`;
@@ -96,9 +110,12 @@ export function loadWorkspaceDamMeta(
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const result: WorkspaceDamMetaMap = {};
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!key || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const record = parsed as Record<string, unknown>;
+    const safe: WorkspaceDamMetaMap = Object.create(null) as WorkspaceDamMetaMap;
+    for (const key of Object.keys(record)) {
+      if (!isSafeMetaKey(key)) continue;
+      const value = record[key];
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
       const entry = value as Record<string, unknown>;
       const favorite = entry.favorite === true;
       const rawTags = Array.isArray(entry.tags) ? entry.tags : [];
@@ -113,10 +130,10 @@ export function loadWorkspaceDamMeta(
         tags.push(normalized);
       }
       if (favorite || tags.length > 0) {
-        result[key] = favorite ? { favorite: true, tags } : { tags };
+        safe[key] = favorite ? { favorite: true, tags } : { tags };
       }
     }
-    return result;
+    return toPlainMetaMap(safe);
   } catch {
     // fail-open: corrupt JSON or blocked storage must never break the Assets gallery.
     return {};
@@ -138,7 +155,8 @@ export function saveWorkspaceDamMeta(
 }
 
 export function toggleAssetFavorite(meta: WorkspaceDamMetaMap, key: string): WorkspaceDamMetaMap {
-  const prev = meta[key] ?? { tags: [] };
+  if (!isSafeMetaKey(key)) return meta;
+  const prev = getMetaEntry(meta, key) ?? { tags: [] };
   const nextFav = !prev.favorite;
   if (!nextFav && prev.tags.length === 0) {
     const rest = { ...meta };
@@ -159,7 +177,8 @@ export function setAssetsFavorite(
   let next = meta;
   let changed = false;
   for (const key of keys) {
-    const prev = next[key] ?? { tags: [] };
+    if (!isSafeMetaKey(key)) continue;
+    const prev = getMetaEntry(next, key) ?? { tags: [] };
     if (Boolean(prev.favorite) === favorite) continue;
     if (!changed) {
       next = { ...meta };
@@ -179,9 +198,10 @@ export function addAssetTag(
   key: string,
   rawTag: string,
 ): WorkspaceDamMetaMap {
+  if (!isSafeMetaKey(key)) return meta;
   const tag = normalizeDamTag(rawTag);
   if (!tag) return meta;
-  const prev = meta[key] ?? { tags: [] };
+  const prev = getMetaEntry(meta, key) ?? { tags: [] };
   const fold = tag.toLowerCase();
   if (prev.tags.some((t) => t.toLowerCase() === fold)) return meta;
   return {
@@ -198,7 +218,8 @@ export function removeAssetTag(
   key: string,
   tagToRemove: string,
 ): WorkspaceDamMetaMap {
-  const prev = meta[key];
+  if (!isSafeMetaKey(key)) return meta;
+  const prev = getMetaEntry(meta, key);
   if (!prev) return meta;
   const fold = tagToRemove.toLowerCase();
   const nextTags = prev.tags.filter((t) => t.toLowerCase() !== fold);
@@ -233,7 +254,7 @@ export function collectDamTags(assets: readonly AssetItem[], meta: WorkspaceDamM
   const seen = new Set<string>();
   const tags: string[] = [];
   for (const asset of assets) {
-    const entry = meta[damAssetKey(asset)];
+    const entry = getMetaEntry(meta, damAssetKey(asset));
     if (!entry) continue;
     for (const tag of entry.tags) {
       const fold = tag.toLowerCase();
@@ -257,7 +278,7 @@ export function filterDamAssets(
     if (modelFilter && modelFilter !== 'all' && (asset.model ?? '').trim() !== modelFilter) {
       return false;
     }
-    const entry = options.meta[damAssetKey(asset)];
+    const entry = getMetaEntry(options.meta, damAssetKey(asset));
     if (options.favoritesOnly && !entry?.favorite) return false;
     if (tagFilter && tagFilter !== 'all') {
       const hasTag = entry?.tags.some((t) => t.toLowerCase() === tagFilter) ?? false;
