@@ -80,6 +80,7 @@ import {
   startProjectDeletionReaper,
 } from './storage/workspace-registry.ts';
 import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
+import { CLOUD_ALLOWED_NATIVE_TOOLS, handlePhase2CloudRoute, handleRemoteMcpRequest } from './routes/phase2-endpoints.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const API = standaloneApiPrefix;
@@ -335,6 +336,7 @@ export async function createCloudGateway(
     extraConnectSrc: redirectReadsEnabled && config.s3 ? [config.s3.publicOrigin] : [],
     cloudModeMarker: true,
     lockNativeAgentOnly: true,
+    ...(config.enableAgent ? { allowedNativeTools: CLOUD_ALLOWED_NATIVE_TOOLS } : {}),
     projectHooks,
     providerHooks,
     scheduler,
@@ -461,6 +463,7 @@ export async function createCloudGateway(
   });
 
   const outerApp = new Hono();
+  const phase2Deps = { pool, s3, apiPrefix: API, trustedOrigins, registry, coreHandle, tenantAls, reqContextMap, loadCredForContext, mcpSessionOwners: new Map<string, { workspaceId: string; lastSeenAt: number }>() };
   const outerServer = createHttpServer(getRequestListener(outerApp.fetch));
   const outerHttp = httpShutdown(outerServer, { maxDrainMs: 50_000, readGraceMs: 5_000 });
   outerApp.use('*', outerHttp.guard);
@@ -572,6 +575,7 @@ export async function createCloudGateway(
       if (decision.action === 'deny') {
         return c.json({ error: decision.message, code: decision.code }, decision.status, { 'Cache-Control': 'no-store' });
       }
+      if (decision.handler === 'mcp') return handleRemoteMcpRequest(c, phase2Deps);
       const rawToken = readSessionTokenFromCookie(c.req.raw.headers.get('cookie'), config.publicOrigin);
       if (decision.handler === 'health') {
         if (pathname === `${API}/health/live`) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
@@ -596,6 +600,7 @@ export async function createCloudGateway(
       if (!session) {
         return c.json({ error: 'Authentication required', code: 'cloud_auth_required' }, 401, { 'Cache-Control': 'no-store' });
       }
+      if (decision.handler === 'cloud-phase2') return handlePhase2CloudRoute(c, phase2Deps, session, pathname);
       if (decision.handler === 'cloud-session') {
         if (pathname.startsWith(`${API}/cloud/workspaces`)) {
           if (c.req.method.toUpperCase() !== 'GET') {

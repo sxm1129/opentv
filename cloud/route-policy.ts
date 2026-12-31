@@ -17,10 +17,12 @@ export interface CloudCapabilities {
   remake: boolean;
   interactive: boolean;
   director3d: boolean;
+  agent?: boolean;
+  remoteMcp?: boolean;
 }
 
 export type RouteDecision =
-  | { action: 'allow'; handler: 'auth' | 'health' | 'metrics' | 'cloud-session' | 'settings' | 'core' }
+  | { action: 'allow'; handler: 'auth' | 'health' | 'metrics' | 'cloud-session' | 'cloud-phase2' | 'mcp' | 'settings' | 'core' }
   | { action: 'deny'; status: 403 | 404; code: string; message: string };
 
 const API = standaloneApiPrefix;
@@ -87,7 +89,9 @@ export function evaluateCloudRoute(
     return { action: 'allow', handler: 'auth' };
   }
   if (matchesPrefix(pathname, '/mcp')) {
-    return { action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'MCP endpoint disabled in cloud mode' };
+    return capabilities.remoteMcp === true
+      ? { action: 'allow', handler: 'mcp' }
+      : { action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'MCP endpoint disabled in cloud mode' };
   }
   if (
     (pathname === `${API}/health` ||
@@ -105,6 +109,16 @@ export function evaluateCloudRoute(
   }
   if (matchesPrefix(pathname, `${API}/cloud/workspaces`)) {
     return { action: 'allow', handler: 'cloud-session' };
+  }
+  if (
+    pathname.startsWith(`${API}/`) &&
+    (
+      (pathname === `${API}/cloud/pats` && (upperMethod === 'GET' || upperMethod === 'POST')) ||
+      (/^\/cloud\/pats\/[^/]+$/.test(pathname.slice(API.length)) && upperMethod === 'DELETE') ||
+      (/^\/cloud\/projects\/[^/]+\/assets\/(?:presign|commit)$/.test(pathname.slice(API.length)) && upperMethod === 'POST')
+    )
+  ) {
+    return { action: 'allow', handler: 'cloud-phase2' };
   }
   if (matchesPrefix(pathname, `${API}/cloud/admin`)) {
     return { action: 'deny', status: 403, code: 'admin_api_disabled', message: 'Use admin CLI in Phase 1' };
@@ -159,7 +173,9 @@ export function evaluateCloudRoute(
     return { action: 'allow', handler: 'core' };
   }
   if (/^\/projects\/[^/]+\/agent(?:\/|$)/.test(pathname.slice(API.length)) && pathname.startsWith(`${API}/`)) {
-    return { action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'Agent chat is disabled in Phase 1 cloud mode' };
+    return capabilities.agent === true
+      ? { action: 'allow', handler: 'core' }
+      : { action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'Agent chat is disabled in Phase 1 cloud mode' };
   }
   if (/^\/projects\/[^/]+\/interactive(?:\/|$)/.test(pathname.slice(API.length)) && pathname.startsWith(`${API}/`)) {
     return capabilities.interactive

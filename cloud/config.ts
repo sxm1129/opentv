@@ -125,6 +125,14 @@ export interface CloudConfig {
   requireTrustedProxy?: boolean;
   /** Parsed from OPENTV_CLOUD_ENABLE_TEAMS; loadCloudConfig always populates this (default false). */
   enableTeams?: boolean;
+  /** Parsed from OPENTV_CLOUD_ENABLE_AGENT; loadCloudConfig always populates this (default false). */
+  enableAgent?: boolean;
+  /** Parsed from OPENTV_CLOUD_ENABLE_REMOTE_MCP; loadCloudConfig always populates this (default false). */
+  enableRemoteMcp?: boolean;
+  /** Parsed from OPENTV_CLOUD_KEY_PROVISIONER; loadCloudConfig always populates this (default 'pooled'). */
+  keyProvisioner?: 'pooled' | 'master';
+  /** Parsed from OPENTV_CLOUD_RUNTIME_MODE; loadCloudConfig always populates this (default 'all'). */
+  runtimeMode?: 'all' | 'api' | 'worker-ai' | 'worker-ffmpeg';
   databaseUrl: string;
   masterKeys: CloudMasterKeyRing;
   otpPepper: string;
@@ -164,6 +172,8 @@ export interface CloudConfig {
     remake: boolean;
     interactive: boolean;
     director3d: boolean;
+    agent?: boolean;
+    remoteMcp?: boolean;
   };
 }
 
@@ -342,12 +352,32 @@ export function loadCloudConfig(
     };
   }
 
+  const enableAgent = env.OPENTV_CLOUD_ENABLE_AGENT?.trim() === '1';
+  const enableRemoteMcp = env.OPENTV_CLOUD_ENABLE_REMOTE_MCP?.trim() === '1';
+  const keyProvisionerRaw = (env.OPENTV_CLOUD_KEY_PROVISIONER?.trim() || 'pooled').toLowerCase();
+  if (keyProvisionerRaw !== 'pooled' && keyProvisionerRaw !== 'master') {
+    throw new CloudConfigError('OPENTV_CLOUD_KEY_PROVISIONER must be pooled or master');
+  }
+  const runtimeModeRaw = (env.OPENTV_CLOUD_RUNTIME_MODE?.trim() || 'all').toLowerCase();
+  if (
+    runtimeModeRaw !== 'all' &&
+    runtimeModeRaw !== 'api' &&
+    runtimeModeRaw !== 'worker-ai' &&
+    runtimeModeRaw !== 'worker-ffmpeg'
+  ) {
+    throw new CloudConfigError('OPENTV_CLOUD_RUNTIME_MODE must be all, api, worker-ai, or worker-ffmpeg');
+  }
+
   return {
     publicOrigin,
     trustedOrigins,
     trustedProxyIps,
     requireTrustedProxy,
     enableTeams: env.OPENTV_CLOUD_ENABLE_TEAMS?.trim() === '1',
+    enableAgent,
+    enableRemoteMcp,
+    keyProvisioner: keyProvisionerRaw,
+    runtimeMode: runtimeModeRaw,
     databaseUrl,
     masterKeys,
     otpPepper,
@@ -374,6 +404,8 @@ export function loadCloudConfig(
       remake: env.OPENTV_CLOUD_ENABLE_REMAKE?.trim() === '1',
       interactive: env.OPENTV_CLOUD_ENABLE_INTERACTIVE?.trim() === '1',
       director3d: env.OPENTV_CLOUD_ENABLE_3D?.trim() === '1',
+      agent: enableAgent,
+      remoteMcp: enableRemoteMcp,
     },
   };
 }
