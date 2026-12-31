@@ -34,6 +34,7 @@ import { preloadHomeTab } from '../../router/lazyPages';
 import { homeTabToPath, pathToHomeTab } from '../../router/paths';
 import { aiapbotProviderReady } from '@shared/aiapbot-models';
 import { maasCopy } from '../../i18n/maas';
+import { getSyncAppsCopy } from '../../i18n/sync-apps';
 import { isMaasOnly, showAccountAction, planLabel, showPricing, useAppStore, type HomeTab } from '../../store/useAppStore';
 import { pricingLabels } from '../../i18n/pricing';
 import { useI18n } from '../../store/useI18n';
@@ -206,6 +207,16 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
               </NavLink>
             );
           })}
+          {cloudMode && (
+            <NavLink
+              to="/apps"
+              className={({ isActive }) => `otv-nav-item ${isActive ? 'active' : ''}`}
+              data-testid="nav-apps"
+            >
+              <RiSparkling2Line size={15} />
+              <span>{getSyncAppsCopy(locale).appsPage.navLabel}</span>
+            </NavLink>
+          )}
 
           <div className="otv-nav-section-label">{t.app.community}</div>
           {communityNav.map((item) => {

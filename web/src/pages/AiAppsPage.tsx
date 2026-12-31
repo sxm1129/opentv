@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import RiApps2AiLine from 'open-design-ui/icons/apps-2-ai-line';
 import RiArrowLeftLine from 'open-design-ui/icons/arrow-left-line';
+import RiArrowRightUpLine from 'open-design-ui/icons/arrow-right-up-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
 import RiGlobalLine from 'open-design-ui/icons/global-line';
 import RiLockLine from 'open-design-ui/icons/lock-line';
@@ -10,11 +11,11 @@ import RiUploadCloud2Line from 'open-design-ui/icons/upload-cloud-2-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button } from 'open-design-ui/button';
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTrigger } from 'open-design-ui/tabs';
+import { Link, useInRouterContext } from 'react-router';
 import {
   validateAppFormInputs,
   type PublishedTemplateDetail,
   type PublishedTemplateSummary,
-  type TemplateAppRun,
   type TemplateInputField,
 } from '../../../shared/sync-and-apps.ts';
 import {
@@ -24,10 +25,12 @@ import {
   getCloudTemplate,
   listCloudTemplates,
   runCloudTemplateApp,
+  type RunTemplateAppResponse,
 } from '../api/cloud-sync-apps';
 import { isCloudDomMarker } from '../api/transport';
 import { LazyStyle } from '../components/common/LazyStyle';
 import { getSyncAppsCopy } from '../i18n/sync-apps';
+import { buildWorkspacePath } from '../router/paths';
 import { useAppStore } from '../store/useAppStore';
 import { useIsCloudViewer } from '../utils/cloudCapabilities';
 
@@ -200,6 +203,27 @@ const AI_APPS_CSS = `
   color: var(--otv-text-1);
   font-weight: var(--od-weight-semibold);
 }
+.otv-apps-draft-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--od-space-10);
+  flex-wrap: wrap;
+  margin-top: var(--od-space-10);
+}
+.otv-apps-draft-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--od-space-4);
+  padding: var(--od-space-6) var(--od-space-10);
+  border-radius: var(--otv-radius-sm);
+  border: 1px solid var(--od-accent);
+  background: var(--otv-surface-1);
+  color: var(--od-accent);
+  font-size: var(--od-text-xs);
+  font-weight: var(--od-weight-semibold);
+  text-decoration: none;
+}
 `;
 
 export type AiAppsTab = 'all' | 'apps' | 'workspace';
@@ -207,8 +231,27 @@ export type AiAppsTab = 'all' | 'apps' | 'workspace';
 export interface AiAppsPageProps {
   initialTemplates?: PublishedTemplateSummary[];
   initialSelected?: PublishedTemplateDetail | null;
+  initialRunResult?: RunTemplateAppResponse | null;
   roleOverride?: 'owner' | 'admin' | 'editor' | 'viewer';
   initialPublishOpen?: boolean;
+}
+
+function DraftProjectLink({ to, label }: { to: string; label: string }) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return (
+      <Link to={to} className="otv-apps-draft-link" data-testid="open-draft-project-btn">
+        <span>{label}</span>
+        <RiArrowRightUpLine size={14} aria-hidden="true" />
+      </Link>
+    );
+  }
+  return (
+    <a href={to} className="otv-apps-draft-link" data-testid="open-draft-project-btn">
+      <span>{label}</span>
+      <RiArrowRightUpLine size={14} aria-hidden="true" />
+    </a>
+  );
 }
 
 function buildInitialFormValues(schema: readonly TemplateInputField[]): Record<string, string> {
@@ -328,6 +371,7 @@ function AiAppFieldControl({
 export function AiAppsPage({
   initialTemplates,
   initialSelected = null,
+  initialRunResult = null,
   roleOverride,
   initialPublishOpen = false,
 }: AiAppsPageProps = {}) {
@@ -353,7 +397,11 @@ export function AiAppsPage({
   );
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
-  const [lastRun, setLastRun] = useState<TemplateAppRun | null>(null);
+  const [runResult, setRunResult] = useState<RunTemplateAppResponse | null>(initialRunResult);
+  const lastRun = runResult?.run ?? null;
+  const draftProjectPath = runResult?.createdProjectId
+    ? buildWorkspacePath(runResult.createdProjectId, 'canvas', runResult.canvasId)
+    : null;
 
   const loadTemplates = useCallback(async () => {
     if (!isCloudDomMarker()) return;
@@ -401,7 +449,7 @@ export function AiAppsPage({
     setDetailLoading(true);
     setError(null);
     setRunError(null);
-    setLastRun(null);
+    setRunResult(null);
     try {
       const detail = await getCloudTemplate(item.id);
       setSelected(detail);
@@ -418,7 +466,7 @@ export function AiAppsPage({
     event.preventDefault();
     if (!selected || isViewer || running) return;
     setRunError(null);
-    setLastRun(null);
+    setRunResult(null);
 
     const validated = validateAppFormInputs(
       selected.inputSchema,
@@ -431,15 +479,24 @@ export function AiAppsPage({
 
     setRunning(true);
     try {
-      const result = await runCloudTemplateApp(selected.id, validated.values);
-      setLastRun(result.run);
+      const result = await runCloudTemplateApp(selected.id, validated.values, {
+        createProject: true,
+      });
+      setRunResult(result);
       setSelected((prev) => (prev ? { ...prev, runCount: prev.runCount + 1 } : prev));
       setTemplates((prev) =>
         prev.map((item) => (item.id === selected.id ? { ...item, runCount: item.runCount + 1 } : item)),
       );
     } catch (err) {
-      // fail-open: preserve form values and show localized run error.
-      setRunError(err instanceof CloudSyncAppsApiError ? err.message : copy.runFailed);
+      if (
+        err instanceof CloudSyncAppsApiError &&
+        (err.status === 402 || err.code === 'INSUFFICIENT_BALANCE')
+      ) {
+        setRunError(copy.insufficientBalance);
+      } else {
+        // fail-open: preserve form values and show localized run error.
+        setRunError(err instanceof CloudSyncAppsApiError ? err.message : copy.runFailed);
+      }
     } finally {
       setRunning(false);
     }
@@ -522,7 +579,7 @@ export function AiAppsPage({
                 onClick={() => {
                   setSelected(null);
                   setRunError(null);
-                  setLastRun(null);
+                  setRunResult(null);
                 }}
               >
                 {copy.backToList}
@@ -587,6 +644,12 @@ export function AiAppsPage({
                     <span className="otv-apps-receipt-val">{formatMicroCnyCompact(lastRun.creatorShareMicro)}</span>
                   </div>
                 </div>
+                {draftProjectPath && (
+                  <div className="otv-apps-draft-row">
+                    <span className="otv-apps-meta">{copy.createdProjectHint}</span>
+                    <DraftProjectLink to={draftProjectPath} label={copy.openDraftProject} />
+                  </div>
+                )}
               </Alert>
             </div>
           )}

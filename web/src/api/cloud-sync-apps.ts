@@ -74,6 +74,8 @@ export interface PublishCloudTemplateResponse {
 export interface RunTemplateAppResponse {
   run: TemplateAppRun;
   materializedCanvas: Record<string, unknown>;
+  createdProjectId?: string;
+  canvasId?: string;
 }
 
 export class CloudSyncAppsApiError extends Error {
@@ -258,11 +260,16 @@ export async function deleteCloudTemplate(id: string): Promise<void> {
 export async function runCloudTemplateApp(
   id: string,
   inputs: Record<string, string | number>,
+  options?: { createProject?: boolean },
 ): Promise<RunTemplateAppResponse> {
+  const payload: { inputs: Record<string, string | number>; createProject?: boolean } = { inputs };
+  if (typeof options?.createProject === 'boolean') {
+    payload.createProject = options.createProject;
+  }
   const init = withCloudIdempotency({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ inputs }),
+    body: JSON.stringify(payload),
   });
   const res = await apiFetch(`/cloud/templates/${encodeURIComponent(id)}/run`, init);
   if (!res.ok) throw await readApiError(res, 'Failed to run AI App');

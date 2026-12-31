@@ -215,18 +215,27 @@ test('cloud-sync-apps API helpers send CSRF/idempotency headers, query filters, 
       return new Response(JSON.stringify({ templates: SAMPLE_TEMPLATES }), { status: 200 });
     }
     if (url.endsWith('/cloud/templates/tpl_public_app/run')) {
+      const payload = (body ?? {}) as { inputs?: { headline?: string } };
+      if (payload.inputs?.headline === 'broke') {
+        return new Response(
+          JSON.stringify({ code: 'INSUFFICIENT_BALANCE', error: 'Insufficient balance' }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       return new Response(
         JSON.stringify({
           run: {
             id: 'run_1',
             templateId: 'tpl_public_app',
-            projectId: null,
+            projectId: 'proj_draft_1',
             status: 'completed',
             chargeMicro: '1000000',
             creatorShareMicro: '50000',
             createdAt: '2026-12-31T00:00:00.000Z',
           },
-          materializedCanvas: { id: 'c1', nodes: [] },
+          materializedCanvas: { id: 'canvas-main', nodes: [] },
+          createdProjectId: 'proj_draft_1',
+          canvasId: 'canvas-main',
         }),
         { status: 201 },
       );
@@ -282,8 +291,25 @@ test('cloud-sync-apps API helpers send CSRF/idempotency headers, query filters, 
   });
   assert.equal(published.strippedCount, 2);
 
-  const run = await api.runCloudTemplateApp('tpl_public_app', { headline: 'Launch' });
+  const run = await api.runCloudTemplateApp(
+    'tpl_public_app',
+    { headline: 'Launch' },
+    { createProject: true },
+  );
   assert.equal(run.run.creatorShareMicro, '50000');
+  assert.equal(run.createdProjectId, 'proj_draft_1');
+  assert.equal(run.canvasId, 'canvas-main');
+  const runCall = calls.find((c) => c.url.endsWith('/cloud/templates/tpl_public_app/run'))!;
+  assert.deepEqual(runCall.body, { inputs: { headline: 'Launch' }, createProject: true });
+
+  await assert.rejects(
+    () => api.runCloudTemplateApp('tpl_public_app', { headline: 'broke' }, { createProject: true }),
+    (err: unknown) => {
+      if (!(err instanceof api.CloudSyncAppsApiError)) return false;
+      const apiErr = err as { status?: number; code?: string };
+      return apiErr.status === 402 && apiErr.code === 'INSUFFICIENT_BALANCE';
+    },
+  );
 
   const dedupCall = calls.find((c) => c.url.includes('/sync/dedup'))!;
   assert.equal(dedupCall.headers.get('X-CSRF-Token'), 'csrf-up205');
@@ -333,6 +359,84 @@ test('AiAppsPage renders cloud-only notice outside cloud mode, marketplace catal
   assert.match(viewerFormHtml, /data-testid="ai-app-share-badge"[^>]*>[^<]*5%/);
   assert.match(viewerFormHtml, /disabled=""[^>]*data-testid="ai-app-run-btn"|data-testid="ai-app-run-btn"[^>]*disabled=""/);
   assert.match(viewerFormHtml, /Viewers cannot run AI Apps/);
+
+  const draftRunResult = {
+    run: {
+      id: 'run_draft_1',
+      templateId: 'tpl_public_app',
+      projectId: 'proj_draft_1',
+      status: 'completed' as const,
+      chargeMicro: '1000000',
+      creatorShareMicro: '50000',
+      createdAt: '2026-12-31T00:00:00.000Z',
+    },
+    materializedCanvas: { id: 'canvas-main', nodes: [] },
+    createdProjectId: 'proj_draft_1',
+    canvasId: 'canvas-main',
+  };
+  const draftCtaHtml = renderToStaticMarkup(
+    React.createElement(AiAppsPage, {
+      initialTemplates: SAMPLE_TEMPLATES,
+      initialSelected: SAMPLE_DETAIL,
+      initialRunResult: draftRunResult,
+      roleOverride: 'editor',
+    }),
+  );
+  assert.match(draftCtaHtml, /data-testid="open-draft-project-btn"/);
+  assert.match(draftCtaHtml, /href="\/projects\/proj_draft_1\/canvas\/canvas-main"/);
+  assert.match(draftCtaHtml, /Open draft project/);
+
+  const noDraftHtml = renderToStaticMarkup(
+    React.createElement(AiAppsPage, {
+      initialTemplates: SAMPLE_TEMPLATES,
+      initialSelected: SAMPLE_DETAIL,
+      initialRunResult: {
+        run: { ...draftRunResult.run, projectId: null },
+        materializedCanvas: { id: 'canvas-main', nodes: [] },
+      },
+      roleOverride: 'editor',
+    }),
+  );
+  assert.doesNotMatch(noDraftHtml, /data-testid="open-draft-project-btn"/);
+});
+
+test('HomeShell hides nav-apps outside cloud mode and renders nav-apps pointing to /apps in cloud mode', async (t) => {
+  const restoreOff = mockDom(false, '/');
+  const vite = await createTestViteModuleLoader(t);
+  const storeMod = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const mounted = storeMod.initializeStore({ get: () => null, set() {} });
+  t.after(() => mounted.dispose());
+  t.mock.method(React, 'useSyncExternalStore', (_s: unknown, snap: () => unknown) => snap());
+  storeMod.useAppStore.setState({ locale: 'en-US' });
+
+  const req = createRequire(import.meta.url);
+  const { MemoryRouter } = req(
+    path.join(path.dirname(req.resolve('react-router/package.json')), 'dist/development/index.js'),
+  );
+  const { HomeShell } = await vite.ssrLoadModule('/src/components/home/HomeShell.tsx');
+
+  const nonCloudHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      React.createElement(HomeShell, { hostChrome: false }),
+    ),
+  );
+  restoreOff();
+  assert.doesNotMatch(nonCloudHtml, /data-testid="nav-apps"/);
+
+  const restoreOn = mockDom(true, '/apps');
+  t.after(restoreOn);
+  const cloudHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/apps'] },
+      React.createElement(HomeShell, { hostChrome: false }),
+    ),
+  );
+  assert.match(cloudHtml, /data-testid="nav-apps"/);
+  assert.match(cloudHtml, /href="\/apps"/);
+  assert.match(cloudHtml, /AI Apps/);
 });
 
 test('TemplatePublishPanel previews sanitized item count and disables publish for viewer', async (t) => {

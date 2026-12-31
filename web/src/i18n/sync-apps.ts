@@ -4,6 +4,7 @@ export const SYNC_APPS_COPY = {
   'en-US': {
     appsPage: {
       title: 'AI Apps & Templates',
+      navLabel: 'AI Apps',
       subtitle: 'Browse published templates or launch simplified AI App forms without opening the node graph.',
       tabs: {
         all: 'All',
@@ -37,6 +38,9 @@ export const SYNC_APPS_COPY = {
       viewerRunDisabled: 'Viewers cannot run AI Apps in this workspace.',
       viewerPublishDisabled: 'Viewers cannot publish templates in this workspace.',
       runFailed: 'Failed to run AI App. Please try again.',
+      insufficientBalance: 'Insufficient workspace balance to run this AI App.',
+      createdProjectHint: 'Draft project created and ready in Canvas.',
+      openDraftProject: 'Open draft project',
       runSuccessTitle: 'Run recorded',
       runStatusLabel: 'Status',
       runChargeLabel: 'Charge',
@@ -140,6 +144,7 @@ export const SYNC_APPS_COPY = {
   'zh-CN': {
     appsPage: {
       title: 'AI 应用与模板',
+      navLabel: 'AI 应用',
       subtitle: '浏览已发布模板，或无需打开节点图直接运行简化版 AI 应用表单。',
       tabs: {
         all: '全部',
@@ -173,6 +178,9 @@ export const SYNC_APPS_COPY = {
       viewerRunDisabled: '只读成员无法在当前空间运行 AI 应用。',
       viewerPublishDisabled: '只读成员无法在当前空间发布模板。',
       runFailed: '运行 AI 应用失败，请重试。',
+      insufficientBalance: '当前空间余额不足，无法运行该 AI 应用。',
+      createdProjectHint: '已创建草稿项目，可直接进入画布编辑。',
+      openDraftProject: '打开草稿项目',
       runSuccessTitle: '已记录运行',
       runStatusLabel: '状态',
       runChargeLabel: '费用',
