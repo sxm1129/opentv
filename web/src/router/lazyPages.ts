@@ -42,6 +42,9 @@ export const PricingPage = mounted ? NotFoundPage : lazyWithRetry(() => import('
 export const ReviewPlayerPage = mounted ? NotFoundPage : lazyWithRetry(() => import('../pages/ReviewPlayerPage'), {
   name: 'ReviewPlayerPage',
 });
+export const AiAppsPage = mounted ? NotFoundPage : lazyWithRetry(() => import('../pages/AiAppsPage'), {
+  name: 'AiAppsPage',
+});
 
 export const WorkspaceLayout = lazyWithRetry(() => import('../layouts/WorkspaceLayout'), {
   name: 'WorkspaceLayout',

@@ -10,6 +10,7 @@ import {
 import { isMaasOnly, useAppStore } from '../store/useAppStore';
 import { loadModuleWithRetry } from '../utils/lazyWithRetry';
 import {
+  AiAppsPage,
   AssetsPage,
   CanvasPage,
   CommunityPage,
@@ -123,6 +124,16 @@ export const appRoutes: RouteObject[] = [
           { path: 'featured', element: <CommunityPage mode="featured" /> },
           { path: 'challenge', element: <CommunityPage mode="challenge" /> },
           { path: 'skills', element: <SkillsPage /> },
+          {
+            path: 'apps',
+            element: mountedRouterBuild ? (
+              <NotFoundPage />
+            ) : (
+              <Suspense fallback={null}>
+                <AiAppsPage />
+              </Suspense>
+            ),
+          },
           { path: '*', element: <NotFoundPage /> },
         ],
       },
