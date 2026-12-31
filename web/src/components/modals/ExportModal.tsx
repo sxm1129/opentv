@@ -16,6 +16,8 @@ import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs'
 import type { AssetItem, AssetRef, ProjectArchiveMode } from '@shared/types';
 import { PortalContainer } from '../../productRoot';
 import { api } from '../../api/client';
+import { isCloudDomMarker } from '../../api/transport';
+import { useIsCloudAgentDisabled } from '../../utils/cloudCapabilities';
 import { canOpenExport, planLabel, useCanvasSaveStatus, useAppStore, type ExportModalTab } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
@@ -51,6 +53,8 @@ function Preview({ asset, url, zh }: { asset: AssetRef; url: string; zh: boolean
 
 export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModalTab }) {
   const t = useI18n();
+  const cloudMode = isCloudDomMarker();
+  const cloudAgentDisabled = useIsCloudAgentDisabled();
   const portalContainer = use(PortalContainer);
   const exportEnabled = useAppStore(canOpenExport);
   const filenameRef = useRef<HTMLInputElement>(null);
@@ -386,10 +390,10 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                 </div>
               )}
               {!result && <div className="otv-export-notice" role="status">
-                {sync === 'error' ? (zh ? '画布保存失败，请检查本地服务。' : 'Save failed. Check the local service.')
+                {sync === 'error' ? (cloudMode ? t.cloud.exportSaveFailed : (zh ? '画布保存失败，请检查本地服务。' : 'Save failed. Check the local service.'))
                   : sync === 'syncing' ? (zh ? '正在保存画布…' : 'Saving canvas…')
                   : !sources.length ? null
-                  : failed ? (zh ? '导出失败，请检查素材和本地服务后重试。' : 'Export failed. Check your files and local service, then retry.')
+                  : failed ? (cloudMode ? t.cloud.exportFailed : (zh ? '导出失败，请检查素材和本地服务后重试。' : 'Export failed. Check your files and local service, then retry.'))
                   : local && !file ? (zh ? '请输入文件名。' : 'Enter a file name.')
                   : stills ? (zh ? '将图片合成为视频，每张显示 3 秒。' : 'Each image appears for 3 seconds in the video.')
                   : missing ? (zh ? `将跳过 ${missing} 个缺少素材的视频节点。` : `Skipping ${missing} video node${missing === 1 ? '' : 's'} without media.`)
@@ -419,8 +423,10 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   </Popover>
                 </div>
                 <p className="otv-export-bundle-note">
-                  {zh ? '包含提示词和项目配置，自动移除本机路径。'
-                    : 'Includes prompts and project settings. Local paths are automatically stripped.'}
+                  {cloudMode
+                    ? t.cloud.exportBundleNote
+                    : zh ? '包含提示词和项目配置，自动移除本机路径。'
+                      : 'Includes prompts and project settings. Local paths are automatically stripped.'}
                 </p>
               </div>
 
@@ -456,33 +462,35 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
                   ))}
                 </div>
 
-                <div className="otv-export-bundle-switch-row">
-                  <div className="otv-export-bundle-switch-copy">
-                    <strong>{chatLabel}</strong>
-                    <span id={chatHintId} role="status">
-                      {includeSessions && (zh ? '接收方可查看项目中的对话内容' : 'Recipients can read conversations in this project.')}
-                    </span>
+                {!cloudAgentDisabled && (
+                  <div className="otv-export-bundle-switch-row" data-testid="export-bundle-sessions-row">
+                    <div className="otv-export-bundle-switch-copy">
+                      <strong>{chatLabel}</strong>
+                      <span id={chatHintId} role="status">
+                        {includeSessions && (zh ? '接收方可查看项目中的对话内容' : 'Recipients can read conversations in this project.')}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="plain"
+                      role="switch"
+                      aria-checked={includeSessions}
+                      aria-describedby={chatHintId}
+                      aria-label={chatLabel}
+                      data-testid="export-bundle-include-sessions"
+                      className="otv-export-switch"
+                      onClick={() => setIncludeSessions((prev) => !prev)}
+                    >
+                      <span className="otv-export-switch-thumb" />
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    role="switch"
-                    aria-checked={includeSessions}
-                    aria-describedby={chatHintId}
-                    aria-label={chatLabel}
-                    data-testid="export-bundle-include-sessions"
-                    className="otv-export-switch"
-                    onClick={() => setIncludeSessions((prev) => !prev)}
-                  >
-                    <span className="otv-export-switch-thumb" />
-                  </Button>
-                </div>
+                )}
               </div>
 
               {sync !== 'synced' && (
                 <div className="otv-export-notice" role="status">
                   {sync === 'error'
-                    ? (zh ? '画布保存失败，请检查本地服务。' : 'Save failed. Check the local service.')
+                    ? (cloudMode ? t.cloud.exportSaveFailed : (zh ? '画布保存失败，请检查本地服务。' : 'Save failed. Check the local service.'))
                     : (zh ? '正在保存画布…' : 'Saving canvas…')}
                 </div>
               )}
@@ -555,7 +563,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
               <ProjectDownload
                 projectId={project.id}
                 disabled={sync !== 'synced'}
-                exportOptions={{ mode: bundleMode, includeSessions }}
+                exportOptions={{ mode: bundleMode, includeSessions: cloudAgentDisabled ? false : includeSessions }}
               />
             </>
           )}

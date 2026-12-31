@@ -19,6 +19,7 @@ import {
   type SkillRecord,
 } from '@shared/skill-catalog';
 import { LazyStyle } from '@/components/common/LazyStyle';
+import { isCloudDomMarker } from '../../api/transport';
 import { getSkillDetail, getSkillFile, resolveSkillAssetUrl } from '../../api/skills';
 import { PortalContainer } from '../../productRoot';
 import { homeTabToPath } from '../../router/paths';
@@ -43,6 +44,7 @@ export function SkillsView() {
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const standalone = useAppStore((s) => s.standalone);
+  const canMutateSkills = standalone && !isCloudDomMarker();
   const isZh = locale === 'zh-CN';
 
   const skills = useSkillsStore((s) => s.skills);
@@ -203,7 +205,7 @@ export function SkillsView() {
   };
 
   const handleInstallOne = async (skill: SkillRecord, host: 'agents' | 'claude' = 'agents') => {
-    if (installingId) return;
+    if (!canMutateSkills || installingId) return;
     setInstallingId(`${skill.id}:${host}`);
     try {
       const ok = await installSkill(skill.id, host);
@@ -219,6 +221,7 @@ export function SkillsView() {
   };
 
   const handleToggleEnabled = async (skill: SkillRecord) => {
+    if (!canMutateSkills) return;
     const updated = await toggleSkillEnabled(skill.id, !skill.enabled);
     if (updated && detailSkill?.id === skill.id) {
       setDetailSkill((prev) => (prev ? { ...prev, enabled: updated.enabled } : prev));
@@ -226,6 +229,7 @@ export function SkillsView() {
   };
 
   const handleDeleteCustom = async (skill: SkillRecord) => {
+    if (!canMutateSkills) return;
     const ok = await deleteCustomSkill(skill.id);
     if (ok) closeDetail();
   };
@@ -241,6 +245,7 @@ export function SkillsView() {
   };
 
   const handleImportSubmit = async () => {
+    if (!canMutateSkills) return;
     const dir = importDir.trim();
     if (!dir || importing) return;
     setImporting(true);
@@ -301,7 +306,7 @@ export function SkillsView() {
             )}
           </div>
 
-          {standalone ? (
+          {canMutateSkills ? (
             <>
               <Button
                 type="button"
@@ -772,7 +777,7 @@ export function SkillsView() {
                     >
                       {isZh ? '在对话中使用' : 'Use in chat'}
                     </Button>
-                    {standalone && (
+                    {canMutateSkills && (
                       <Dropdown>
                         <DropdownTrigger
                           render={
@@ -817,7 +822,7 @@ export function SkillsView() {
                       </Dropdown>
                     )}
                   </div>
-                  {standalone && (
+                  {canMutateSkills && (
                     <Button
                       type="button"
                       variant="secondary"
@@ -842,7 +847,7 @@ export function SkillsView() {
       </dialog>
 
       {/* Import Dialog */}
-      {standalone && (
+      {canMutateSkills && (
         <dialog
           ref={importDialogRef}
           className="otv-skills-dialog otv-skills-dialog--sm"

@@ -20,7 +20,7 @@ import type { InteractiveStoryDocument, InteractiveStorySummary, InteractiveTemp
 import { InteractiveShareModal } from './InteractiveShareModal';
 import { normalizeTrackingTemplateId } from '@shared/tracking-config';
 import { interactiveApi } from '@/api/interactive';
-import { productMediaUrl } from '@/api/transport';
+import { isCloudDomMarker, productMediaUrl } from '@/api/transport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { LazyStyle } from '../common/LazyStyle';
 import interactiveCss from './interactive.css?inline';
@@ -122,10 +122,12 @@ function TemplateLibrary({ zh, busy, creatingTemplateId, templates: catalog, ref
   return <section className="otv-ig-stack">
     <div style={{ ...row, justifyContent: 'space-between' }}>
       <h2>{hub.templates}</h2>
-      <Button size="sm" variant="ghost" icon={<RiRefreshLine />} data-testid="interactive-refresh-templates"
-        disabled={refreshing || busy} onClick={onRefresh}>
-        {hub.refreshTemplates}
-      </Button>
+      {!isCloudDomMarker() && (
+        <Button size="sm" variant="ghost" icon={<RiRefreshLine />} data-testid="interactive-refresh-templates"
+          disabled={refreshing || busy} onClick={onRefresh}>
+          {hub.refreshTemplates}
+        </Button>
+      )}
     </div>
     <div style={{ ...row, justifyContent: 'space-between' }}>
       {pills(hub.type, { '': all, playable: hub.samples, skeleton: hub.skeletons }, kind, setKind)}
@@ -223,7 +225,7 @@ export function InteractiveHubView() {
   }, [locale]);
 
   function refreshTemplates() {
-    if (refreshingTemplates) return;
+    if (isCloudDomMarker() || refreshingTemplates) return;
     const reqId = ++templateReqSeq.current;
     setRefreshingTemplates(true);
     interactiveApi.listTemplates({ locale, refresh: true }).then(result => {

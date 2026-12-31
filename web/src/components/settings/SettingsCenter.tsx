@@ -29,7 +29,7 @@ import { DarkMode } from 'open-design-ui/dark-mode';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';
 import type { AspectRatio, ModelModality } from '@shared/types';
-import { api } from '../../api/client'; import { isCloudDomMarker } from '../../api/transport';
+import { api } from '../../api/client'; import { isCloudDomMarker } from '../../api/transport'; import { useIsCloudAgentDisabled } from '../../utils/cloudCapabilities';
 import { defaultModelChoices, modelKey, pinnedKey } from '../../platform/models';
 import { maasCopy } from '../../i18n/maas';
 import { MaasAccountSettingsPage } from './MaasAccountSettingsPage';
@@ -74,7 +74,7 @@ export function safeCloudSupportHref(raw: string | undefined): string | undefine
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
   const cloudSupportUrl = safeCloudSupportHref(useCloudSession((s) => s.session?.supportUrl));
-  const t = useI18n();
+  const t = useI18n(); const cloudAgentDisabled = useIsCloudAgentDisabled();
   const isZh = locale === 'zh-CN';
   const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
   const theme = useAppStore((s) => s.theme);
@@ -751,17 +751,18 @@ export function SettingsCenter() {
           <div className="otv-sc-page-inner">
             <div className="otv-sc-page-header">
               <h1 className="otv-sc-page-title">
-                {isZh ? '默认 Agent 与模型' : 'Default Agent & models'}
+                {cloudAgentDisabled ? t.cloud.defaultModelsTitle : isZh ? '默认 Agent 与模型' : 'Default Agent & models'}
               </h1>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '为各项能力选择默认供应商与模型。账号模型与本地 BYOK 密钥可以协同工作。'
-                  : 'Choose a default Agent and model for each capability. Account models and BYOK keys work together.'}
+                {isCloudDomMarker()
+                  ? t.cloud.defaultModelsDesc
+                  : isZh
+                    ? '为各项能力选择默认供应商与模型。账号模型与本地 BYOK 密钥可以协同工作。'
+                    : 'Choose a default Agent and model for each capability. Account models and BYOK keys work together.'}
               </p>
             </div>
 
-            {/* Default Agent Card */}
-            <div className="otv-sc-card">
+            {!cloudAgentDisabled && <div className="otv-sc-card">
               <div className="otv-sc-card-head">
                 <div>
                   <h2 className="otv-sc-card-title">{isZh ? '默认 Agent' : 'Default Agent'}</h2>
@@ -807,7 +808,7 @@ export function SettingsCenter() {
                   }}
                 />
               </div>
-            </div>
+            </div>}
 
             {/* Default Models Card */}
             <div className="otv-sc-card">
@@ -1077,8 +1078,7 @@ export function SettingsCenter() {
 
             <StoragePanel />
 
-            {/* Follow-ups */}
-            <div className="otv-sc-card">
+            {!cloudAgentDisabled && (<div className="otv-sc-card">
               <div className="otv-sc-card-head otv-sc-card-head--borderless">
                 <h2 className="otv-sc-card-title">{isZh ? '追问行为' : 'Follow-ups'}</h2>
               </div>
@@ -1106,10 +1106,8 @@ export function SettingsCenter() {
                   ]}
                 />
               </div>
-            </div>
-
-            {/* Auto-generate multimodal assets */}
-            <div className="otv-sc-card">
+            </div>)}
+            {!cloudAgentDisabled && (<div className="otv-sc-card">
               <div className="otv-sc-row">
                 <div className="otv-sc-row-info">
                   <div className="otv-sc-row-label">
@@ -1137,7 +1135,7 @@ export function SettingsCenter() {
                   <span className="otv-sc-switch-thumb" />
                 </Button>
               </div>
-            </div>
+            </div>)}
 
             {/* Canvas defaults */}
             <div className="otv-sc-card">
@@ -1364,9 +1362,11 @@ export function SettingsCenter() {
             <div className="otv-sc-page-header">
               <h1 className="otv-sc-page-title">{isZh ? '隐私与数据' : 'Privacy & data'}</h1>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '所有项目文件夹、画布 JSON 与生成素材默认保存在你的本地磁盘，密钥绝不会上传。'
-                  : 'All project folders, canvas JSON files, and generated media stay on your local disk.'}
+                {isCloudDomMarker()
+                  ? t.cloud.privacyStorageDesc
+                  : isZh
+                    ? '所有项目文件夹、画布 JSON 与生成素材默认保存在你的本地磁盘，密钥绝不会上传。'
+                    : 'All project folders, canvas JSON files, and generated media stay on your local disk.'}
               </p>
             </div>
 
@@ -1522,9 +1522,11 @@ export function SettingsCenter() {
               </div>
               <h2 className="otv-sc-page-title" style={{ marginTop: 'var(--od-space-4)' }}>{BRAND.displayName} Studio</h2>
               <p className="otv-sc-page-desc">
-                {isZh
-                  ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
-                  : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
+                {isCloudDomMarker()
+                  ? t.cloud.aboutDesc
+                  : isZh
+                    ? '开源本地无限画布 AI 影视创作工作室 — Higgsfield & LibTV 开源替代'
+                    : 'Open-source local infinite-canvas AI film & drama studio — Open-source alternative to Higgsfield & LibTV'}
               </p>
               {version && <span className="otv-sc-pill">v{version}</span>}
               {canCheckUpdates && <UpdateStatusLine />}
@@ -1563,7 +1565,7 @@ export function SettingsCenter() {
             <div className="otv-sc-row">
               <span className="otv-sc-row-label">{isZh ? '运行时环境' : 'Runtime'}</span>
               <span className="otv-sc-row-desc" style={{ fontFamily: 'var(--otv-font-mono)' }}>
-                Local Node + ReactFlow + FFmpeg + MCP
+                {isCloudDomMarker() ? t.cloud.aboutRuntime : 'Local Node + ReactFlow + FFmpeg + MCP'}
               </span>
             </div>
             <div className="otv-sc-row">

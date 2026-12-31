@@ -42,7 +42,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
 import { api } from '@/api/client';
-import { isCloudDomMarker } from '@/api/transport';
+import { isCloudDomMarker } from '@/api/transport'; import { useIsCloudAgentDisabled } from '@/utils/cloudCapabilities';
 import { useCloudSession } from '@/store/cloudSession';
 import { MediaLightbox } from '@/components/canvas/MediaLightbox';
 import { NodeParamDock } from '@/components/canvas/NodeParamDock';
@@ -235,6 +235,7 @@ export const StoryboardView: React.FC = () => {
   };
 
   const handleQuoteItem = (item: MediaBrowserItem) => {
+    if (cloudAgentDisabled) return;
     if (item.node) {
       queueAgentMention({
         kind: 'node',
@@ -433,7 +434,7 @@ export const StoryboardView: React.FC = () => {
               const isQueued = item.status === 'queued';
               const isActive = item.status === 'running';
               return (
-                <div key={item.id} className={cn('otv-sb-audio-row', !compact && 'has-chat-action', isSelected && 'active')}>
+                <div key={item.id} className={cn('otv-sb-audio-row', !compact && !cloudAgentDisabled && 'has-chat-action', isSelected && 'active')}>
                   <Button
                     type="button"
                     variant="plain"
@@ -452,16 +453,8 @@ export const StoryboardView: React.FC = () => {
                     </span>
                     <span className="otv-sb-audio-row-dur">{formatAudioClock(item.durationSec)}</span>
                   </Button>
-                  {!compact && (
-                    <Button
-                      type="button"
-                      variant="plain"
-                      className="otv-sb-row-chat-btn"
-                      onClick={() => handleQuoteItem(item)}
-                      title={copy.quote}
-                    >
-                      {copy.chat}
-                    </Button>
+                  {!compact && !cloudAgentDisabled && (
+                    <Button type="button" variant="plain" className="otv-sb-row-chat-btn" onClick={() => handleQuoteItem(item)} title={copy.quote}>{copy.chat}</Button>
                   )}
                 </div>
               );
@@ -558,14 +551,9 @@ export const StoryboardView: React.FC = () => {
                     </div>
                     <span className="otv-sb-tile-title" title={item.title}>{item.title}</span>
                   </Button>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-sb-card-chat-pill"
-                    onClick={() => handleQuoteItem(item)}
-                  >
-                    {copy.chat}
-                  </Button>
+                  {!cloudAgentDisabled && (
+                    <Button type="button" variant="plain" className="otv-sb-card-chat-pill" onClick={() => handleQuoteItem(item)}>{copy.chat}</Button>
+                  )}
                 </div>
               );
             })}
@@ -661,14 +649,9 @@ export const StoryboardView: React.FC = () => {
                     </div>
                     <span className="otv-sb-tile-title" title={item.title}>{item.title}</span>
                   </Button>
-                  <Button
-                    type="button"
-                    variant="plain"
-                    className="otv-sb-card-chat-pill"
-                    onClick={() => handleQuoteItem(item)}
-                  >
-                    {copy.chat}
-                  </Button>
+                  {!cloudAgentDisabled && (
+                    <Button type="button" variant="plain" className="otv-sb-card-chat-pill" onClick={() => handleQuoteItem(item)}>{copy.chat}</Button>
+                  )}
                 </div>
               );
             })}
@@ -729,6 +712,7 @@ export const StoryboardView: React.FC = () => {
     };
   }, [selectedItem?.id, selectedTakes.length, selectedTakeIndex]);
 
+  const cloudAgentDisabled = useIsCloudAgentDisabled();
   const cloudCaps = useCloudSession((s) => s.session?.capabilities);
   const interactiveEnabled = !isCloudDomMarker() || cloudCaps?.interactive === true;
 
@@ -1062,15 +1046,10 @@ export const StoryboardView: React.FC = () => {
               </div>
 
               <div className="otv-sb-detail-actions">
-                <IconButton
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  title={copy.quote}
-                  aria-label={copy.quote}
-                  icon={<RiChatNewLine size={15} aria-hidden="true" />}
-                  onClick={() => handleQuoteItem(selectedItem)}
-                />
+                {!cloudAgentDisabled && (
+                  <IconButton type="button" variant="ghost" size="xs" title={copy.quote} aria-label={copy.quote}
+                    icon={<RiChatNewLine size={15} aria-hidden="true" />} onClick={() => handleQuoteItem(selectedItem)} />
+                )}
 
                 {selectedUrl && selectedItem.kind !== 'audio' && (
                   <IconButton

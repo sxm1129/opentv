@@ -11,6 +11,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import { ensureNonOverlappingLayout } from '@shared/canvas-graph';
 import type { AspectRatio, CanvasEdge, CanvasNode, WorkflowTemplate } from '@shared/types';
+import { isCloudDomMarker } from '../../api/transport';
 import { HOME_TAB_PATHS, buildWorkspacePath } from '../../router/paths';
 import { getTranslations } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -252,7 +253,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
 
   useEffect(() => {
     if (mode === 'featured') {
-      void refreshTemplates();
+      if (!isCloudDomMarker()) void refreshTemplates();
       return;
     }
     refreshAttemptRef.current += 1;
@@ -273,7 +274,7 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
   };
 
   const handleRefreshTemplates = async () => {
-    if (refreshingRef.current) return;
+    if (isCloudDomMarker() || refreshingRef.current) return;
     const attempt = ++refreshAttemptRef.current;
     refreshingRef.current = true;
     setRefreshing(true);
@@ -494,18 +495,20 @@ export function CommunityView({ mode }: { mode: 'academy' | 'featured' | 'challe
         openingCaseId={openingId}
         onOpeningChange={setOpeningId}
         headerRight={
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            disabled={refreshing}
-            loading={refreshing}
-            icon={refreshing ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
-            onClick={() => void handleRefreshTemplates()}
-            data-testid="featured-refresh-btn"
-          >
-            <span>{refreshing ? t.community.refreshing : t.app.refresh}</span>
-          </Button>
+          isCloudDomMarker() ? undefined : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              disabled={refreshing}
+              loading={refreshing}
+              icon={refreshing ? undefined : <RiRefreshLine size={14} aria-hidden="true" />}
+              onClick={() => void handleRefreshTemplates()}
+              data-testid="featured-refresh-btn"
+            >
+              <span>{refreshing ? t.community.refreshing : t.app.refresh}</span>
+            </Button>
+          )
         }
       />
 
