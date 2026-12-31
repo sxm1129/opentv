@@ -1,5 +1,6 @@
 import { renderCaptions } from './appkit-captions.ts';
 import type { SubtitleStyleKind } from '../../shared/types.ts';
+import { normalizeSubtitleLanguageCode } from '../../shared/localization.ts';
 import { editorAss } from './editor-captions.ts';
 import { runCommand as execFileAsync } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
@@ -99,6 +100,8 @@ export interface StitchOptions {
   subtitles?: SubtitleCue[];
   /** Render into the video pixels instead of attaching a selectable mov_text track. */
   burnSubtitles?: boolean;
+  /** Subtitle track language tag (ISO-639-2 or BCP-47; defaults to 'zho'). */
+  subtitleLanguage?: string;
   keepClipAudio?: boolean;
   /** De-click original sound at hard cuts, without overlapping or moving clips. */
   smoothClipAudio?: boolean;
@@ -1059,7 +1062,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
             '-c:s',
             'mov_text',
             '-metadata:s:s:0',
-            'language=zho',
+            `language=${normalizeSubtitleLanguageCode(options.subtitleLanguage)}`,
             '-movflags',
             '+faststart',
             subPath,
