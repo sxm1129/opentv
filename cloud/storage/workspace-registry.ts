@@ -6,6 +6,8 @@ import type { CloudLogger } from '../logger.ts';
 import { PgS3AssetStorage } from './asset-storage.ts';
 import { S3Error, type S3Client } from './s3-client.ts';
 
+export const DEFAULT_PROJECT_DELETION_REAP_INTERVAL_MS = 60_000;
+
 function assertSafeWorkspaceId(workspaceId: string): string {
   const clean = workspaceId.trim();
   if (!clean || clean === '.' || clean.includes('/') || clean.includes('\\') || clean.includes('..') || clean.includes('\0')) {
@@ -225,4 +227,40 @@ export class PgWorkspaceRegistry {
     }
     return { attempted: pending.rows.length, completed, failed };
   }
+}
+
+export async function startProjectDeletionReaper(
+  registry: PgWorkspaceRegistry,
+  input: {
+    logger: CloudLogger;
+    isDraining: () => boolean;
+    intervalMs?: number;
+  },
+): Promise<{ stop: () => Promise<void> }> {
+  let stopped = false;
+  let active: Promise<void> | undefined;
+  const runOnce = (): Promise<void> => {
+    if (stopped || input.isDraining() || active) return active ?? Promise.resolve();
+    active = registry.reapPendingProjectDeletions()
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        const errorCategory = error instanceof Error ? error.name : 'project_deletion_reap_failed';
+        input.logger.warn({ event: 'PROJECT_DELETION_REAP_FAILED', errorCategory });
+      })
+      .finally(() => { active = undefined; });
+    return active;
+  };
+  await runOnce();
+  const intervalMs = Math.max(10, input.intervalMs ?? DEFAULT_PROJECT_DELETION_REAP_INTERVAL_MS);
+  const timer = setInterval(() => {
+    if (!stopped && !input.isDraining()) void runOnce();
+  }, intervalMs);
+  timer.unref();
+  return {
+    stop: async () => {
+      stopped = true;
+      clearInterval(timer);
+      if (active) await active;
+    },
+  };
 }

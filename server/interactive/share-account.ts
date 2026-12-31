@@ -261,11 +261,9 @@ export function createOpenDesignShareAccount(options: OpenDesignShareAccountOpti
         const parsed = parseVelaStructuredError(stdoutText, stderrText);
         const raw = parsed.message || stderrText || stdoutText || detail.message || 'OpenDesign cloud share command failed.';
         const cleaned = sanitizeProviderErrorMessage(raw, bearer.token) || 'OpenDesign cloud share command failed.';
-        const status = parsed.status === 401 ? 401 : 502;
-        throw Object.assign(new Error(cleaned), {
-          status,
-          code: status === 401 ? 'ACCOUNT_REQUIRED' : 'SHARE_FAILED',
-        });
+        const status = parsed.status === 401 || parsed.status === 404 || parsed.status === 410 ? parsed.status : 502;
+        const code = status === 401 ? 'ACCOUNT_REQUIRED' : status === 404 || status === 410 ? 'NOT_FOUND' : 'SHARE_FAILED';
+        throw Object.assign(new Error(cleaned), { status, code });
       } finally {
         if (ephemeralHome) {
           if (usedDesktopHandoff && desktopAccount) {

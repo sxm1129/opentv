@@ -40,6 +40,7 @@ export interface AuthDictionary {
   resetButton?: string;
   resetSuccessNotice?: string;
   errorWeakPassword?: string;
+  errorRateLimited?: string;
   otpCooldownHint?: string;
 }
 
@@ -93,6 +94,7 @@ function authErrorText(dict: AuthDictionary, code: string | undefined): string {
     case 'INVITE_KEY_POOL_EMPTY': return dict.errorKeyPoolEmpty;
     case 'EMAIL_EXISTS': return dict.errorEmailExists;
     case 'WEAK_PASSWORD': return dict.errorWeakPassword ?? dict.errorGeneric;
+    case 'RATE_LIMITED': return dict.errorRateLimited ?? dict.errorGeneric;
     case 'CSRF_INVALID': return dict.errorCsrf;
     default: return code ? dict.errorGeneric : '';
   }

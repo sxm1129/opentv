@@ -44,6 +44,8 @@ export interface ResolveOpenTvConfigPathOptions {
   cwd?: string;
 }
 
+const fallbackEnv = (): NodeJS.ProcessEnv => process.env;
+
 /**
  * Returns the isolated home directory for candidate/test-channel desktop builds
  * so their separate OS Keychain service (`OpenTV Test Safe Storage`) never reads
@@ -52,11 +54,11 @@ export interface ResolveOpenTvConfigPathOptions {
 export function resolveIsolatedDesktopHome(
   desktopEnv: { candidate?: { home: string }; testChannel?: boolean } | undefined,
   homedir?: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = fallbackEnv(),
 ): string | undefined {
   if (desktopEnv?.candidate?.home) return desktopEnv.candidate.home;
   if (desktopEnv?.testChannel) {
-    const home = homedir ?? (process.platform === 'win32' ? env.USERPROFILE : env.HOME)?.trim() ?? os.homedir();
+    const home = homedir ?? ((process.platform === 'win32' ? env.USERPROFILE : env.HOME)?.trim() || os.homedir());
     return path.join(home, '.opentv', 'desktop-candidate', 'prod');
   }
   return undefined;
@@ -66,7 +68,7 @@ export function resolveOpenTvConfigPath(options: ResolveOpenTvConfigPathOptions 
   if (options.candidateHome) {
     return path.join(options.candidateHome, 'config.json');
   }
-  const env = options.env ?? process.env;
+  const env = options.env ?? fallbackEnv();
   let explicit = env.OPENTV_CONFIG_PATH;
   if (explicit === undefined && options.appRoot) {
     explicit = readLocalEnvValues(options.appRoot).OPENTV_CONFIG_PATH;

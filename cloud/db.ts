@@ -33,12 +33,15 @@ export function createPgPool(
     const code = (err as { code?: unknown }).code;
     process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), level: 'error', event: 'PG_POOL_ERROR', errorCategory: typeof code === 'string' ? code : 'pg_pool_error' }) + '\n');
   },
+  options?: { statementTimeoutMs?: number; idleInTransactionTimeoutMs?: number },
 ): PgPool {
   const pool = new Pool({
     connectionString: databaseUrl,
     max,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
+    statement_timeout: options?.statementTimeoutMs ?? 30_000,
+    idle_in_transaction_session_timeout: options?.idleInTransactionTimeoutMs ?? 30_000,
   });
   pool.on('error', onError);
   return pool;

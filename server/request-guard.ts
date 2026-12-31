@@ -78,6 +78,7 @@ const optionalBodies = new Set([
   '/projects/:id/canvases/:cid/media-health', '/providers/:id/test',
   '/projects/:id/export', '/jobs/:jid/cancel', '/templates/refresh', '/account/logout', '/local-h3/stop',
   '/agents/:id/inspect', '/projects/:id/video-orders/:orderId/recover',
+  '/projects/:id/image-orders/:orderId/recover',
   '/projects/:id/canvases/:cid/nodes/:nid/takes/:index',
   ...['stop', 'undo-deletion', 'abort', 'queue/:qid/send', 'compact'].map(action =>
     '/projects/:id/agent/sessions/:sid/' + action),

@@ -54,18 +54,21 @@ async function compatibleFetch(url: string | URL, init: RequestInit): Promise<Re
   return fetch(url, options);
 }
 
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  return signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+}
+
 function requestCompatibleApi(
   opts: { baseUrl: string; apiKey?: string; signal?: AbortSignal },
   endpoint: string,
   body?: Record<string, unknown>,
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(endpoint === '/models' ? 10_000 : 60_000);
   return compatibleFetch(`${cleanBaseUrl(opts.baseUrl)}${endpoint}`, {
     method: body ? 'POST' : 'GET',
     headers: compatHeaders(opts.apiKey, body ? { 'Content-Type': 'application/json' } : { Accept: 'application/json' }),
     body: body ? JSON.stringify(body) : undefined,
     redirect: endpoint === '/models' ? 'follow' : 'error',
-    signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+    signal: withTimeout(opts.signal, endpoint === '/models' ? 10_000 : 60_000),
   });
 }
 
@@ -417,7 +420,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions, reques
       ...(opts.tools?.length ? { tools: opts.tools, tool_choice: 'auto' } : {}),
     }),
     redirect: isOpenCodeGo ? 'error' : opts.redirect,
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
+    signal: withTimeout(opts.signal, 120_000),
   });
 
   currentGeneration()?.textResponse(response.status);
@@ -603,7 +606,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
       ...(size ? { size } : {}),
       ...(opts.n ? { n: opts.n } : {}),
     }),
-    signal: opts.signal ?? AbortSignal.timeout(180_000),
+    signal: withTimeout(opts.signal, 180_000),
   });
   if (!res.ok) {
     const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => '');
@@ -680,8 +683,7 @@ function rememberArkTask(accepted: Map<string, Promise<string>>, key: string, pe
 
 export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<string, Promise<string>>) {
   const tasks = '/contents/generations/tasks';
-  const timeout = AbortSignal.timeout(20 * 60_000);
-  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  const signal = withTimeout(opts.signal, 20 * 60_000);
   signal.throwIfAborted();
   const { ffmpeg } = await resolveMediaBinaries();
   if (!ffmpeg) throw new Error('Install FFmpeg before generating Ark videos.');
@@ -732,7 +734,7 @@ export async function generateArkVideo(opts: ArkVideoOptions, accepted: Map<stri
         const downloaded = await safeDownload(url.href, {
           policy: 'public-http-or-https',
           maxBytes: SAFE_DOWNLOAD_LIMITS.video,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+          signal: withTimeout(signal, 120_000),
           env: compatibleProxyEnv(),
         });
         buffer = downloaded.buffer;
@@ -770,6 +772,7 @@ export async function generateCompatibleSpeech(opts: {
   }
   const voice = opts.voice?.trim();
   const format = opts.responseFormat?.trim() || 'mp3';
+  const speechSignal = withTimeout(opts.signal, 120_000);
   const res = await compatibleFetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
     headers: compatHeaders(opts.apiKey, { 'Content-Type': 'application/json' }),
@@ -779,9 +782,8 @@ export async function generateCompatibleSpeech(opts: {
       voice,
       response_format: format,
     }),
-    signal: opts.signal ?? AbortSignal.timeout(120_000),
+    signal: speechSignal,
   });
-  const speechSignal = opts.signal ?? AbortSignal.timeout(120_000);
   if (!res.ok) {
     const errBuf = await readStreamWithLimit(res.body, SAFE_DOWNLOAD_LIMITS.error, SAFE_DOWNLOAD_LIMITS.idleMs, speechSignal, true);
     const safe = redactProviderDetail(errBuf.toString('utf8'), opts.apiKey);

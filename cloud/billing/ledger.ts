@@ -525,20 +525,27 @@ export class QuotaLedger {
         `UPDATE workspace_quotas SET balance_micro = $2, updated_at = now() WHERE workspace_id = $1`,
         [input.workspaceId, next.toString()],
       );
-      await client.query(
-        `INSERT INTO quota_ledger (
-           workspace_id, entry_type, delta_balance, delta_reserved, overshoot_micro,
-           balance_after, idempotency_key, meta_json
-         ) VALUES ($1,$2,$3,0,0,$4,$5,$6::jsonb)`,
-        [
-          input.workspaceId,
-          entryType,
-          input.amountMicro.toString(),
-          next.toString(),
-          input.idempotencyKey,
-          JSON.stringify({ reason: input.reason ?? '' }),
-        ],
-      );
+      try {
+        await client.query(
+          `INSERT INTO quota_ledger (
+             workspace_id, entry_type, delta_balance, delta_reserved, overshoot_micro,
+             balance_after, idempotency_key, meta_json
+           ) VALUES ($1,$2,$3,0,0,$4,$5,$6::jsonb)`,
+          [
+            input.workspaceId,
+            entryType,
+            input.amountMicro.toString(),
+            next.toString(),
+            input.idempotencyKey,
+            JSON.stringify({ reason: input.reason ?? '' }),
+          ],
+        );
+      } catch (err) {
+        if ((err as { code?: unknown })?.code === '23505') {
+          throw new QuotaError(409, 'IDEMPOTENCY_KEY_CONFLICT', 'Idempotency key reused concurrently');
+        }
+        throw err;
+      }
       return { applied: true, balanceAfterMicro: next.toString() };
     });
   }

@@ -110,7 +110,8 @@ export function buildFallbackPricingConfig(
  * Resolve the explicit Prism environment. Production never falls back to dev.
  */
 export function resolvePricingPrismEnv(override?: string): PricingPrismEnv {
-  const raw = (override ?? process.env.OPENTV_PRISM_ENV ?? 'prod').trim().toLowerCase();
+  const envVal = typeof process !== 'undefined' ? process.env?.OPENTV_PRISM_ENV : undefined;
+  const raw = (override ?? envVal ?? 'prod').trim().toLowerCase();
   if (raw === 'off' || raw === '0' || raw === 'false' || raw === 'disabled') return 'off';
   if (API_ENV === 'test') return 'dev';
   if (desktopEnvironment) return 'prod';

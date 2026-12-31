@@ -36,5 +36,6 @@
   "resetButton": "Update password",
   "resetSuccessNotice": "Password updated. Please sign in with your new password.",
   "errorWeakPassword": "Password must be between 10 and 256 characters.",
+  "errorRateLimited": "Too many attempts. Please try again later.",
   "otpCooldownHint": "Wait about {sec}s before resending."
 }

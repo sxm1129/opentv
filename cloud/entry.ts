@@ -63,7 +63,7 @@ import { handleCloudWorkspaceRoute } from './workspaces/service.ts';
 import { isModelPriced, quoteOperation } from './billing/quote.ts';
 import { deriveOpId, QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
-import { PgWorkspaceRegistry } from './storage/workspace-registry.ts';
+import { PgWorkspaceRegistry, startProjectDeletionReaper } from './storage/workspace-registry.ts';
 import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,6 +89,7 @@ export interface CloudGatewayDeps {
   onJobFreed?: (payload: string) => void;
   webDistDir?: string;
   orphanRecoveryIntervalMs?: number;
+  projectDeletionReapIntervalMs?: number;
 }
 
 export interface CloudGatewayHandle {
@@ -172,7 +173,7 @@ export async function createCloudGateway(
     baseProjectsRoot: config.projectsDir,
     s3,
     redirectReadsEnabled: () => redirectReadsEnabled,
-    evictionEnabled: () => config.cloudEvict,
+    evictionEnabled: () => config.cloudEvict, logger,
   });
   const scheduler = new PgJobScheduler({ pool });
 
@@ -487,6 +488,9 @@ export async function createCloudGateway(
   const orphanRecovery = await startOrphanRecoveryLoop({
     scheduler, logger, isDraining: () => draining, intervalMs: deps.orphanRecoveryIntervalMs,
   });
+  const deletionReaper = await startProjectDeletionReaper(registry, {
+    logger, isDraining: () => draining, intervalMs: deps.projectDeletionReapIntervalMs,
+  });
 
   const outerApp = new Hono();
   const outerServer = createHttpServer(getRequestListener(outerApp.fetch));
@@ -725,7 +729,7 @@ export async function createCloudGateway(
 
   const close = () => (closePromise ??= (async () => {
     draining = true;
-    const stopOrphans = orphanRecovery.stop();
+    const stopLoops = Promise.all([orphanRecovery.stop(), deletionReaper.stop()]);
     shutdownAbort.abort();
     for (const set of activeSseBySession.values()) {
       for (const ctrl of Array.from(set)) ctrl.abort();
@@ -740,7 +744,7 @@ export async function createCloudGateway(
       await listenerClient.end().catch(() => undefined);
       listenerClient = undefined;
     }
-    await stopOrphans;
+    await stopLoops;
     await outerHttp.close();
     scheduler.close();
     await coreHandle.close();

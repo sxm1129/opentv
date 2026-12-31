@@ -10,6 +10,10 @@ export { DEFAULT_WAVESPEED_BASE_URL };
 const CATALOG_TTL_MS = 15 * 60_000;
 let cachedWaveSpeedModels: { key: string; fetchedAt: number; models: ModelDescriptor[] } | null = null;
 
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  return signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+}
+
 function waveHeaders(apiKey: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     Authorization: `Bearer ${apiKey}`,
@@ -42,7 +46,7 @@ export async function listWaveSpeedModels(options: {
   try {
     const res = await fetch(`${baseUrl}/api/v3/models`, {
       headers: waveHeaders(options.apiKey, { Accept: 'application/json' }),
-      signal: options.signal ?? AbortSignal.timeout(12_000),
+      signal: withTimeout(options.signal, 12_000),
     });
     if (!res.ok) return [];
     const json = (await res.json()) as { code?: number; data?: any[] };
@@ -122,7 +126,7 @@ export async function generateWaveSpeedMedia(opts: {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
+    signal: withTimeout(opts.signal, 90_000),
   });
   const submitJson = (await submitRes.json().catch(() => null)) as { code?: number; data?: any; message?: string } | null;
   if (!submitRes.ok || (submitJson?.code !== undefined && String(submitJson.code) !== '200')) {
@@ -149,10 +153,13 @@ export async function generateWaveSpeedMedia(opts: {
     await delay(opts.modality === 'video' ? 4_000 : 2_000, undefined, { signal: opts.signal });
     const pollRes = await fetch(`${baseUrl}/api/v3/predictions/${encodeURIComponent(taskId)}/result`, {
       headers: waveHeaders(opts.apiKey),
-      signal: opts.signal ?? AbortSignal.timeout(30_000),
+      signal: withTimeout(opts.signal, 30_000),
     });
     if (!pollRes.ok) {
-      if (pollRes.status >= 500 || pollRes.status === 429) continue;
+      if (pollRes.status >= 500 || pollRes.status === 429) {
+        await pollRes.body?.cancel().catch(() => undefined); // fail-open: discard transient poll error body before retry
+        continue;
+      }
       throw providerHttpError({
         status: pollRes.status, message: `WaveSpeed poll HTTP ${pollRes.status}`, providerId: 'wavespeed', providerKind: 'wavespeed',
         taskId, code: pollRes.status === 402 ? 'provider_billing_open' : undefined,
