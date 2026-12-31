@@ -1,16 +1,35 @@
-import { languageNames, locales, systemLanguageLabel, type LanguagePreference } from '../../i18n/locale';
+import { languageNames, locales, systemLanguageLabel, type LanguagePreference, type Locale } from '../../i18n/locale';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { SelectDropdown } from './SelectDropdown';
 
-const languages = locales.map(value => ({ value, label: languageNames[value] }));
+// Kept local to avoid pulling web/src/i18n/index.ts (canvas-discard chunk) into locale boot graph.
+const PUBLIC_LOCALES: readonly Locale[] = ['zh-CN', 'en-US'];
 
-export function LanguageSelect({ compact = false }: { compact?: boolean }) {
+export function visibleLanguageLocales(
+  choice: LanguagePreference,
+  showExperimental = false,
+): readonly Locale[] {
+  if (showExperimental) return locales;
+  return locales.filter(value => PUBLIC_LOCALES.includes(value) || value === choice);
+}
+
+export function LanguageSelect({
+  compact = false,
+  showExperimental = false,
+}: {
+  compact?: boolean;
+  showExperimental?: boolean;
+}) {
   const standalone = useAppStore(s => s.standalone);
   const choice = useAppStore(s => s.languagePreference);
   const locale = useAppStore(s => s.locale);
   const setLocale = useAppStore(s => s.setLocale);
   const t = useI18n();
+  const languages = visibleLanguageLocales(choice, showExperimental).map(value => ({
+    value,
+    label: languageNames[value],
+  }));
   return (
     <SelectDropdown
       size="sm"

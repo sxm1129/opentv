@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Context } from 'hono';
 import { httpOrigin } from '../server/request-guard.ts';
 import {
@@ -12,6 +13,7 @@ import {
   renderSignupPage,
   resolveAuthLocale,
   safeNextPath,
+  sanitizeInviteCode,
   type AuthLocale,
 } from './auth/pages.ts';
 import {
@@ -111,6 +113,11 @@ export function readCsrfCookie(cookieHeader: string | null | undefined, publicOr
 
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
 const AUTH_DRAFT_COOKIE = 'opentv_auth_draft';
+const AUTH_OTP_COOLDOWN_SEC = 60;
+
+function generateCspNonce(): string {
+  return randomBytes(16).toString('base64');
+}
 
 interface AuthDraft {
   inviteCode?: string;
@@ -291,14 +298,17 @@ async function readBodyFields(req: Request): Promise<Record<string, string>> {
   return out;
 }
 
-function htmlResponse(body: string, status: number, cookies: string[] = []): Response {
+function htmlResponse(body: string, status: number, cookies: string[] = [], cspNonce?: string): Response {
+  const csp = cspNonce
+    ? `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${cspNonce}'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
+    : "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
   const headers = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'Content-Security-Policy': csp,
   });
   for (const cookie of cookies) headers.append('Set-Cookie', cookie);
   return new Response(body, { status, headers });
@@ -352,27 +362,32 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     const { token, setCookie } = ensureCsrf();
     const draft = readAuthDraftCookie(c.req.raw.headers.get('cookie'));
     const sent = c.req.query('sent') === '1';
+    const queryInvite = sanitizeInviteCode(c.req.query('invite'));
+    const cspNonce = generateCspNonce();
     return htmlResponse(renderSignupPage({
       locale: pickLocale(c),
       csrfToken: token,
       nextPath,
       sent,
       cooldownSec: sent ? remainingCooldownSec(draft?.sentAt) : 0,
-      prefill: draft,
-    }), 200, setCookie);
+      cspNonce,
+      prefill: { ...draft, ...(queryInvite ? { inviteCode: queryInvite } : {}) },
+    }), 200, setCookie, cspNonce);
   }
   if (pathname === '/auth/reset' && method === 'GET') {
     const { token, setCookie } = ensureCsrf();
     const draft = readAuthDraftCookie(c.req.raw.headers.get('cookie'));
     const sent = c.req.query('sent') === '1';
+    const cspNonce = generateCspNonce();
     return htmlResponse(renderResetPage({
       locale: pickLocale(c),
       csrfToken: token,
       nextPath,
       sent,
       cooldownSec: sent ? remainingCooldownSec(draft?.sentAt) : 0,
+      cspNonce,
       prefillEmail: draft?.email,
-    }), 200, setCookie);
+    }), 200, setCookie, cspNonce);
   }
   if (pathname === '/auth/reset/otp' && method === 'POST') {
     let fields: Record<string, string>;
@@ -383,19 +398,19 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     const csrfToken = existingCsrf ?? generateCsrfToken();
     const csrfCookie = existingCsrf ? [] : [buildCsrfCookie(csrfToken, deps.publicOrigin)];
     if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
-      return jsonMode
-        ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', prefillEmail: fields.email }), 403, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', cspNonce, prefillEmail: fields.email }), 403, csrfCookie, cspNonce);
     }
     const ip = deps.getClientIp(c);
     if (!deps.otpLimiter.allow(`rotp:${ip}`, 10, 60_000)) {
-      return jsonMode
-        ? c.json({ error: 'Too many verification requests', code: 'OTP_RATE_LIMIT' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', prefillEmail: fields.email }), 429, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Too many verification requests', code: 'OTP_RATE_LIMIT' }, 429, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', cspNonce, prefillEmail: fields.email }), 429, csrfCookie, cspNonce);
     }
     try {
       await deps.authService.requestOtp({ email: fields.email ?? '', purpose: 'reset_password', requesterIp: ip, locale });
-      if (jsonMode) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+      if (jsonMode) return c.json({ ok: true, cooldownSec: AUTH_OTP_COOLDOWN_SEC }, 200, { 'Cache-Control': 'no-store' });
       const draftCookie = buildAuthDraftCookie({ email: fields.email, sentAt: Date.now() }, deps.publicOrigin);
       return redirectResponse(`/auth/reset?lang=${locale}&sent=1&next=${encodeURIComponent(targetNext)}`, 303, [...csrfCookie, draftCookie]);
     } catch (error) {
@@ -403,7 +418,8 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
       const status = error instanceof CloudAuthError ? error.status : 500;
       if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Failed to send code', code }, status as 400, { 'Cache-Control': 'no-store' });
       const draftCookie = buildAuthDraftCookie({ email: fields.email }, deps.publicOrigin);
-      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefillEmail: fields.email }), status, [...csrfCookie, draftCookie]);
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, cspNonce, prefillEmail: fields.email }), status, [...csrfCookie, draftCookie], cspNonce);
     }
   }
   if (pathname === '/auth/reset' && method === 'POST') {
@@ -415,15 +431,15 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     const csrfToken = existingCsrf ?? generateCsrfToken();
     const csrfCookie = existingCsrf ? [] : [buildCsrfCookie(csrfToken, deps.publicOrigin)];
     if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
-      return jsonMode
-        ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', prefillEmail: fields.email }), 403, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', cspNonce, prefillEmail: fields.email }), 403, csrfCookie, cspNonce);
     }
     const ip = deps.getClientIp(c);
     if (!deps.loginLimiter.allow(`rst1m:${ip}`, 10, 60_000) || !deps.loginLimiter.allow(`rst15m:${ip}`, 30, 900_000)) {
-      return jsonMode
-        ? c.json({ error: 'Too many reset attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED', prefillEmail: fields.email }), 429, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Too many reset attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED', cspNonce, prefillEmail: fields.email }), 429, csrfCookie, cspNonce);
     }
     try {
       const result = await deps.authService.resetPassword({
@@ -447,7 +463,8 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
       const code = error instanceof CloudAuthError ? error.code : 'INTERNAL';
       const status = error instanceof CloudAuthError ? error.status : 500;
       if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Reset failed', code }, status as 400, { 'Cache-Control': 'no-store' });
-      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefillEmail: fields.email }), status, csrfCookie);
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, cspNonce, prefillEmail: fields.email }), status, csrfCookie, cspNonce);
     }
   }
   if (pathname === '/auth/otp' && method === 'POST') {
@@ -460,19 +477,19 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     const csrfCookie = existingCsrf ? [] : [buildCsrfCookie(csrfToken, deps.publicOrigin)];
     const prefill = { inviteCode: fields.inviteCode, displayName: fields.displayName, email: fields.email };
     if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
-      return jsonMode
-        ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', prefill }), 403, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', cspNonce, prefill }), 403, csrfCookie, cspNonce);
     }
     const ip = deps.getClientIp(c);
     if (!deps.otpLimiter.allow(`otp:${ip}`, 10, 60_000)) {
-      return jsonMode
-        ? c.json({ error: 'Too many verification requests', code: 'OTP_RATE_LIMIT' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', prefill }), 429, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Too many verification requests', code: 'OTP_RATE_LIMIT' }, 429, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', cspNonce, prefill }), 429, csrfCookie, cspNonce);
     }
     try {
       await deps.authService.requestOtp({ email: fields.email ?? '', purpose: 'signup', inviteCode: fields.inviteCode ?? '', requesterIp: ip, locale });
-      if (jsonMode) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+      if (jsonMode) return c.json({ ok: true, cooldownSec: AUTH_OTP_COOLDOWN_SEC }, 200, { 'Cache-Control': 'no-store' });
       const draftCookie = buildAuthDraftCookie({ ...prefill, sentAt: Date.now() }, deps.publicOrigin);
       return redirectResponse(`/auth/signup?lang=${locale}&sent=1&next=${encodeURIComponent(targetNext)}`, 303, [...csrfCookie, draftCookie]);
     } catch (error) {
@@ -480,7 +497,8 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
       const status = error instanceof CloudAuthError ? error.status : 500;
       if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Failed to send code', code }, status as 400, { 'Cache-Control': 'no-store' });
       const draftCookie = buildAuthDraftCookie(prefill, deps.publicOrigin);
-      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefill }), status, [...csrfCookie, draftCookie]);
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, cspNonce, prefill }), status, [...csrfCookie, draftCookie], cspNonce);
     }
   }
   if (pathname === '/auth/signup' && method === 'POST') {
@@ -492,15 +510,15 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     const csrfToken = existingCsrf ?? generateCsrfToken();
     const csrfCookie = existingCsrf ? [] : [buildCsrfCookie(csrfToken, deps.publicOrigin)];
     if (!isTrustedRequestOrigin(c.req.raw, deps.trustedOrigins) || !verifyCsrfToken(existingCsrf, fields.csrf ?? c.req.raw.headers.get('x-csrf-token') ?? undefined)) {
-      return jsonMode
-        ? c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID' }), 403, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'CSRF_INVALID', cspNonce }), 403, csrfCookie, cspNonce);
     }
     const ip = deps.getClientIp(c);
     if (!deps.signupLimiter.allow(`su1m:${ip}`, 10, 60_000) || !deps.signupLimiter.allow(`su1h:${ip}`, 40, 3_600_000)) {
-      return jsonMode
-        ? c.json({ error: 'Too many signup attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED' }), 429, csrfCookie);
+      if (jsonMode) return c.json({ error: 'Too many signup attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' });
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED', cspNonce }), 429, csrfCookie, cspNonce);
     }
     try {
       const result = await deps.authService.signupWithInvite({
@@ -527,7 +545,8 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
       const status = error instanceof CloudAuthError ? error.status : 500;
       const prefill = { inviteCode: fields.inviteCode, displayName: fields.displayName, email: fields.email };
       if (jsonMode) return c.json({ error: error instanceof CloudAuthError ? error.message : 'Signup failed', code }, status as 400, { 'Cache-Control': 'no-store' });
-      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, prefill }), status, csrfCookie);
+      const cspNonce = generateCspNonce();
+      return htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: code, cspNonce, prefill }), status, csrfCookie, cspNonce);
     }
   }
   if (pathname === '/auth/login' && method === 'POST') {

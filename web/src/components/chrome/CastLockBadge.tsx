@@ -34,8 +34,8 @@ export function CastLockBadge() {
         type="button"
         variant="plain"
         className={cn(
-          'otv-badge otv-subbar-jobs-pill',
-          locked ? 'otv-badge-accent' : 'otv-subbar-jobs-idle',
+          'otv-badge otv-subbar-cast-pill',
+          locked ? 'otv-badge-accent' : 'otv-subbar-cast-idle',
         )}
         title={ariaLabel}
         aria-label={ariaLabel}

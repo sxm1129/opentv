@@ -301,13 +301,22 @@ test('Pricing opens direct Stripe Checkout through the real sidecar, polls statu
     ['Cloud Balance', '$90.0000', 'API Balance', '$90.00']);
   await web.keyboard.press('Escape');
   await web.waitForSelector('.otv-user-popover', { hidden: true });
-  for (const section of ['home', 'remake', 'projects', 'assets', 'mcp', 'plugins', 'featured', 'skills', 'academy', 'challenge', 'pricing']) {
+  for (const section of ['home', 'remake', 'projects', 'assets', 'mcp', 'plugins', 'featured', 'skills', 'pricing']) {
     const link = '[data-testid="nav-' + section + '"]';
     await web.click(link);
     await web.waitForSelector(link + '[aria-current="page"]');
     assert.equal(await web.$eval('.otv-row1-right', el => el.textContent?.includes('$')), false, section);
     assert.equal(await web.$eval('[data-testid="project-tab-bar"]', el => el.hasAttribute('data-sidebar-only')), section !== 'home', section);
     assert.equal(await web.$eval(sidebarBalance, el => el.textContent), 'Cloud Balance $90.00', section);
+  }
+  for (const hiddenSection of ['academy', 'challenge']) {
+    assert.equal(await web.$('[data-testid="nav-' + hiddenSection + '"]'), null, hiddenSection);
+    await web.goto(url + '/' + hiddenSection + '?lang=en', { waitUntil: 'domcontentloaded' });
+    await web.waitForSelector('main h1.otv-page-title');
+    await web.waitForFunction(selector => document.querySelector(selector)?.textContent === 'Cloud Balance $90.00', {}, sidebarBalance);
+    assert.equal(await web.$eval('.otv-row1-right', el => el.textContent?.includes('$')), false, hiddenSection);
+    assert.equal(await web.$eval('[data-testid="project-tab-bar"]', el => el.hasAttribute('data-sidebar-only')), true, hiddenSection);
+    assert.equal(await web.$eval(sidebarBalance, el => el.textContent), 'Cloud Balance $90.00', hiddenSection);
   }
   await web.setViewport({ width: 680, height: 720 });
   assert.ok(await web.evaluate(() => document.querySelector('.otv-home-main')!.getBoundingClientRect().top >=

@@ -42,6 +42,20 @@ export interface AuthDictionary {
   errorWeakPassword?: string;
   errorRateLimited?: string;
   otpCooldownHint?: string;
+  errorInvalidEmail?: string;
+  otpSending?: string;
+  otpCountdownLabel?: string;
+  otpEmailRequired?: string;
+  otpInviteRequired?: string;
+}
+
+const INVITE_PREFILL_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CSP_NONCE_RE = /^[A-Za-z0-9+/=_-]{8,128}$/;
+
+export function sanitizeInviteCode(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  return INVITE_PREFILL_RE.test(trimmed) ? trimmed : '';
 }
 
 const DICTS: Record<AuthLocale, AuthDictionary> = {
@@ -94,10 +108,42 @@ function authErrorText(dict: AuthDictionary, code: string | undefined): string {
     case 'INVITE_KEY_POOL_EMPTY': return dict.errorKeyPoolEmpty;
     case 'EMAIL_EXISTS': return dict.errorEmailExists;
     case 'WEAK_PASSWORD': return dict.errorWeakPassword ?? dict.errorGeneric;
+    case 'INVALID_EMAIL': return dict.errorInvalidEmail ?? dict.errorGeneric;
     case 'RATE_LIMITED': return dict.errorRateLimited ?? dict.errorGeneric;
     case 'CSRF_INVALID': return dict.errorCsrf;
     default: return code ? dict.errorGeneric : '';
   }
+}
+
+function buildOtpScript(nonce: string): string {
+  if (!CSP_NONCE_RE.test(nonce)) return '';
+  return `<script nonce="${escapeHtml(nonce)}">(function(){var b=document.getElementById('send-otp-btn');if(!b||!b.form||typeof window.fetch!=='function')return;var c={};try{c=JSON.parse(b.getAttribute('data-otp-config')||'{}');}catch(e){return;}var f=b.form,k=f.closest?f.closest('.card'):f.parentElement,t=null,busy=false;function q(n){var e=f.elements.namedItem(n);return e&&typeof e.value==='string'?e:null;}function s(kind,m){if(!k)return;var x=k.querySelector('[data-auth-status]');if(!x){x=document.createElement('div');x.setAttribute('data-auth-status','1');x.setAttribute('aria-live','polite');k.insertBefore(x,f);}var a=k.querySelectorAll('.notice,.error');for(var i=0;i<a.length;i++){if(a[i]!==x&&a[i].parentNode)a[i].parentNode.removeChild(a[i]);}x.className=kind==='notice'?'notice':'error';x.setAttribute('role',kind==='notice'?'status':'alert');x.textContent=m;x.hidden=false;}function cl(v){var n=Math.ceil(Number(v));return isFinite(n)&&n>0?Math.min(300,n):60;}function st(){if(t!==null){window.clearInterval(t);t=null;}}function rs(){st();b.disabled=false;b.textContent=c.sendLabel||b.textContent;}function cd(sec){st();var d=Date.now()+cl(sec)*1000;b.disabled=true;function tick(){var l=Math.ceil((d-Date.now())/1000);if(l<=0){rs();return;}b.textContent=String(c.countdown||'Resend ({sec}s)').replace('{sec}',String(l));}tick();t=window.setInterval(tick,1000);}if(Number(c.cooldownSec)>0)cd(c.cooldownSec);b.addEventListener('click',function(ev){ev.preventDefault();if(b.disabled||busy)return;var em=q('email'),evl=em?em.value.trim():'';if(!evl){s('error',c.emailRequired||(c.errors&&c.errors.GENERIC)||'Error');if(em&&em.focus)em.focus();return;}var inv=q('inviteCode'),ivl=inv?inv.value.trim():'';if(c.requireInvite&&!ivl){s('error',c.inviteRequired||(c.errors&&c.errors.GENERIC)||'Error');if(inv&&inv.focus)inv.focus();return;}var cr=q('csrf'),nx=q('next'),nm=q('displayName'),p={csrf:cr?cr.value:'',next:nx?nx.value:'/',lang:document.documentElement.lang||'en',email:evl};if(c.requireInvite){p.inviteCode=ivl;if(nm)p.displayName=nm.value;}busy=true;b.disabled=true;b.textContent=c.sending||b.textContent;window.fetch(c.url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Accept:'application/json','X-CSRF-Token':p.csrf},body:JSON.stringify(p)}).then(function(r){return r.json().catch(function(){return {};}).then(function(j){return {ok:r.ok,data:j&&typeof j==='object'?j:{}};});}).then(function(res){if(res.ok){var sec=cl(res.data.cooldownSec),h=c.cooldownHint?' '+String(c.cooldownHint).replace('{sec}',String(sec)):'';s('notice',String(c.sentNotice||'')+h);cd(sec);return;}var code=typeof res.data.code==='string'?res.data.code:'',er=c.errors||{};s('error',er[code]||er.GENERIC||'Error');if(code==='OTP_COOLDOWN'){cd(res.data.cooldownSec);}else{rs();}}).catch(function(){s('error',(c.errors&&c.errors.GENERIC)||'Error');rs();}).finally(function(){busy=false;});});})();</script>`;
+}
+
+function buildOtpConfigAttr(dict: AuthDictionary, otpUrl: string, requireInvite: boolean, cooldownSec: number): string {
+  const safeCooldown = Number.isFinite(cooldownSec) && cooldownSec > 0 ? Math.min(300, Math.ceil(cooldownSec)) : 0;
+  return escapeHtml(JSON.stringify({
+    url: otpUrl,
+    requireInvite,
+    cooldownSec: safeCooldown,
+    sendLabel: dict.sendOtpButton,
+    sending: dict.otpSending ?? 'Sending...',
+    countdown: dict.otpCountdownLabel ?? 'Resend ({sec}s)',
+    sentNotice: dict.otpSentNotice ?? '',
+    cooldownHint: dict.otpCooldownHint ?? '',
+    emailRequired: dict.otpEmailRequired ?? dict.errorInvalidEmail ?? dict.errorGeneric,
+    inviteRequired: dict.otpInviteRequired ?? dict.errorInviteInvalid,
+    errors: {
+      GENERIC: dict.errorGeneric,
+      INVALID_EMAIL: dict.errorInvalidEmail ?? dict.errorGeneric,
+      INVITE_INVALID: dict.errorInviteInvalid,
+      INVALID_OTP: dict.errorOtpInvalid,
+      OTP_COOLDOWN: dict.errorOtpCooldown,
+      OTP_RATE_LIMIT: dict.errorOtpRateLimit,
+      RATE_LIMITED: dict.errorRateLimited ?? dict.errorGeneric,
+      CSRF_INVALID: dict.errorCsrf,
+    },
+  }));
 }
 
 function renderShell(options: {
@@ -109,6 +155,7 @@ function renderShell(options: {
   errorCode?: string;
   notice?: string;
   body: string;
+  script?: string;
 }): string {
   const dict = DICTS[options.locale];
   const err = authErrorText(dict, options.errorCode);
@@ -133,6 +180,7 @@ function renderShell(options: {
   .row { display: flex; gap: 8px; }
   button { width: 100%; margin-top: 18px; padding: 11px 14px; border: 0; border-radius: 8px; background: #3b6ef6; color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; }
   button.secondary { margin-top: 0; width: auto; white-space: nowrap; background: #232833; color: #dce1ea; }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
   .error { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #3a1a20; border: 1px solid #6e2934; color: #ffb5c0; font-size: 13px; }
   .notice { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: #142b22; border: 1px solid #245c44; color: #9ae6be; font-size: 13px; }
   .link { display: block; margin-top: 16px; text-align: center; font-size: 13px; color: #8fb1ff; text-decoration: none; }
@@ -149,7 +197,7 @@ function renderShell(options: {
   ${options.notice ? `<div class="notice" role="status">${escapeHtml(options.notice)}</div>` : ''}
   ${err ? `<div class="error" role="alert">${escapeHtml(err)}</div>` : ''}
   ${options.body}
-</main>
+</main>${options.script ? `\n${options.script}` : ''}
 </body>
 </html>`;
 }
@@ -195,16 +243,21 @@ export function renderSignupPage(options: {
   errorCode?: string;
   sent?: boolean;
   cooldownSec?: number;
+  cspNonce?: string;
   prefill?: { inviteCode?: string; displayName?: string; email?: string };
 }): string {
   const dict = DICTS[options.locale];
   const nextEsc = escapeHtml(options.nextPath);
-  const switchHref = `/auth/signup?lang=${dict.switchLocaleValue}&next=${encodeURIComponent(options.nextPath)}`;
+  const safeSwitchInvite = sanitizeInviteCode(options.prefill?.inviteCode);
+  const inviteQuery = safeSwitchInvite ? `&invite=${encodeURIComponent(safeSwitchInvite)}` : '';
+  const switchHref = `/auth/signup?lang=${dict.switchLocaleValue}&next=${encodeURIComponent(options.nextPath)}${inviteQuery}`;
   const loginHref = `/auth/login?lang=${options.locale}&next=${encodeURIComponent(options.nextPath)}`;
-  const cooldownHint = options.cooldownSec && options.cooldownSec > 0 && dict.otpCooldownHint
-    ? ` ${dict.otpCooldownHint.replace('{sec}', String(options.cooldownSec))}`
+  const activeCooldown = options.cooldownSec && options.cooldownSec > 0 ? Math.min(300, Math.ceil(options.cooldownSec)) : 0;
+  const cooldownHint = activeCooldown > 0 && dict.otpCooldownHint
+    ? ` ${dict.otpCooldownHint.replace('{sec}', String(activeCooldown))}`
     : '';
   const notice = options.sent ? `${dict.otpSentNotice ?? ''}${cooldownHint}`.trim() : undefined;
+  const otpConfig = buildOtpConfigAttr(dict, '/auth/otp', true, options.sent ? activeCooldown : 0);
   return renderShell({
     locale: options.locale,
     title: dict.signupTitle,
@@ -213,17 +266,18 @@ export function renderSignupPage(options: {
     switchHref,
     errorCode: options.errorCode,
     notice,
+    script: options.cspNonce ? buildOtpScript(options.cspNonce) : undefined,
     body: `<form method="post" action="/auth/signup">
       <input type="hidden" name="csrf" value="${escapeHtml(options.csrfToken)}" />
       <input type="hidden" name="next" value="${nextEsc}" />
       <label for="inviteCode">${escapeHtml(dict.inviteCodeLabel)}</label>
-      <input id="inviteCode" name="inviteCode" type="text" autocomplete="off" value="${escapeHtml(options.prefill?.inviteCode ?? '')}" required />
+      <input id="inviteCode" name="inviteCode" type="text" autocomplete="off" maxlength="64" value="${escapeHtml(options.prefill?.inviteCode ?? '')}" required />
       <label for="displayName">${escapeHtml(dict.displayNameLabel)}</label>
       <input id="displayName" name="displayName" type="text" autocomplete="name" maxlength="64" value="${escapeHtml(options.prefill?.displayName ?? '')}" required />
       <label for="email">${escapeHtml(dict.emailLabel)}</label>
       <div class="row">
         <input id="email" name="email" type="email" autocomplete="email" value="${escapeHtml(options.prefill?.email ?? '')}" required />
-        <button class="secondary" type="submit" formaction="/auth/otp" formnovalidate>${escapeHtml(dict.sendOtpButton)}</button>
+        <button id="send-otp-btn" class="secondary" type="submit" formaction="/auth/otp" formnovalidate data-otp-config="${otpConfig}">${escapeHtml(dict.sendOtpButton)}</button>
       </div>
       <label for="otpCode">${escapeHtml(dict.otpLabel)}</label>
       <input id="otpCode" name="otpCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required />
@@ -242,16 +296,19 @@ export function renderResetPage(options: {
   errorCode?: string;
   sent?: boolean;
   cooldownSec?: number;
+  cspNonce?: string;
   prefillEmail?: string;
 }): string {
   const dict = DICTS[options.locale];
   const nextEsc = escapeHtml(options.nextPath);
   const switchHref = `/auth/reset?lang=${dict.switchLocaleValue}&next=${encodeURIComponent(options.nextPath)}`;
   const loginHref = `/auth/login?lang=${options.locale}&next=${encodeURIComponent(options.nextPath)}`;
-  const cooldownHint = options.cooldownSec && options.cooldownSec > 0 && dict.otpCooldownHint
-    ? ` ${dict.otpCooldownHint.replace('{sec}', String(options.cooldownSec))}`
+  const activeCooldown = options.cooldownSec && options.cooldownSec > 0 ? Math.min(300, Math.ceil(options.cooldownSec)) : 0;
+  const cooldownHint = activeCooldown > 0 && dict.otpCooldownHint
+    ? ` ${dict.otpCooldownHint.replace('{sec}', String(activeCooldown))}`
     : '';
   const notice = options.sent ? `${dict.otpSentNotice ?? ''}${cooldownHint}`.trim() : undefined;
+  const otpConfig = buildOtpConfigAttr(dict, '/auth/reset/otp', false, options.sent ? activeCooldown : 0);
   return renderShell({
     locale: options.locale,
     title: dict.resetTitle ?? 'Reset password',
@@ -260,13 +317,14 @@ export function renderResetPage(options: {
     switchHref,
     errorCode: options.errorCode,
     notice,
+    script: options.cspNonce ? buildOtpScript(options.cspNonce) : undefined,
     body: `<form method="post" action="/auth/reset">
       <input type="hidden" name="csrf" value="${escapeHtml(options.csrfToken)}" />
       <input type="hidden" name="next" value="${nextEsc}" />
       <label for="email">${escapeHtml(dict.emailLabel)}</label>
       <div class="row">
         <input id="email" name="email" type="email" autocomplete="email" value="${escapeHtml(options.prefillEmail ?? '')}" required />
-        <button class="secondary" type="submit" formaction="/auth/reset/otp" formnovalidate>${escapeHtml(dict.sendOtpButton)}</button>
+        <button id="send-otp-btn" class="secondary" type="submit" formaction="/auth/reset/otp" formnovalidate data-otp-config="${otpConfig}">${escapeHtml(dict.sendOtpButton)}</button>
       </div>
       <label for="otpCode">${escapeHtml(dict.otpLabel)}</label>
       <input id="otpCode" name="otpCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required />

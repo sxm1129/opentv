@@ -401,7 +401,21 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
       });
       await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 15_000 });
 
+      const hiddenExperimentalPeer: Partial<Record<'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR', 'ja-JP' | 'ko-KR'>> = {
+        'ja-JP': 'ko-KR',
+        'ko-KR': 'ja-JP',
+      };
       const switchThemeAndLocale = async (locale: 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR', theme: 'light' | 'dark') => {
+        const peer = hiddenExperimentalPeer[locale];
+        if (peer) {
+          // Experimental locales are excluded from the default selector unless pre-selected.
+          await page.goto(`${baseUrl}/settings/appearance?lang=${locale}`, {
+            waitUntil: 'domcontentloaded',
+            timeout: 20_000,
+          });
+          await page.waitForSelector('[data-testid="settings-modal"]', { timeout: 15_000 });
+        }
+
         await page.click('[data-testid="settings-nav-appearance"]');
         await page.waitForSelector(`[data-testid="settings-theme-${theme}"]`, { timeout: 5_000 });
         await page.click(`[data-testid="settings-theme-${theme}"]`);
@@ -411,7 +425,13 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
         await page.click('[data-testid="settings-language-select"]');
         const optionSel = `[data-testid="settings-language-select-option-${locale}"]`;
         await page.waitForSelector(optionSel, { timeout: 5_000 });
-        await page.click(optionSel);
+        if (peer) {
+          assert.equal(await page.$(`[data-testid="settings-language-select-option-${peer}"]`), null);
+          await page.keyboard.press('Escape');
+          await page.waitForSelector(optionSel, { hidden: true, timeout: 5_000 });
+        } else {
+          await page.click(optionSel);
+        }
 
         await page.click('[data-testid="settings-nav-local-h3"]');
         await page.waitForSelector('[data-testid="local-h3-summary"]', { timeout: 15_000 });
@@ -565,6 +585,16 @@ describe('OPEND-7329 & OPEND-7330: Settings nav empty state & Local H3 i18n', ()
       // Live doctor report on host machine (zh-CN light & en-US dark)
       await runCase('zh-CN', 'light');
       await runCase('en-US', 'dark');
+      // Experimental locales are excluded from the default selector unless pre-selected.
+      await page.click('[data-testid="settings-nav-general"]');
+      await page.waitForSelector('[data-testid="settings-language-select"]', { timeout: 5_000 });
+      await page.click('[data-testid="settings-language-select"]');
+      await page.waitForSelector('[data-testid="settings-language-select-option-en-US"]', { timeout: 5_000 });
+      assert.ok(await page.$('[data-testid="settings-language-select-option-zh-CN"]'));
+      assert.equal(await page.$('[data-testid="settings-language-select-option-ja-JP"]'), null);
+      assert.equal(await page.$('[data-testid="settings-language-select-option-ko-KR"]'), null);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('[data-testid="settings-language-select-option-en-US"]', { hidden: true, timeout: 5_000 });
       // Settings navigation and H3 use English until their translations are available.
       await runCase('ja-JP', 'light');
       await runCase('ko-KR', 'dark');

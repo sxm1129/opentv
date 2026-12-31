@@ -12,6 +12,9 @@ import {
 import type { Locale } from './locale.ts';
 export type { Locale } from './locale.ts';
 
+export const ALL_LOCALES = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'] as const satisfies readonly Locale[];
+export const PUBLIC_LOCALES = ['zh-CN', 'en-US'] as const satisfies readonly Locale[];
+
 const en = { ...enBase, canvasDraft: enCanvasDraft, seedanceBanner: enSeedanceBanner };
 const zh = { ...zhBase, canvasDraft: zhCanvasDraft, seedanceBanner: zhSeedanceBanner };
 export type TranslationDict = typeof zh;

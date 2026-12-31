@@ -41,6 +41,7 @@ import { useSkillsStore } from '../../store/useSkillsStore';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import slashSkillsCss from './slash-skills.css?inline';
 import { useI18n } from '../../store/useI18n';
+import { getCloudOnboardingCopy } from '../../i18n/cloud-onboarding';
 import { createHomeDraftTracking } from '../../tracking/homeDraft';
 import { trackDraftEdited, trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
@@ -75,6 +76,7 @@ export function HomeView() {
   const isViewer = useIsCloudViewer();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
+  const sampleCopy = getCloudOnboardingCopy(locale);
   const isZh = locale === 'zh-CN'; const maasOnly = useAppStore(isMaasOnly);
   const defaultAspectRatio = useAppStore((s) => s.defaultAspectRatio);
   const { projects, busy, setCreating, openingCaseId, setOpeningCaseId, handleQuickNew } = useProjectActions();
@@ -771,6 +773,15 @@ export function HomeView() {
     }
   };
 
+  const handleCreateSample = async () => {
+    if (busy || isViewer) return;
+    setCreating(true);
+    try {
+      const created = await createProject({ name: sampleCopy.sampleTitle, kind: 'short-drama', aspectRatio: '9:16', description: sampleCopy.samplePrompt, initialPrompt: sampleCopy.samplePrompt, starterDagPrompt: sampleCopy.samplePrompt, launchAgent: false });
+      void navigate(buildWorkspacePath(created.id, 'canvas', useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id));
+    } catch (err) { pushToast(err instanceof Error ? err.message : 'Failed to launch project', 'error'); } finally { setCreating(false); }
+  };
+
   return (
     <div className="otv-home-view" data-testid="home-view">
       <section className="otv-home-hero-grid" data-projects={projects.length} aria-label={t.app.home}>
@@ -1351,6 +1362,15 @@ export function HomeView() {
               {t.cloud.composerDisabledAgentHint}
             </p>
           ) : null}
+          {isCloudDomMarker() && !isViewer && projects.length === 0 && (
+            <div className="otv-home-sample-cta" style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-8)', marginTop: 'var(--od-space-8)', flexWrap: 'wrap' }}>
+              <Button type="button" size="sm" variant="secondary" disabled={busy} title={sampleCopy.sampleHint} data-testid="cloud-sample-project-btn" onClick={() => void handleCreateSample()}>
+                <RiMagicLine size={13} aria-hidden="true" />
+                <span>{sampleCopy.sampleCta}</span>
+              </Button>
+              <span className="otv-muted" style={{ fontSize: 'var(--od-text-xs)' }}>{sampleCopy.sampleHint}</span>
+            </div>
+          )}
 
           <HomeExamples prompt={prompt} inputRef={composerInputRef} example={example} busy={busy || isViewer} />
         </div>

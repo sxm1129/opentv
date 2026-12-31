@@ -1297,12 +1297,15 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     await page.setViewport({ width: 1320, height: 800 });
     await page.evaluateOnNewDocument(() => localStorage.setItem('opentv.locale', 'en-US'));
     await page.goto(url + buildWorkspacePath(project.id, 'canvas', canvas.id), { waitUntil: 'domcontentloaded' });
-    const jobs = '.otv-subbar-jobs-pill';
+    const castLock = '[data-testid="cast-lock-badge"]';
+    const jobs = '.otv-subbar-jobs-pill:not([data-testid="cast-lock-badge"])';
     const moreBtn = '[data-testid="canvas-subbar-more-btn"]';
     const tip = '.otv-icon-tooltip:popover-open';
-    await page.waitForSelector(jobs, { visible: true });
+    const castAria = 'Cast & Consistency Bible (Unlocked, 0 entities)';
+    await Promise.all([page.waitForSelector(castLock, { visible: true }), page.waitForSelector(jobs, { visible: true })]);
     for (const [selector, label] of [
       ['.otv-row1-right [data-odui-component="icon-button"]', 'Feedback'],
+      [castLock, castAria],
       ['.otv-subbar-sync-pill', 'Synced'],
       [jobs, 'Activity'],
       ['.otv-row1-right [data-odui-component="avatar"]', 'Account menu'],
@@ -1323,6 +1326,9 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
     assert.ok(await page.$(moreBtn));
 
     await page.setViewport({ width: 1321, height: 800 });
+    await page.hover(castLock);
+    assert.deepEqual(await page.$eval(castLock, el => [(el as HTMLElement).innerText, el.getAttribute('title')]), ['Cast & Lock', castAria]);
+    assert.equal(await page.$(tip), null);
     await page.hover(jobs);
     assert.equal(await page.$eval(jobs, el => (el as HTMLElement).innerText), 'Activity');
     // Native titles are suppressed immediately while a delegated tooltip is pending.
@@ -1749,18 +1755,10 @@ describe('OpenDesign TV History Router & SPA Fallback Tests', () => {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 10_000 });
 
-      // Usage remains directly routable, but only Pricing belongs in the billing navigation.
+      // Academy/Challenge stay hidden until communityContentReady; Usage is direct-only and Pricing stays visible.
       assert.equal(await page.$('.otv-sidebar-footer a[href="/usage"]'), null);
-      for (const restoredTestId of [
-        'nav-academy',
-        'nav-challenge',
-        'nav-pricing',
-      ]) {
-        assert.ok(
-          await page.$(`[data-testid="${restoredTestId}"]`),
-          `Expected ${restoredTestId} to be present`,
-        );
-      }
+      for (const id of ['nav-academy', 'nav-challenge']) assert.equal(await page.$(`[data-testid="${id}"]`), null, id);
+      assert.ok(await page.$('[data-testid="nav-pricing"]'), 'Expected nav-pricing to be present');
       await page.click('[data-testid="sidebar-user-btn"]');
       await page.waitForSelector('[data-testid="sidebar-settings-btn"]', { timeout: 10_000 });
       assert.ok(

@@ -121,14 +121,37 @@ test('the community entry follows the UI language in the top bar, help and setti
   await checkChat('.otv-modal', 'discord');
 
   await page.goto(url + '/settings/general', { waitUntil: 'domcontentloaded' });
-  for (const [locale, platform] of [['ja-JP', 'discord'], ['ko-KR', 'discord'], ['zh-CN', 'feishu']] as const) {
+  await page.waitForSelector('[data-testid="settings-language-select"]');
+  await page.click('[data-testid="settings-language-select"]');
+  await page.waitForSelector('[data-testid="settings-language-select-option-en-US"]');
+  assert.ok(await page.$('[data-testid="settings-language-select-option-zh-CN"]'));
+  assert.equal(await page.$('[data-testid="settings-language-select-option-ja-JP"]'), null);
+  assert.equal(await page.$('[data-testid="settings-language-select-option-ko-KR"]'), null);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('[data-testid="settings-language-select-option-en-US"]', { hidden: true });
+
+  for (const [locale, platform, hiddenPeer] of [
+    ['ja-JP', 'discord', 'ko-KR'],
+    ['ko-KR', 'discord', 'ja-JP'],
+  ] as const) {
+    await page.goto(url + '/settings/general?lang=' + locale, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="settings-language-select"]');
     await page.click('[data-testid="settings-language-select"]');
-    const option = '[data-testid="settings-language-select-option-' + locale + '"]';
-    await page.waitForSelector(option);
-    await page.click(option);
+    await page.waitForSelector('[data-testid="settings-language-select-option-' + locale + '"]');
+    assert.equal(await page.$('[data-testid="settings-language-select-option-' + hiddenPeer + '"]'), null);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-testid="settings-language-select-option-' + locale + '"]', { hidden: true });
     await page.click('[data-testid="settings-nav-help"]');
     await checkChat('.otv-sc', platform);
     await page.click('[data-testid="settings-nav-general"]');
   }
+
+  await page.waitForSelector('[data-testid="settings-language-select"]');
+  await page.click('[data-testid="settings-language-select"]');
+  const zhOption = '[data-testid="settings-language-select-option-zh-CN"]';
+  await page.waitForSelector(zhOption);
+  await page.click(zhOption);
+  await page.click('[data-testid="settings-nav-help"]');
+  await checkChat('.otv-sc', 'feishu');
+  await page.click('[data-testid="settings-nav-general"]');
 });

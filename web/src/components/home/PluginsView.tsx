@@ -98,6 +98,10 @@ export function PluginsView() {
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN';
+  const cloudMode = isCloudDomMarker();
+  const communityContentReady = useAppStore(
+    (s) => s.runtimeConfig.featureFlags.communityContentReady === true,
+  );
   const openModal = useAppStore((s) => s.openModal);
   const importProjectZip = useAppStore((s) => s.importProjectZip);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -242,7 +246,7 @@ export function PluginsView() {
                 </span>
               </div>
               <div className="otv-plugins-ext-desc">
-                {isCloudDomMarker()
+                {cloudMode
                   ? cloudCopy(locale).pluginsCloudDesc
                   : isZh
                     ? '挂载任意本地目录实时双向同步画布与素材，或导入单文件 .opendesign-tv.zip 项目包。'
@@ -252,7 +256,7 @@ export function PluginsView() {
           </div>
 
           <div className="otv-plugins-ext-actions">
-            {!isCloudDomMarker() && (
+            {!cloudMode && (
               <Button
                 type="button"
                 variant="primary"
@@ -294,21 +298,23 @@ export function PluginsView() {
           </div>
         </div>
 
-        <div className="otv-plugins-upcoming">
-          <span className="otv-plugins-upcoming-label">
-            {isZh ? '即将支持' : 'Coming soon'}
-          </span>
-          {UPCOMING_IMPORTERS.map((item, idx) => {
-            const Icon = item.icon;
-            return (
-              <span key={item.id} className="otv-plugins-upcoming-item">
-                {idx > 0 && <span className="otv-plugins-upcoming-dot" aria-hidden="true" />}
-                <Icon size={12} aria-hidden="true" />
-                <span>{isZh ? item.titleZh : item.titleEn}</span>
-              </span>
-            );
-          })}
-        </div>
+        {communityContentReady && !cloudMode && (
+          <div className="otv-plugins-upcoming">
+            <span className="otv-plugins-upcoming-label">
+              {isZh ? '即将支持' : 'Coming soon'}
+            </span>
+            {UPCOMING_IMPORTERS.map((item, idx) => {
+              const Icon = item.icon;
+              return (
+                <span key={item.id} className="otv-plugins-upcoming-item">
+                  {idx > 0 && <span className="otv-plugins-upcoming-dot" aria-hidden="true" />}
+                  <Icon size={12} aria-hidden="true" />
+                  <span>{isZh ? item.titleZh : item.titleEn}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

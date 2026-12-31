@@ -96,6 +96,7 @@
 }
 
 .otv-subbar-sync-error-btn,
+.otv-subbar-cast-pill,
 .otv-subbar-jobs-pill {
   height: var(--od-control-sm);
   padding: 0 var(--od-space-10);
@@ -107,12 +108,14 @@
   white-space: nowrap;
 }
 
+.otv-subbar-cast-pill.otv-subbar-cast-idle,
 .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
   background: transparent;
   border-color: transparent;
   color: var(--otv-text-2);
 }
 
+.otv-subbar-cast-pill.otv-subbar-cast-idle:hover,
 .otv-subbar-jobs-pill.otv-subbar-jobs-idle:hover {
   background: var(--otv-hover);
   color: var(--otv-text-1);
@@ -181,6 +184,7 @@
     display: none;
   }
   .otv-subbar-sync-pill,
+  .otv-subbar-cast-pill.otv-subbar-cast-idle,
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
     width: var(--od-control-sm);
     min-width: var(--od-control-sm);
@@ -189,6 +193,7 @@
     gap: 0;
     justify-content: center;
   }
+  .otv-subbar-cast-pill,
   .otv-subbar-jobs-pill {
     padding: 0 var(--od-space-8);
     gap: var(--od-space-4);
@@ -249,6 +254,7 @@
   .otv-brand-emblem {
     display: none;
   }
+  .otv-subbar-cast-pill.otv-subbar-cast-idle,
   .otv-subbar-jobs-pill.otv-subbar-jobs-idle {
     display: none;
   }

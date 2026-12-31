@@ -355,21 +355,125 @@ function getEncoderListing(ffmpeg: string): Promise<string> {
   return probe;
 }
 
-async function probeVideoEncoder(ffmpeg: string): Promise<string> {
-  const stdout = await getEncoderListing(ffmpeg);
-  if (/\blibx264\b/.test(stdout)) return 'libx264';
-  if (/\blibopenh264\b/.test(stdout)) return 'libopenh264';
+export interface VideoEncoderOptions {
+  platform?: NodeJS.Platform;
+  hwaccel?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  bitrateKbps?: number;
+}
+
+const HW_ENCODER_PRIORITY: Partial<Record<NodeJS.Platform, readonly string[]>> = {
+  darwin: ['h264_videotoolbox'],
+  win32: ['h264_nvenc', 'h264_mf'],
+  linux: ['h264_nvenc', 'h264_vaapi'],
+};
+
+const HARDWARE_VIDEO_ENCODERS = new Set(['h264_videotoolbox', 'h264_nvenc', 'h264_mf', 'h264_vaapi']);
+
+function computeVideoBitrate(width: number, height: number, fps: number, bitrateKbps?: number): number {
+  if (typeof bitrateKbps === 'number' && Number.isFinite(bitrateKbps) && bitrateKbps > 0) {
+    return Math.min(50_000_000, Math.max(500_000, Math.round(bitrateKbps * 1000)));
+  }
+  return Math.min(50_000_000, Math.max(500_000, Math.round(width * height * fps * 0.15)));
+}
+
+function normalizeHwaccelMode(raw?: string): 'off' | 'auto' {
+  const mode = (raw ?? '0').trim().toLowerCase();
+  return mode === '1' || mode === 'auto' || mode === 'true' || mode === 'on' ? 'auto' : 'off';
+}
+
+export function isHardwareVideoEncoderArgs(encoderArgs: readonly string[]): boolean {
+  const codecIdx = encoderArgs.indexOf('-c:v');
+  const codec = codecIdx >= 0 ? encoderArgs[codecIdx + 1] : undefined;
+  return codec !== undefined && HARDWARE_VIDEO_ENCODERS.has(codec);
+}
+
+export function resolveHardwareEncoderArgs(
+  encoders: string,
+  opts: VideoEncoderOptions = {},
+): string[] | null {
+  const rawMode = opts.hwaccel ?? opts.env?.OPENTV_FFMPEG_HWACCEL ?? '0';
+  if (normalizeHwaccelMode(rawMode) !== 'auto') return null;
+  const candidates = HW_ENCODER_PRIORITY[opts.platform ?? process.platform] ?? [];
+  const bitrate = typeof opts.bitrateKbps === 'number' && Number.isFinite(opts.bitrateKbps) && opts.bitrateKbps > 0
+    ? Math.min(50_000_000, Math.max(500_000, Math.round(opts.bitrateKbps * 1000)))
+    : 5_000_000;
+  for (const encoder of candidates) {
+    if (new RegExp(`\\b${encoder}\\b`).test(encoders)) {
+      return ['-c:v', encoder, '-b:v', String(bitrate)];
+    }
+  }
+  return null;
+}
+
+function softwareEncoderArgsFromListing(
+  encoders: string,
+  width: number,
+  height: number,
+  fps: number,
+  bitrateKbps?: number,
+): string[] {
+  if (/\blibx264\b/.test(encoders)) return ['-c:v', 'libx264', '-preset', 'fast', '-crf', '20'];
+  if (/\blibopenh264\b/.test(encoders)) {
+    return ['-c:v', 'libopenh264', '-b:v', String(computeVideoBitrate(width, height, fps, bitrateKbps))];
+  }
   throw new Error('FFmpeg needs libopenh264 or libx264 to export H.264 video');
 }
 
-export async function videoEncoderArgs(ffmpeg: string, width: number, height: number, fps: number): Promise<string[]> {
+export async function videoEncoderArgs(
+  ffmpeg: string,
+  width: number,
+  height: number,
+  fps: number,
+  opts?: VideoEncoderOptions,
+): Promise<string[]> {
   if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) || !Number.isFinite(fps) || fps <= 0) {
     throw new Error('Expected positive integer width and height and a positive finite frame rate');
   }
-  const encoder = await probeVideoEncoder(ffmpeg);
-  if (encoder === 'libx264') return ['-c:v', encoder, '-preset', 'fast', '-crf', '20'];
-  const bitrate = Math.min(50_000_000, Math.max(500_000, Math.round(width * height * fps * 0.15)));
-  return ['-c:v', encoder, '-b:v', String(bitrate)];
+  const listing = await getEncoderListing(ffmpeg);
+  const hwArgs = resolveHardwareEncoderArgs(listing, {
+    platform: opts?.platform,
+    hwaccel: opts?.hwaccel,
+    env: opts?.env,
+    bitrateKbps: opts?.bitrateKbps ?? computeVideoBitrate(width, height, fps) / 1000,
+  });
+  if (hwArgs) return hwArgs;
+  return softwareEncoderArgsFromListing(listing, width, height, fps, opts?.bitrateKbps);
+}
+
+export async function runFfmpegWithVideoEncoderFallback(
+  ffmpeg: string,
+  buildArgs: (encoderArgs: string[]) => string[],
+  encoderArgs: string[],
+  fallbackOpts: {
+    width: number;
+    height: number;
+    fps: number;
+    bitrateKbps?: number;
+    signal?: AbortSignal;
+    timeout?: number;
+    cwd?: string;
+  },
+  runner: (ffmpegBin: string, args: string[], timeout?: number, signal?: AbortSignal, cwd?: string) => Promise<string> = runFfmpeg,
+  getSoftwareEncoderArgs?: () => Promise<string[]>,
+): Promise<{ stdout: string; encoderArgs: string[]; usedSoftwareFallback: boolean }> {
+  fallbackOpts.signal?.throwIfAborted();
+  try {
+    const stdout = await runner(ffmpeg, buildArgs(encoderArgs), fallbackOpts.timeout, fallbackOpts.signal, fallbackOpts.cwd);
+    return { stdout, encoderArgs, usedSoftwareFallback: false };
+  } catch (error) {
+    fallbackOpts.signal?.throwIfAborted();
+    if (!isHardwareVideoEncoderArgs(encoderArgs)) throw error;
+    const softwareArgs = getSoftwareEncoderArgs
+      ? await getSoftwareEncoderArgs()
+      : await videoEncoderArgs(ffmpeg, fallbackOpts.width, fallbackOpts.height, fallbackOpts.fps, {
+          hwaccel: '0',
+          bitrateKbps: fallbackOpts.bitrateKbps,
+        });
+    fallbackOpts.signal?.throwIfAborted();
+    const stdout = await runner(ffmpeg, buildArgs(softwareArgs), fallbackOpts.timeout, fallbackOpts.signal, fallbackOpts.cwd);
+    return { stdout, encoderArgs: softwareArgs, usedSoftwareFallback: true };
+  }
 }
 
 // Older libass builds cannot wrap CJK text without spaces. Balance the
@@ -1351,7 +1455,8 @@ export async function extractShotAssets(
   }
 
   const dimensions = await probeMedia(absVideo, signal, FFMPEG_FORMAT_WHITELISTS.video);
-  const encoder = await videoEncoderArgs(ffmpeg, dimensions.width, dimensions.height, dimensions.fps ?? 24);
+  const clipFps = dimensions.fps ?? 24;
+  let encoder = await videoEncoderArgs(ffmpeg, dimensions.width, dimensions.height, clipFps);
   const extractedShots: ExtractedRemakeShotAsset[] = [];
   for (const shot of shots) {
     signal?.throwIfAborted();
@@ -1379,18 +1484,19 @@ export async function extractShotAssets(
     }
 
     // 2. Per-shot trimmed MP4 clip for synchronized side-by-side audition.
-    const clipArgs = [
-      '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(Math.max(0, shot.startSec)), '-i', absVideo,
-      '-t', String(shotDur), '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-      ...encoder, '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-    ];
-    if (hasAudio) {
-      clipArgs.push('-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
-    } else {
-      clipArgs.push('-an');
-    }
-    clipArgs.push(clipPath);
-    await runFfmpeg(ffmpeg, clipArgs, undefined, signal);
+    const clipResult = await runFfmpegWithVideoEncoderFallback(
+      ffmpeg,
+      (activeEncoder) => [
+        '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(Math.max(0, shot.startSec)), '-i', absVideo,
+        '-t', String(shotDur), '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        ...activeEncoder, '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+        ...(hasAudio ? ['-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2'] : ['-an']),
+        clipPath,
+      ],
+      encoder,
+      { width: dimensions.width, height: dimensions.height, fps: clipFps, signal },
+    );
+    if (clipResult.usedSoftwareFallback) encoder = clipResult.encoderArgs;
 
     // 3. Per-shot audio slice (.mp3 when libmp3lame is available, else AAC .m4a) for hover preview.
     const audioPath = hasAudio

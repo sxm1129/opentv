@@ -37,5 +37,10 @@
   "resetSuccessNotice": "Password updated. Please sign in with your new password.",
   "errorWeakPassword": "Password must be between 10 and 256 characters.",
   "errorRateLimited": "Too many attempts. Please try again later.",
-  "otpCooldownHint": "Wait about {sec}s before resending."
+  "otpCooldownHint": "Wait about {sec}s before resending.",
+  "errorInvalidEmail": "Please enter a valid email address.",
+  "otpSending": "Sending...",
+  "otpCountdownLabel": "Resend ({sec}s)",
+  "otpEmailRequired": "Please enter your email address first.",
+  "otpInviteRequired": "Please enter your invitation code first."
 }

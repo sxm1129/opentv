@@ -131,6 +131,7 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
 
   const cloudMode = isCloudDomMarker();
   const cloudCaps = useCloudSession((s) => s.session?.capabilities);
+  const communityContentReady = useAppStore((s) => s.runtimeConfig.featureFlags.communityContentReady === true);
   const mainNav: Array<{ id: HomeTab; label: string; icon: typeof RiEditBoxLine }> = [
     { id: 'home', label: t.app.home, icon: RiEditBoxLine },
     ...(!cloudMode || cloudCaps?.remake === true ? [{ id: 'remake' as HomeTab, label: t.app.adaptDrama, icon: RiFilmLine }] : []),
@@ -144,8 +145,12 @@ export function HomeShell({ hostChrome: hostChromeProp }: { hostChrome?: boolean
   const communityNav: Array<{ id: HomeTab; label: string; icon: typeof RiBookOpenLine }> = [
     { id: 'featured', label: t.app.featured, icon: RiSparkling2Line },
     { id: 'skills', label: t.app.skills, icon: RiStackLine },
-    { id: 'academy', label: t.app.academy, icon: RiBookOpenLine },
-    { id: 'challenge', label: t.app.challenge, icon: RiAwardLine },
+    ...(communityContentReady
+      ? [
+          { id: 'academy' as HomeTab, label: t.app.academy, icon: RiBookOpenLine },
+          { id: 'challenge' as HomeTab, label: t.app.challenge, icon: RiAwardLine },
+        ]
+      : []),
   ];
 
   const isZh = locale === 'zh-CN';

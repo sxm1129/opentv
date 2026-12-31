@@ -37,5 +37,10 @@
   "resetSuccessNotice": "密码已更新，请使用新密码登录。",
   "errorWeakPassword": "密码长度须在 10 到 256 个字符之间。",
   "errorRateLimited": "尝试过于频繁，请稍后再试。",
-  "otpCooldownHint": "约 {sec} 秒后可重新发送。"
+  "otpCooldownHint": "约 {sec} 秒后可重新发送。",
+  "errorInvalidEmail": "请输入有效的电子邮箱。",
+  "otpSending": "发送中...",
+  "otpCountdownLabel": "重发 ({sec}s)",
+  "otpEmailRequired": "请先填写电子邮箱。",
+  "otpInviteRequired": "请先填写邀请码。"
 }
