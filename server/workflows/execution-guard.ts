@@ -41,6 +41,7 @@ export class ExecutionRevision {
   private enqueue<T>(fn: (revision?: string) => Promise<T>): Promise<T> {
     if (this.expected === undefined) return fn();
     const task = this.queue.then(() => fn(this.expected));
+    // fail-open: caller awaits task directly; swallow here so a failed mutation never wedges the serial revision queue.
     this.queue = task.then(() => {}, () => {});
     return task;
   }

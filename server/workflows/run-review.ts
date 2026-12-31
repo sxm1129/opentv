@@ -97,7 +97,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
       rows[i].state = 'reuse';
       verified.set(node.id, input);
     } catch {
-      // A missing or damaged prior result must be regenerated.
+      // fail-open: a missing or damaged prior result must be regenerated.
     }
   }
   const byId = new Map(rows.map(row => [row.id, row]));

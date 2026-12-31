@@ -1,13 +1,11 @@
 import { toAssetRef } from '../projects/asset-paths.ts';
 import type { NodeModelBindingInput, NodeModelBindingResult, WorkflowImageInput } from '../providers/store.ts';
 import { GenerationTrace } from '../generation-tracking.ts';
-import { localizeTemplateInputs } from './template-inputs.ts';
 import { BRAND } from '../../shared/brand.ts';
-import { resolveInputAsset, unresolvedInputReason, type ProjectAccess } from '../projects/source-access.ts';
+import { resolveInputAsset, type ProjectAccess } from '../projects/source-access.ts';
 import { captureRunInputs, fingerprint as reviewFingerprint, takeFingerprints } from './run-review.ts';
 import type { RunChoice } from '../../shared/run-review.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { type ExpectedVideoSpecs, type VideoSpec, parseWorkflowScope } from '../../shared/workflow-scope.ts';
@@ -22,32 +20,24 @@ import { outstandingVideoOrder, recoveringJobId, resolveUpstreamAiapbotVideoOrde
 import { recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { adoptImageOrderOwner, canUseImageTail, persistImageOrder, prepareImageOrderGuard, recoverProjectImageOrder, resolveBatchImageOrder, type ImageOrderPlan } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts'; import { withCloudNodeLease } from './cloud-lease.ts'; import { currentCloudBillingOpId, PreDispatchBillingError } from '../providers/cloud-billing.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
-import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
-import { canonicalizeVideoMode } from '../../shared/model-capabilities.ts';
-import { getAllSelectedPresetIds, hasDelimitedPresetSnippet } from '../../shared/node-presets.ts';
+import { markDownstreamStale } from '../../shared/canvas-graph.ts';
 import { computeEstimatedCostUsd } from '../../shared/model-presets.ts';
 import {
   applyNodeOverrides,
   audioGenerationPrompt,
-  connectedImageAssets,
   formatWorkflowValidationIssue,
   lipsyncInputConflict,
   NodeValidationError,
   normalizeAudioMode,
-  normalizeImageMode, normalizeVideoMode,
   resolveCanvasVideoMode,
-  resolveFirstLastFrameEntries,
-  upstreamTextParts,
   validateResolvedNodeInputs,
 } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
   AssetRef,
   CanvasDocument,
-  CanvasEdge,
   CanvasNode,
   CanvasNodeData,
-  MaterialPreset,
   NodeStatus,
   NodeTake,
   ProjectMetadata,
@@ -72,7 +62,7 @@ import {
   type MediaProbeResult,
 } from '../media/ffmpeg.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
-import { assertValidMediaInputs, type MediaInputCheckItem } from '../media/validate-media.ts';
+import { assertValidMediaInputs } from '../media/validate-media.ts';
 import {
   type AudioModelSource,
   prepareAudioModelUpdate,
@@ -92,14 +82,27 @@ import {
   parseShotsFromLlm,
   preserveShotNodeBindings,
   removeDownstreamNodeIds,
-  resolveEditorShots,
   settledIdleStatus,
   type CanvasTransition,
   type CanvasTransitionKind,
   type EditorShot,
   type RevisionFastForwardScope,
 } from './dag-helpers.ts';
+import {
+  collectUpstreamInputs as collectNodeUpstreamInputs,
+  composeNodePrompt,
+  type NodeModelValidationContext,
+} from './executor-media-helpers.ts';
+import {
+  buildModelValidationContext,
+  collectConsumedMediaItemsForValidation,
+  mergeClientCanvasNodesWithActive,
+  planDirectorShotGraph,
+  reconcileStuckCanvasNodes,
+} from './executor-plan-helpers.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+
+export type { NodeModelValidationContext };
 
 export interface ExecutionTrackingContext {
   ctx?: RequestTrackingContext;
@@ -117,21 +120,6 @@ export interface GeneratedMediaOutput {
   filename?: string;
   mimeType?: string;
   url?: string;
-}
-
-export interface NodeModelValidationContext {
-  requireProvider?: boolean;
-  imagePaths?: string[];
-  consistencyImagePaths?: string[];
-  missingImageInput?: boolean;
-  aspectRatio?: AspectRatio;
-  mode?: string;
-  audioTrackKind?: 'voiceover' | 'bgm' | 'sfx';
-  hasFirstFrame?: boolean;
-  hasLastFrame?: boolean;
-  hasReferenceImages?: boolean;
-  hasVideoInput?: boolean;
-  hasAudioInput?: boolean;
 }
 
 export interface ProviderGatewayLike extends AudioModelSource {
@@ -350,7 +338,9 @@ export class WorkflowExecutor {
   private withCanvasWriteQueue<T>(projectId: string, canvasId: string, fn: () => Promise<T>): Promise<T> {
     const key = this.canvasScopeKey(projectId, canvasId);
     const prev = this.canvasWriteQueues.get(key) ?? Promise.resolve();
+    // fail-open: caller awaits next; swallow here so a prior write error never wedges the canvas write queue.
     const next = prev.catch(() => undefined).then(fn);
+    // fail-open: keep queue tail resolved after settling so subsequent writes still run.
     const tail = next.then(() => undefined, () => undefined);
     this.canvasWriteQueues.set(key, tail);
     return next.finally(() => {
@@ -561,36 +551,11 @@ export class WorkflowExecutor {
   }
 
   mergeClientCanvasNodes(existing: CanvasDocument, incomingNodes: CanvasNode[]): CanvasNode[] {
-    const existingById = new Map(existing.nodes.map((n) => [n.id, n]));
-    return incomingNodes.map((incoming) => {
-      const prev = existingById.get(incoming.id);
-      if (!prev) return incoming;
-      const incomingClaimsActive =
-        incoming.data.status === 'running' || incoming.data.status === 'queued';
-      if (incomingClaimsActive && !this.isNodeRunning(existing.projectId, existing.id, incoming.id)) {
-        const recoveredStatus: NodeStatus =
-          prev.data.status === 'running' || prev.data.status === 'queued'
-            ? 'idle'
-            : prev.data.status;
-        return {
-          ...incoming,
-          data: {
-            ...incoming.data,
-            status: recoveredStatus,
-            errorMessage: prev.data.errorMessage,
-            errorCode: prev.data.errorCode,
-            lastJobId: prev.data.lastJobId,
-            ...(prev.data.outputAssets !== undefined ? { outputAssets: prev.data.outputAssets } : {}),
-            ...(prev.data.outputText !== undefined ? { outputText: prev.data.outputText } : {}),
-            ...(prev.data.takeHistory !== undefined ? { takeHistory: prev.data.takeHistory } : {}),
-            ...(prev.data.activeTakeIndex !== undefined ? { activeTakeIndex: prev.data.activeTakeIndex } : {}),
-            ...(prev.data.lastCostUsd !== undefined ? { lastCostUsd: prev.data.lastCostUsd } : {}),
-            ...(prev.data.lastDurationMs !== undefined ? { lastDurationMs: prev.data.lastDurationMs } : {}),
-          },
-        };
-      }
-      return incoming;
-    });
+    return mergeClientCanvasNodesWithActive(
+      existing,
+      incomingNodes,
+      (projectId, canvasId, nodeId) => this.isNodeRunning(projectId, canvasId, nodeId),
+    );
   }
 
   async reconcileCanvasExecutionState(canvas: CanvasDocument): Promise<CanvasDocument> {
@@ -614,46 +579,12 @@ export class WorkflowExecutor {
           canvas.id,
           (latest) => {
             beforeRev = latest.revision;
-            const repairedIds: string[] = [];
-            const nextNodes = latest.nodes.map((n) => {
-              if (
-                !stuckSet.has(n.id) ||
-                (n.data.status !== 'running' && n.data.status !== 'queued') ||
-                this.isNodeRunning(latest.projectId, latest.id, n.id)
-              ) {
-                return n;
-              }
-              repairedIds.push(n.id);
-              const lastJob = n.data.lastJobId ? this.jobs.get(n.data.lastJobId) : undefined;
-              if (lastJob?.status === 'error') {
-                return {
-                  ...n,
-                  data: {
-                    ...n.data,
-                    status: 'error' as NodeStatus,
-                    errorMessage: lastJob.error || lastJob.message || n.data.errorMessage,
-                  },
-                };
-              }
-              if (lastJob?.status === 'completed') {
-                return {
-                  ...n,
-                  data: {
-                    ...n.data,
-                    status: 'completed' as NodeStatus,
-                    errorMessage: undefined,
-                  },
-                };
-              }
-              return {
-                ...n,
-                data: {
-                  ...n.data,
-                  status: settledIdleStatus(n),
-                  errorMessage: undefined,
-                },
-              };
-            });
+            const { nodes: nextNodes, repairedIds } = reconcileStuckCanvasNodes(
+              latest,
+              stuckSet,
+              (projectId, canvasId, nodeId) => this.isNodeRunning(projectId, canvasId, nodeId),
+              (jobId) => this.jobs.get(jobId),
+            );
             if (repairedIds.length === 0) {
               return { patch: {}, meta: [] };
             }
@@ -919,562 +850,24 @@ export class WorkflowExecutor {
     return { canvas: updatedCanvas, staleIds };
   }
 
-  private async resolvePresetSnippets(node: CanvasNode): Promise<string[]> {
-    const ids = getAllSelectedPresetIds(node.data.presets);
-    if (ids.length === 0) return [];
-    const materials = await this.store.listMaterials();
-    const byId = new Map<string, MaterialPreset>(materials.map((m) => [m.id, m]));
-    return ids
-      .map((id) => byId.get(id)?.promptSnippet)
-      .filter((s): s is string => Boolean(s));
-  }
-
-  private async resolveConsistencyContext(
-    project: ProjectMetadata,
-    canvas: CanvasDocument,
-    node: CanvasNode,
-    plannedUpstreamNodeIds?: ReadonlySet<string>,
-    canAccessProject?: ProjectAccess,
-  ): Promise<{
-    promptSnippets: string[];
-    refImagePaths: string[];
-    pathMeta: Map<string, { label: string; relativePath: string }>;
-    missingRef?: boolean;
-    missingMediaItems: MediaInputCheckItem[];
-  }> {
-    const lock = canvas.consistencyLock;
-    const pathMeta = new Map<string, { label: string; relativePath: string }>();
-    if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
-      return { promptSnippets: [], refImagePaths: [], pathMeta, missingMediaItems: [] };
-    }
-
-    const promptSnippets: string[] = [];
-    const refImagePaths: string[] = [];
-    const missingMediaItems: MediaInputCheckItem[] = [];
-    let missingRef = false;
-    const seenPaths = new Set<string>();
-
-    const pushAssetPath = async (relativePath?: string, label?: string, owner = project.id) => {
-      if (!relativePath) return;
-      const displayLabel = label?.trim() || path.basename(relativePath);
-      try {
-        const abs = await resolveInputAsset(this.store, owner, relativePath, canAccessProject);
-        if (!existsSync(abs)) {
-          missingRef = true;
-          missingMediaItems.push({
-            absPath: abs,
-            kind: 'image',
-            label: displayLabel,
-            relativePath,
-            forcedReason: 'missing',
-          });
-        }
-        if (!seenPaths.has(abs)) {
-          seenPaths.add(abs);
-          refImagePaths.push(abs);
-          pathMeta.set(abs, { label: displayLabel, relativePath });
-        }
-      } catch (error) {
-        missingRef = true;
-        missingMediaItems.push({
-          absPath: relativePath,
-          kind: 'image',
-          label: displayLabel,
-          relativePath,
-          forcedReason: unresolvedInputReason(error),
-        });
-      }
-    };
-
-    const materials = await this.store.listMaterials();
-    const materialById = new Map<string, MaterialPreset>(
-      materials.map((m) => [m.id, m]),
-    );
-
-    if (lock.stylePrompt?.trim()) {
-      promptSnippets.push(lock.stylePrompt.trim());
-    }
-    if (lock.styleId && materialById.get(lock.styleId)?.promptSnippet) {
-      promptSnippets.push(materialById.get(lock.styleId)!.promptSnippet);
-    }
-    if (lock.paletteId && materialById.get(lock.paletteId)?.promptSnippet) {
-      promptSnippets.push(materialById.get(lock.paletteId)!.promptSnippet);
-    }
-
-    const entitiesById = new Map(
-      (project.entities ?? []).map((e) => [e.id, e]),
-    );
-    const canvasNodesById = new Map(canvas.nodes.map((n) => [n.id, n]));
-
-    for (const charId of lock.characterIds ?? []) {
-      const entity = entitiesById.get(charId);
-      if (entity) {
-        if (entity.visualPrompt?.trim()) {
-          promptSnippets.push(`${entity.name}: ${entity.visualPrompt.trim()}`);
-        }
-        await pushAssetPath(entity.refAssetPath, entity.name);
-        if (entity.refNodeId) {
-          const refNode = canvasNodesById.get(entity.refNodeId);
-          if (refNode?.type === 'image' && plannedUpstreamNodeIds?.has(refNode.id)) {
-            refImagePaths.push(`__planned_image__:${refNode.id}`);
-            continue;
-          }
-          for (const out of refNode?.data.outputAssets ?? []) {
-            if (out.kind === 'image') {
-              await pushAssetPath(out.relativePath, out.name, out.sourceProjectId);
-            }
-          }
-        }
-        continue;
-      }
-
-      const mat = materialById.get(charId);
-      if (mat?.promptSnippet) {
-        promptSnippets.push(mat.promptSnippet);
-      }
-    }
-
-    return { promptSnippets, refImagePaths, pathMeta, missingRef, missingMediaItems };
-  }
-
-  private async collectUpstreamInputs(
+  private collectUpstreamInputs(
     project: ProjectMetadata,
     canvas: CanvasDocument,
     node: CanvasNode,
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     canAccessProject?: ProjectAccess,
     signal?: AbortSignal,
-  ): Promise<{
-    promptParts: string[];
-    shots: EditorShot[];
-    directImagePaths: string[];
-    missingImageInput: boolean;
-    directFirstFramePath?: string;
-    directLastFramePath?: string;
-    referenceImagePaths: string[];
-    videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string; relativePath?: string; schemeCEligible?: boolean }>;
-    visualClips: Array<{ path: string; durationSec?: number }>;
-    audioTracks: Array<{
-      path: string;
-      role?: 'voiceover' | 'bgm' | 'sfx';
-      startSec?: number;
-      volume?: number;
-    }>;
-    pathMeta: Map<string, { label: string; relativePath: string }>;
-    missingDirectImages: MediaInputCheckItem[];
-    missingConsistencyImages: MediaInputCheckItem[];
-    missingVideos: MediaInputCheckItem[];
-    missingAudios: MediaInputCheckItem[];
-    unreadyUpstreamVideoNodes: Array<{
-      id: string;
-      label: string;
-      status: string;
-      errorMessage?: string;
-    }>;
-  }> {
-    const projectId = project.id;
-    canvas = await localizeTemplateInputs(this.store, project, canvas, node, plannedUpstreamNodeIds, canAccessProject, signal);
-    const byId = new Map(canvas.nodes.map((n) => [n.id, n]));
-    const incomingEntries = canvas.edges
-      .filter((e) => e.target === node.id)
-      .map((edge) => ({ edge, source: byId.get(edge.source) }))
-      .filter((entry): entry is { edge: CanvasEdge; source: CanvasNode } => Boolean(entry.source))
-      .sort((a, b) => {
-        if (node.type === 'image') return canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source);
-        const dy = a.source.position.y - b.source.position.y;
-        if (Math.abs(dy) > 20) return dy;
-        const dx = a.source.position.x - b.source.position.x;
-        if (dx !== 0) return dx;
-        return a.edge.id.localeCompare(b.edge.id);
-      });
-
-    const promptParts = upstreamTextParts(incomingEntries, plannedUpstreamNodeIds);
-    const connectedShots: ScriptShot[] = [];
-    const imageEntries: Array<{ ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
-    let missingImageInput = false;
-    const videoAssets: Array<{ ref: AssetRef; node: CanvasNode; orderIdx: number }> = [];
-    const unreadyUpstreamVideoNodes: Array<{
-      id: string;
-      label: string;
-      status: string;
-      errorMessage?: string;
-    }> = [];
-    const seenUnreadyVideoIds = new Set<string>();
-    const audioAssets: Array<{ ref: AssetRef; node: CanvasNode }> = [];
-    const seenTextNodeIds = new Set<string>();
-    const seenVideoKeys = new Set<string>();
-    const seenAudioKeys = new Set<string>();
-    const plannedImageEntries: Array<{ path: string; ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
-    const plannedVideoPaths: Array<{ path: string; durationSec?: number; orderIdx: number }> = [];
-    const plannedAudioTracks: Array<{
-      path: string;
-      role?: 'voiceover' | 'bgm' | 'sfx';
-      startSec?: number;
-      volume?: number;
-    }> = [];
-
-    for (let entryIdx = 0; entryIdx < incomingEntries.length; entryIdx++) {
-      const { edge, source: up } = incomingEntries[entryIdx];
-      const targetHandle = edge.targetHandle?.trim() || undefined;
-      const willRunUpstream = Boolean(plannedUpstreamNodeIds?.has(up.id));
-
-      if (up.type === 'text' || up.type === 'script' || up.type === 'director') {
-        if (!seenTextNodeIds.has(up.id)) {
-          seenTextNodeIds.add(up.id);
-          if (up.data.scriptShots?.length) {
-            connectedShots.push(...up.data.scriptShots);
-          }
-        }
-      }
-      const imageAssets = connectedImageAssets(up, node.type, targetHandle);
-      if (imageAssets) {
-        if (!willRunUpstream && node.type === 'image') {
-          if ((up.type === 'image' && !up.data.outputAssets?.length) || !imageAssets.some(ref => ref.kind === 'image')) missingImageInput = true;
-        }
-        if (willRunUpstream) {
-          plannedImageEntries.push({
-            path: `__planned_image__:${up.id}`,
-            ref: {
-              id: `__planned_image__:${up.id}`,
-              relativePath: '',
-              kind: 'image',
-              name: up.data.label || up.id,
-              createdAt: '',
-            },
-            targetHandle,
-            orderIdx: entryIdx,
-          });
-        } else {
-          for (const ref of imageAssets) {
-            if (ref.kind === 'image') {
-              imageEntries.push({ ref, targetHandle, orderIdx: entryIdx });
-            }
-          }
-        }
-      }
-      if (up.type === 'video' || up.type === 'editor') {
-        if (willRunUpstream) {
-          const key = `__planned_video__:${up.id}`;
-          if (!seenVideoKeys.has(key)) {
-            seenVideoKeys.add(key);
-            plannedVideoPaths.push({
-              path: key,
-              durationSec: up.data.durationSec,
-              orderIdx: entryIdx,
-            });
-          }
-        } else {
-          const refs = up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? [];
-          const videoRefs = refs.filter((r) => r.kind === 'video');
-          if (
-            node.type === 'editor' &&
-            (videoRefs.length === 0 || up.data.status === 'error') &&
-            !seenUnreadyVideoIds.has(up.id)
-          ) {
-            seenUnreadyVideoIds.add(up.id);
-            unreadyUpstreamVideoNodes.push({
-              id: up.id,
-              label: up.data.label || up.id,
-              status: up.data.status,
-              errorMessage: up.data.errorMessage,
-            });
-          }
-          for (const r of videoRefs) {
-            const key = `${up.id}:${r.id}:${r.relativePath}`;
-            if (!seenVideoKeys.has(key)) {
-              seenVideoKeys.add(key);
-              videoAssets.push({ ref: r, node: up, orderIdx: entryIdx });
-            }
-          }
-        }
-      }
-      if (up.type === 'audio') {
-        if (willRunUpstream) {
-          const key = `__planned_audio__:${up.id}`;
-          if (!seenAudioKeys.has(key)) {
-            seenAudioKeys.add(key);
-            plannedAudioTracks.push({
-              path: key,
-              role: up.data.audioTrackKind ?? 'voiceover',
-            });
-          }
-        } else {
-          const refs = up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? [];
-          for (const r of refs) {
-            if (r.kind === 'audio') {
-              const key = `${up.id}:${r.id}:${r.relativePath}`;
-              if (!seenAudioKeys.has(key)) {
-                seenAudioKeys.add(key);
-                audioAssets.push({ ref: r, node: up });
-              }
-            }
-          }
-        }
-      }
-    }
-
-    const ownOrderBase = incomingEntries.length;
-    for (const ownRef of node.data.inputAssets ?? []) {
-      if (ownRef.kind === 'image') imageEntries.push({ ref: ownRef, orderIdx: ownOrderBase });
-      if (ownRef.kind === 'video') videoAssets.push({ ref: ownRef, node, orderIdx: ownOrderBase });
-      if (ownRef.kind === 'audio') audioAssets.push({ ref: ownRef, node });
-    }
-
-    const pathMeta = new Map<string, { label: string; relativePath: string }>();
-    const rememberMeta = (abs: string, ref: AssetRef) => {
-      if (!pathMeta.has(abs)) {
-        pathMeta.set(abs, {
-          label: ref.name?.trim() || path.basename(ref.relativePath || abs),
-          relativePath: ref.relativePath || path.basename(abs),
-        });
-      }
-    };
-
-    const resolvedImages: Array<{ path: string; ref: AssetRef; targetHandle?: string; orderIdx: number }> = [];
-    const missingDirectImages: MediaInputCheckItem[] = [];
-    for (const entry of imageEntries) {
-      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
-      try {
-        const abs = await resolveInputAsset(
-          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
-        );
-        if (!existsSync(abs)) {
-          missingDirectImages.push({
-            absPath: abs,
-            kind: 'image',
-            label: displayLabel,
-            relativePath: entry.ref.relativePath,
-            forcedReason: 'missing',
-          });
-          continue;
-        }
-        rememberMeta(abs, entry.ref);
-        resolvedImages.push({
-          path: abs,
-          ref: entry.ref,
-          targetHandle: entry.targetHandle,
-          orderIdx: entry.orderIdx,
-        });
-      } catch (error) {
-        missingDirectImages.push({
-          absPath: entry.ref.relativePath,
-          kind: 'image',
-          label: displayLabel,
-          relativePath: entry.ref.relativePath,
-          forcedReason: unresolvedInputReason(error),
-        });
-      }
-    }
-
-    const handleRefImages = resolvedImages.filter((i) => i.targetHandle === 'ref_image');
-    const allDirectImages = [...resolvedImages, ...plannedImageEntries];
-    const { firstFrame, lastFrame } = resolveFirstLastFrameEntries(
-      allDirectImages.map((item) => ({
-        ...item,
-        key: item.path,
-        role: item.ref.role,
-        targetHandle: item.targetHandle,
-      })),
-    );
-
-    const orderedVisualEntries: Array<{ orderIdx: number; path: string; durationSec?: number }> =
-      resolvedImages.map((img) => ({
-        orderIdx: img.orderIdx,
-        path: img.path,
-        durationSec: 3,
-      }));
-
-    const videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string; relativePath?: string; schemeCEligible?: boolean }> = [];
-    const missingVideos: MediaInputCheckItem[] = [];
-    for (const entry of videoAssets) {
-      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
-      try {
-        const abs = await resolveInputAsset(
-          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
-        );
-        if (!existsSync(abs)) {
-          if (node.type === 'video' && normalizeVideoMode(node.data.mode, node.data.model) === 'upscale' && resolveUpstreamAiapbotVideoOrder(project, canvas, node.id, entry.node.id, entry.ref.relativePath)) {
-            videoClipPaths.push({ nodeId: entry.node.id, relativePath: entry.ref.relativePath, path: abs, durationSec: entry.ref.durationSec ?? entry.node.data.durationSec, schemeCEligible: true });
-            continue;
-          }
-          missingVideos.push({ absPath: abs, kind: 'video', label: displayLabel, relativePath: entry.ref.relativePath, forcedReason: 'missing' });
-          continue;
-        }
-        rememberMeta(abs, entry.ref);
-        const clipDuration = entry.ref.durationSec ?? entry.node.data.durationSec;
-        videoClipPaths.push({ nodeId: entry.node.id, relativePath: entry.ref.relativePath, path: abs, durationSec: clipDuration });
-        orderedVisualEntries.push({
-          orderIdx: entry.orderIdx,
-          path: abs,
-          durationSec: clipDuration,
-        });
-      } catch (error) {
-        missingVideos.push({
-          absPath: entry.ref.relativePath,
-          kind: 'video',
-          label: displayLabel,
-          relativePath: entry.ref.relativePath,
-          forcedReason: unresolvedInputReason(error),
-        });
-      }
-    }
-    for (const plannedVid of plannedVideoPaths) {
-      videoClipPaths.push({
-        path: plannedVid.path,
-        durationSec: plannedVid.durationSec,
-      });
-      orderedVisualEntries.push(plannedVid);
-    }
-
-    orderedVisualEntries.sort((a, b) => a.orderIdx - b.orderIdx);
-    const visualClips = orderedVisualEntries.map(({ path: clipPath, durationSec }) => ({
-      path: clipPath,
-      durationSec,
-    }));
-
-    const clipsForTiming =
-      visualClips.length > 0
-        ? visualClips
-        : videoClipPaths.length > 0
-          ? videoClipPaths
-          : resolvedImages.map((i) => ({ path: i.path, durationSec: 3 }));
-
-    const clipNodeIds = orderedVisualEntries.map(({ orderIdx }) => incomingEntries[orderIdx]?.source.id);
-    const omittedAudio = new Set<string>();
-    let shots: EditorShot[] = connectedShots;
-    if (node.id === 'adapt-editor') {
-      // Validate the full adaptation script before narrowing it to the preview.
-      const script = connectedShots.length ? connectedShots : byId.get('adapt-script')?.data.scriptShots ?? [];
-      const present = new Set(clipNodeIds);
-      const missing = script.filter(s => s.videoNodeId && !present.has(s.videoNodeId) &&
-        byId.get(s.videoNodeId)?.data.status === 'completed');
-      if (missing.length) {
-        throw new NodeValidationError('第 ' + missing.map(s => s.index).join('、') +
-          ' 段的视频文件或合成连线缺失，请恢复素材或重拍后再合成。', 'editor_missing_media');
-      }
-      const shotsByVideo = new Map<string, ScriptShot>();
-      for (const shot of script) {
-        if (!shot.videoNodeId) continue;
-        shotsByVideo.set(shot.videoNodeId, shot);
-        // A partial preview must not move the missing shot's voice to its neighbour.
-        if (shot.audioNodeId && !present.has(shot.videoNodeId)) omittedAudio.add(shot.audioNodeId);
-      }
-      // Silent shots advance the clock without turning scene names into captions.
-      shots = clipNodeIds.map(id => {
-        const shot = id && shotsByVideo.get(id);
-        return shot ? { dialogue: shot.dialogue, lines: shot.lines, audioNodeId: shot.audioNodeId } : {};
-      });
-    } else if (node.type === 'editor') {
-      shots = resolveEditorShots(canvas, connectedShots, clipNodeIds);
-    }
-    const audioNodeIdToClipIndex = new Map<string, number>();
-    shots.forEach((shot, index) => {
-      if (shot.audioNodeId && index < clipsForTiming.length) audioNodeIdToClipIndex.set(shot.audioNodeId, index);
-    });
-
-    const rawAudioTracks: Array<{
-      path: string;
-      role?: 'voiceover' | 'bgm' | 'sfx';
-      startSec?: number;
-      clipIndex?: number;
-      volume?: number;
-    }> = [];
-    const missingAudios: MediaInputCheckItem[] = [];
-    for (const entry of audioAssets) {
-      const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
-      if (omittedAudio.has(entry.node.id)) continue;
-      try {
-        const abs = await resolveInputAsset(
-          this.store, entry.ref.sourceProjectId || projectId, entry.ref.relativePath, canAccessProject,
-        );
-        if (!existsSync(abs)) {
-          missingAudios.push({
-            absPath: abs,
-            kind: 'audio',
-            label: displayLabel,
-            relativePath: entry.ref.relativePath,
-            forcedReason: 'missing',
-          });
-          continue;
-        }
-        rememberMeta(abs, entry.ref);
-        const audioMode = normalizeAudioMode(
-          entry.node.data.mode,
-          entry.node.data.audioTrackKind,
-          entry.node.data.model,
-        );
-        const role: 'voiceover' | 'bgm' | 'sfx' =
-          entry.node.data.audioTrackKind ??
-          (entry.ref.role === 'bgm' || audioMode === 'text-to-music'
-            ? 'bgm'
-            : entry.ref.role === 'sfx' || audioMode === 'text-to-sfx'
-              ? 'sfx'
-              : 'voiceover');
-        const clipIndex = audioNodeIdToClipIndex.get(entry.node.id);
-        rawAudioTracks.push({
-          path: abs,
-          role,
-          ...(clipIndex !== undefined ? { clipIndex } : {}),
-          volume: role === 'bgm' ? 0.25 : 1.0,
-        });
-      } catch (error) {
-        missingAudios.push({
-          absPath: entry.ref.relativePath,
-          kind: 'audio',
-          label: displayLabel,
-          relativePath: entry.ref.relativePath,
-          forcedReason: unresolvedInputReason(error),
-        });
-      }
-    }
-
-    const alignedAudioTracks =
-      rawAudioTracks.length > 0 && !plannedUpstreamNodeIds
-        ? await ffmpegMedia.alignSequentialAudioTracks(
-            clipsForTiming,
-            rawAudioTracks,
-          )
-        : rawAudioTracks;
-    const audioTracks = [...alignedAudioTracks, ...plannedAudioTracks];
-
-    const consistency = await this.resolveConsistencyContext(
+  ) {
+    return collectNodeUpstreamInputs(
+      this.store,
       project,
       canvas,
       node,
+      (indices) => '第 ' + indices.join('、') + ' 段的视频文件或合成连线缺失，请恢复素材或重拍后再合成。',
       plannedUpstreamNodeIds,
       canAccessProject,
+      signal,
     );
-    for (const [abs, meta] of consistency.pathMeta) {
-      if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
-    }
-    const directImagePaths = allDirectImages.map(img => img.path);
-    const mergedRefPaths = new Set(node.type === 'image'
-      ? [...directImagePaths, ...consistency.refImagePaths]
-      : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
-
-    return {
-      promptParts: [...promptParts, ...consistency.promptSnippets],
-      missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
-        (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
-      shots: node.id === 'adapt-editor' && node.data.burnSubtitles === false ? [] : shots,
-      directImagePaths,
-      directFirstFramePath: firstFrame?.path,
-      directLastFramePath: lastFrame?.path,
-      referenceImagePaths: [...mergedRefPaths],
-      videoClipPaths,
-      visualClips,
-      audioTracks,
-      pathMeta,
-      missingDirectImages,
-      missingConsistencyImages: consistency.missingMediaItems,
-      missingVideos,
-      missingAudios,
-      unreadyUpstreamVideoNodes,
-    };
   }
 
   async resolveEditorStitchInputs(
@@ -1507,7 +900,7 @@ export class WorkflowExecutor {
         'editor_missing_media',
       );
     }
-    const mediaItems = this.collectConsumedMediaItemsForValidation(editorNode, upstream);
+    const mediaItems = collectConsumedMediaItemsForValidation(editorNode, upstream);
     await assertValidMediaInputs(mediaItems, { signal });
     const clips =
       upstream.visualClips.length > 0
@@ -1527,130 +920,6 @@ export class WorkflowExecutor {
       audioTracks: upstream.audioTracks,
       shots: upstream.shots,
     };
-  }
-
-  private buildModelValidationContext(
-    node: CanvasNode,
-    upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
-    project: ProjectMetadata,
-    videoMode?: string,
-    firstFramePath?: string,
-    lastFramePath?: string,
-  ): NodeModelValidationContext {
-    if (node.type === 'image') {
-      const imageMode = normalizeImageMode(node.data.mode, node.data.model);
-      // Optional lock images must not force an edit model or mask a missing direct input.
-      const direct = new Set(upstream.directImagePaths);
-      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : [...direct];
-      const consistencyImagePaths = imageMode === 'upscale' ? [] : upstream.referenceImagePaths.filter(path => !direct.has(path));
-      return {
-        mode: node.data.mode || imageMode,
-        hasReferenceImages: imagePaths.length > 0,
-        imagePaths,
-        consistencyImagePaths,
-        missingImageInput: upstream.missingImageInput,
-        aspectRatio: node.data.aspectRatio ?? project.aspectRatio ?? '9:16',
-      };
-    }
-    if (node.type === 'video') {
-      const isTextToVideo = videoMode === 'text-to-video';
-      const isLipsync = videoMode === 'lipsync';
-      const isUpscale = videoMode === 'upscale';
-      const isExtend = videoMode === 'video-extend';
-      const usesVideoInput =
-        isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
-      return {
-        mode: isExtend && canonicalizeVideoMode(node.data.mode) !== 'video-extend' ? 'video-to-video' : videoMode,
-        hasFirstFrame: Boolean(firstFramePath),
-        hasLastFrame: Boolean(lastFramePath),
-        hasReferenceImages:
-          !(isTextToVideo || isLipsync || isUpscale || isExtend) &&
-          upstream.referenceImagePaths.length > 0,
-        hasVideoInput: usesVideoInput && upstream.videoClipPaths.length > 0,
-        hasAudioInput: isLipsync && upstream.audioTracks.length > 0,
-      };
-    }
-    if (node.type === 'audio') {
-      const audioMode = normalizeAudioMode(
-        node.data.mode,
-        node.data.audioTrackKind,
-        node.data.model,
-      );
-      return {
-        mode: node.data.mode || audioMode,
-        audioTrackKind: node.data.audioTrackKind,
-      };
-    }
-    return { mode: node.data.mode };
-  }
-
-  private collectConsumedMediaItemsForValidation(
-    node: CanvasNode,
-    upstream: Awaited<ReturnType<WorkflowExecutor['collectUpstreamInputs']>>,
-    videoMode?: string,
-    firstFramePath?: string,
-    lastFramePath?: string,
-  ): MediaInputCheckItem[] {
-    const items: MediaInputCheckItem[] = [];
-    const push = (kind: MediaInputCheckItem['kind'], filePath?: string) => {
-      if (!filePath || filePath.startsWith('__planned_') || /^(?:https?:|data:)/i.test(filePath)) {
-        return;
-      }
-      const meta = upstream.pathMeta.get(filePath);
-      items.push({
-        absPath: filePath,
-        kind,
-        label: meta?.label || path.basename(filePath),
-        relativePath: meta?.relativePath || path.basename(filePath),
-      });
-    };
-
-    if (node.type === 'image') {
-      const imageMode = normalizeImageMode(node.data.mode, node.data.model);
-      const imagePaths = imageMode === 'upscale' ? upstream.directImagePaths : upstream.referenceImagePaths;
-      for (const p of imagePaths) push('image', p);
-      items.push(...upstream.missingDirectImages);
-      if (imageMode !== 'upscale') {
-        items.push(...upstream.missingConsistencyImages);
-      }
-      return items;
-    }
-
-    if (node.type === 'video') {
-      if (videoMode === 'text-to-video') return items;
-      const isLipsync = videoMode === 'lipsync';
-      const isUpscale = videoMode === 'upscale';
-      const isExtend = videoMode === 'video-extend';
-      const usesVideoInput = isLipsync || isUpscale || isExtend || videoMode === 'video-to-video';
-      if (usesVideoInput) {
-        if (!(isUpscale && upstream.videoClipPaths[0]?.schemeCEligible)) push('video', upstream.videoClipPaths[0]?.path);
-        items.push(...upstream.missingVideos);
-      }
-      if (isLipsync) {
-        push('audio', upstream.audioTracks[0]?.path);
-        items.push(...upstream.missingAudios);
-        return items;
-      }
-      if (isUpscale || isExtend) {
-        return items;
-      }
-      push('image', firstFramePath);
-      push('image', lastFramePath);
-      for (const p of upstream.referenceImagePaths) push('image', p);
-      items.push(...upstream.missingDirectImages, ...upstream.missingConsistencyImages);
-      return items;
-    }
-
-    if (node.type === 'editor') {
-      for (const clip of upstream.videoClipPaths) push('video', clip.path);
-      for (const imgPath of upstream.directImagePaths) push('image', imgPath);
-      items.push(...upstream.missingVideos, ...upstream.missingDirectImages);
-      for (const track of upstream.audioTracks) push('audio', track.path);
-      items.push(...upstream.missingAudios);
-      return items;
-    }
-
-    return items;
   }
 
   private async prepareAndValidateNodeInputs(
@@ -1685,7 +954,7 @@ export class WorkflowExecutor {
         'editor_missing_media',
       );
     }
-    const mediaItems = this.collectConsumedMediaItemsForValidation(
+    const mediaItems = collectConsumedMediaItemsForValidation(
       effectiveNode,
       upstream,
       videoMode,
@@ -1711,26 +980,8 @@ export class WorkflowExecutor {
     return { upstream, combinedPrompt, videoMode, firstFramePath, lastFramePath };
   }
 
-  private async composePrompt(
-    node: CanvasNode,
-    upstreamPromptParts: string[],
-  ): Promise<string> {
-    // Visual style/palette/composition/camera presets must never pollute audio dialogue/SFX prompts.
-    const presetSnippets =
-      node.type === 'audio' ? [] : await this.resolvePresetSnippets(node);
-    const existingBlocks = [node.data.prompt?.trim(), ...upstreamPromptParts].filter(
-      (p): p is string => Boolean(p && p.length > 0),
-    );
-    const missingPresetSnippets = presetSnippets.filter((snippet, index) => {
-      const trimmed = snippet.trim();
-      if (!trimmed) return false;
-      const protectedSnippets = presetSnippets
-        .filter((_, otherIndex) => otherIndex !== index)
-        .map((other) => other.trim())
-        .filter(Boolean);
-      return !existingBlocks.some((block) => hasDelimitedPresetSnippet(block, trimmed, protectedSnippets));
-    });
-    return [...existingBlocks, ...missingPresetSnippets].join('\n\n');
+  private composePrompt(node: CanvasNode, upstreamPromptParts: string[]): Promise<string> {
+    return composeNodePrompt(this.store, node, upstreamPromptParts);
   }
 
   private async saveVideoOutputs(projectId: string, canvasId: string, nodeId: string, take: Pick<NodeTake, 'modelId' | 'prompt' | 'durationSec'>, outputs: Array<GeneratedMediaOutput | MediaOutput>) {
@@ -1881,7 +1132,7 @@ export class WorkflowExecutor {
       ? priorState(canvas, nodeId, this.providers.reviewFramesAllowAiapbot) : undefined;
     const plannedPrompt = inputs?.combinedPrompt ?? accepted?.take.prompt ?? '';
     const combinedPrompt = state ? plannedPrompt + '\n' + state.prompt : plannedPrompt;
-    const validationContext = inputs ? this.buildModelValidationContext(
+    const validationContext = inputs ? buildModelValidationContext(
       effectiveNode, inputs.upstream, project, inputs.videoMode, inputs.firstFramePath, inputs.lastFramePath,
     ) : {};
     const startGeneration = () => trace.start({
@@ -1938,6 +1189,7 @@ export class WorkflowExecutor {
     }
 
     const reviewInputs = !accepted && (effectiveNode.type === 'image' || effectiveNode.type === 'video')
+      // fail-open: optional run-input fingerprint snapshot; generation proceeds without cache reuse if unavailable.
       ? await captureRunInputs(this.store, project, canvas, effectiveNode, options.canAccessProject).catch(() => undefined)
       : undefined;
     const jobId = options.jobId ?? `job-${randomUUID()}`;
@@ -2907,6 +2159,7 @@ export class WorkflowExecutor {
       if (updatePatch.outputAssets?.length) {
         const inputs = reviewInputs ? reviewFingerprint(reviewInputs, submittedVideoSpec) : undefined;
         const fingerprints = await takeFingerprints(this.store, project.id, inputs, updatePatch.outputAssets, options.canAccessProject)
+          // fail-open: optional output fingerprint computation; never fail a completed generation.
           .catch(() => undefined);
         if (fingerprints) Object.assign(take, fingerprints);
         // Older takes have no digest. Backfill only the active comparison, never the full history.
@@ -2914,6 +2167,7 @@ export class WorkflowExecutor {
         const prior = latestNode.data.takeHistory?.[index];
         if (take.outputDigest && prior?.outputAssets?.length && !prior.outputDigest) {
           const previous = await takeFingerprints(this.store, project.id, undefined, prior.outputAssets, options.canAccessProject)
+            // fail-open: best-effort backfill of legacy active take digest; never fail a completed generation.
             .catch(() => undefined);
           if (previous) nextTakes[index] = { ...prior, outputDigest: previous.outputDigest };
         }
@@ -3058,6 +2312,7 @@ export class WorkflowExecutor {
           jobId,
           revision,
           runId,
+          // fail-open: preserve the original run error even if persisting terminal node status fails.
         ).catch(() => undefined);
         if (rejected && failed?.revision && !isCancelled) options.onRejected?.(failed.revision, failed);
       }
@@ -3231,17 +2486,11 @@ export class WorkflowExecutor {
     revision: ExecutionRevision,
   ): Promise<CanvasDocument> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
-    const newNodes: CanvasNode[] = [];
-    const newEdges: CanvasEdge[] = [];
-
-    const editorId = `editor-${directorNode.id.slice(-6)}-${randomUUID().slice(0, 4)}`;
-    const videoNodeIds: string[] = [];
-    const audioNodeIds: string[] = [];
-
     const aspectRatio = directorNode.data.aspectRatio ?? '9:16';
     const [imgBinding, audBinding, shotVidBindings] = await Promise.all([
       this.providers
         .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio })
+        // fail-open: keep auto-wired image node unbound if no default model binding is available.
         .catch(() => undefined),
       this.providers
         .resolveNodeModelBinding?.({
@@ -3250,6 +2499,7 @@ export class WorkflowExecutor {
           initializeVoice: true,
           audioTrackKind: 'voiceover',
         })
+        // fail-open: keep auto-wired audio node unbound if no default model binding is available.
         .catch(() => undefined),
       Promise.all(
         shots.map((shot) =>
@@ -3261,169 +2511,25 @@ export class WorkflowExecutor {
               aspectRatio,
               durationSec: shot.durationSec || 5,
             })
+            // fail-open: keep auto-wired video node unbound if no default model binding is available.
             .catch(() => undefined),
         ),
       ),
     ]);
 
-    // Reserve preview space using the ratios actually selected by the model bindings.
-    const gap = 96;
-    const image = getDefaultNodeDimensions('image', imgBinding?.reconciledParams?.aspectRatio ?? aspectRatio);
-    const videos = shotVidBindings.map(binding =>
-      getDefaultNodeDimensions('video', binding?.reconciledParams?.aspectRatio ?? aspectRatio),
+    const { newNodes, newEdges } = planDirectorShotGraph(
+      canvas,
+      directorNode,
+      shots,
+      upstreamRefImageNodeIds,
+      { imgBinding, audBinding, shotVidBindings },
+      {
+        imageLabel: (shot) => `分镜 ${shot.index} 画面 · ${shot.title}`,
+        videoLabel: (shot) => `分镜 ${shot.index} 视频`,
+        audioLabel: (shot) => `分镜 ${shot.index} 配音`,
+        editorLabel: '成片剪辑合成',
+      },
     );
-    const audio = getDefaultNodeDimensions('audio');
-    const editor = getDefaultNodeDimensions('editor', aspectRatio);
-    const hasDialogue = shots.some(shot => shot.dialogue?.trim());
-    const rowHeight = Math.max(image.height, editor.height, audio.height, ...videos.map(v => v.height));
-    const rowStep = rowHeight + gap;
-    const directorWidth = getDefaultNodeDimensions('director').width;
-    const baseX = directorNode.position.x + Math.max(directorWidth, directorNode.width ?? 0) + gap;
-    const videoX = baseX + image.width + gap;
-    const audioX = videoX + Math.max(...videos.map(v => v.width)) + gap;
-    const editorX = hasDialogue ? audioX + audio.width + gap : audioX;
-
-    // Slide the whole branch into the first clear vertical span, preserving existing positions.
-    const emptyEditorWidth = 400; // Template picker in EditorNode.
-    const right = editorX + Math.max(editor.width, emptyEditorWidth);
-    const branchHeight = (shots.length - 1) * rowStep + rowHeight;
-    let baseY = directorNode.position.y;
-    for (const node of [...canvas.nodes].sort((a, b) => a.position.y - b.position.y)) {
-      if (node.position.y >= baseY + branchHeight + gap) break;
-      const size = getDefaultNodeDimensions(node.type, node.data.aspectRatio);
-      const width = Math.max(size.width, node.width ?? 0, node.type === 'editor' ? emptyEditorWidth : 0);
-      if (node.position.x >= right + gap || node.position.x + width + gap <= baseX) continue;
-      baseY = Math.max(baseY, node.position.y + Math.max(size.height, node.height ?? 0) + gap);
-    }
-
-    for (let i = 0; i < shots.length; i++) {
-      const shot = shots[i];
-      const vidBinding = shotVidBindings[i];
-      const y = baseY + i * rowStep;
-      const imgId = `shot-img-${i + 1}-${randomUUID().slice(0, 4)}`;
-      const vidId = `shot-vid-${i + 1}-${randomUUID().slice(0, 4)}`;
-
-      shot.imageNodeId = imgId;
-      shot.videoNodeId = vidId;
-
-      newNodes.push({
-        id: imgId,
-        type: 'image',
-        position: { x: baseX, y },
-        data: {
-          label: `分镜 ${shot.index} 画面 · ${shot.title}`,
-          nodeType: 'image',
-          status: 'idle',
-          prompt: shot.visualPrompt,
-          mode: 'text-to-image',
-          ...(imgBinding?.model ? { model: imgBinding.model } : {}),
-          ...(imgBinding?.providerId ? { providerId: imgBinding.providerId } : {}),
-          aspectRatio,
-          ...(imgBinding?.reconciledParams ?? {}),
-        },
-      });
-
-      newEdges.push({
-        id: `edge-${directorNode.id}-${imgId}`,
-        source: directorNode.id,
-        target: imgId,
-      });
-
-      for (const refNodeId of upstreamRefImageNodeIds) {
-        newEdges.push({
-          id: `edge-${refNodeId}-${imgId}-ref`,
-          source: refNodeId,
-          target: imgId,
-          sourceHandle: 'out_image',
-          targetHandle: 'ref_image',
-        });
-      }
-
-      newNodes.push({
-        id: vidId,
-        type: 'video',
-        position: { x: videoX, y },
-        data: {
-          label: `分镜 ${shot.index} 视频`,
-          nodeType: 'video',
-          status: 'idle',
-          prompt: shot.motionPrompt || shot.visualPrompt,
-          mode: 'image-to-video',
-          ...(vidBinding?.model ? { model: vidBinding.model } : {}),
-          ...(vidBinding?.providerId ? { providerId: vidBinding.providerId } : {}),
-          durationSec: shot.durationSec || 5,
-          aspectRatio,
-          ...(vidBinding?.reconciledParams ?? {}),
-        },
-      });
-
-      newEdges.push({
-        id: `edge-${imgId}-${vidId}`,
-        source: imgId,
-        target: vidId,
-      });
-
-      videoNodeIds.push(vidId);
-
-      if (shot.dialogue && shot.dialogue.trim()) {
-        const audId = `shot-aud-${i + 1}-${randomUUID().slice(0, 4)}`;
-        shot.audioNodeId = audId;
-        newNodes.push({
-          id: audId,
-          type: 'audio',
-          position: { x: audioX, y },
-          data: {
-            label: `分镜 ${shot.index} 配音`,
-            nodeType: 'audio',
-            status: 'idle',
-            dialogueText: shot.dialogue,
-            prompt: shot.dialogue,
-            ...(audBinding?.model ? { model: audBinding.model } : {}),
-            ...(audBinding?.providerId ? { providerId: audBinding.providerId } : {}),
-            ...audBinding?.reconciledParams,
-            mode: 'text-to-speech',
-            audioTrackKind: 'voiceover',
-          },
-        });
-        newEdges.push({
-          id: `edge-${directorNode.id}-${audId}`,
-          source: directorNode.id,
-          target: audId,
-        });
-        audioNodeIds.push(audId);
-      }
-    }
-
-    newNodes.push({
-      id: editorId,
-      type: 'editor',
-      position: {
-        x: editorX,
-        y: baseY + ((shots.length - 1) * rowStep) / 2,
-      },
-      data: {
-        label: '成片剪辑合成',
-        nodeType: 'editor',
-        status: 'idle',
-        aspectRatio,
-        resolution: '1080p',
-      },
-    });
-
-    for (const vidId of videoNodeIds) {
-      newEdges.push({
-        id: `edge-${vidId}-${editorId}`,
-        source: vidId,
-        target: editorId,
-      });
-    }
-    for (const audId of audioNodeIds) {
-      newEdges.push({
-        id: `edge-${audId}-${editorId}`,
-        source: audId,
-        target: editorId,
-      });
-    }
 
     const result = await this.withCanvasWriteQueue(projectId, canvasId, async () => {
       const beforeRev = canvas.revision;
@@ -3559,7 +2665,7 @@ export class WorkflowExecutor {
               options.canAccessProject,
             );
             validatedNodes.push(node);
-            const context = this.buildModelValidationContext(node, upstream, project, videoMode, firstFramePath, lastFramePath);
+            const context = buildModelValidationContext(node, upstream, project, videoMode, firstFramePath, lastFramePath);
             if (requiredProviderId) context.requireProvider = true;
             validationContexts.set(node.id, context);
           } catch (error) {
@@ -3859,6 +2965,7 @@ export class WorkflowExecutor {
                 childJobId,
                 revision,
                 jobId,
+                // fail-open: best-effort reset of cancelled queued node status without disrupting the abort path.
               ).catch(() => undefined);
             },
             startedRun: false,
@@ -4132,6 +3239,7 @@ export class WorkflowExecutor {
             }
           }
           if (cleanupPatch.size > 0) {
+            // fail-open: best-effort reset of unstarted queued nodes in finally without masking the level outcome.
             await this.setNodesTransientStatus(project.id, initialCanvas.id, cleanupPatch, revision, jobId).catch(() => undefined);
           }
         }

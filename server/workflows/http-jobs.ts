@@ -162,7 +162,7 @@ export async function cleanAbandonedExports(root = tmpdir()) {
       } else if (Date.now() - (await stat(directory)).mtimeMs < 900_000) continue;
       await discard(directory);
     } catch {
-      // Another sidecar may already have reclaimed the same file.
+      // fail-open: another sidecar may already have reclaimed the same export directory.
     }
   }
 }
@@ -222,6 +222,7 @@ export class HttpJobs {
       if (!archive) return;
       this.archives.delete(id);
       this.archiveBytes -= archive.size;
+      // fail-open: best-effort archive temp directory cleanup after job eviction.
       const deletion = discard(archive.directory).catch(() => {}).finally(() => this.deleting.delete(deletion));
       this.deleting.add(deletion);
     };
@@ -394,6 +395,7 @@ export class HttpJobs {
         await dispose?.(); throw error;
       }
       this.owners.set(queued.id, jobScope.userId);
+      // fail-open: best-effort disposal of request resources after background execution completes.
       setImmediate(() => void this.execute(queued, controller, work, exportOptions, { scope: jobScope, scheduler }).finally(() => dispose?.().catch(() => {})));
       return c.json({ jobId: queued.id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
     }
@@ -401,6 +403,7 @@ export class HttpJobs {
     try { queued = this.executor.submitJob(draftJob, controller); }
     catch (error) { this.active.delete(controller); this.activeNodes.delete(controller); await dispose?.(); throw error; }
     if (ownerUserId) this.owners.set(queued.id, ownerUserId);
+    // fail-open: best-effort disposal of request resources after background execution completes.
     setImmediate(() => void this.execute(queued, controller, work, exportOptions).finally(() => dispose?.().catch(() => {})));
     return c.json({ jobId: id, job: queued, ...receipt }, 202, { 'Cache-Control': 'no-store' });
   }
@@ -565,6 +568,7 @@ export class HttpJobs {
       return { filename };
     } catch (error) {
       this.archiveBytes -= size;
+      // fail-open: preserve primary archive error during best-effort temp directory cleanup.
       await discard(directory).catch(() => {});
       throw error;
     }
