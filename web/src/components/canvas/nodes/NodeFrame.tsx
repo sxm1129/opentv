@@ -25,6 +25,8 @@ import { isPaidMultimodalPlan } from '@/utils/monetization';
 import { isMaasOnly, planLabel, showAccountAction, useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { formatUserError, isContentSafetyError } from '@/utils/errorDisplay';
+import { isCloudDomMarker } from '@/api/transport';
+import { useIsCloudViewer } from '@/utils/cloudCapabilities';
 import { AiapbotPortalLink } from '../../common/AiapbotPortalLink';
 import { AttributedOutboundLink } from '../../common/AttributedOutboundLink';
 import { createTrackingEntryId, trackUiClick } from '@/tracking/tracert';
@@ -85,7 +87,10 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
       : undefined,
   );
   const openSettings = useAppStore((s) => s.openSettings);
+  const openModal = useAppStore((s) => s.openModal);
   const maasOnly = useAppStore(isMaasOnly);
+  const cloudMode = isCloudDomMarker();
+  const isViewer = useIsCloudViewer();
   const canLogin = useAppStore(showAccountAction);
   const t = useI18n();
   const loginOpenDesign = useAppStore((s) => s.loginOpenDesign);
@@ -143,7 +148,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             : null;
   const [errorEntryId, setErrorEntryId] = useState<string>(() => createTrackingEntryId());
   useElementViewed(
-    Boolean(isError && errorHookId) && !maasOnly && (pricingEnabled || data.errorCode === 'auth_expired'),
+    Boolean(isError && errorHookId) && !cloudMode && !maasOnly && (pricingEnabled || data.errorCode === 'auth_expired'),
     isError && errorHookId ? `node_err:${id}:${errorHookId}` : null,
     'canvas_node_error',
     data.errorCode === 'auth_expired' ? 'signin_cta' : 'paywall_cta',
@@ -168,7 +173,9 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
     s.getActiveProject()?.videoOrders?.some(order => order.canvasId === s.activeCanvasId &&
       order.nodeId === id && (order.status === 'pending' || order.status === 'succeeded')));
   const errorSummary = data.errorCode === 'auth_expired'
-    ? maasOnly ? maasCopy(locale).setupSubtitle : (isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)')
+    ? cloudMode
+      ? t.cloud.authExpiredSummary
+      : maasOnly ? maasCopy(locale).setupSubtitle : (isZh ? 'OpenDesign 登录已过期，提示词已保留' : 'OpenDesign session expired (prompt preserved)')
     : errorMessage || (isZh ? '生成失败，请重试' : 'Generation failed. Try again.');
   const isStale = data.status === 'completed' && data.stale === true;
   const nodeSnapshot = useMemo(
@@ -389,11 +396,11 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               type="button"
               variant="plain"
               className="otv-badge otv-badge-stale otv-node-stale-pill nodrag"
-              disabled={Boolean(runDisabledReason)}
-              title={runDisabledReason ?? t.workspace.regenerateNodeHint(data.staleReason)}
+              disabled={Boolean(runDisabledReason) || isViewer}
+              title={isViewer ? t.cloud.readOnlyHint : runDisabledReason ?? t.workspace.regenerateNodeHint(data.staleReason)}
               onClick={(e) => {
                 e.stopPropagation();
-                if (runDisabledReason) return;
+                if (runDisabledReason || isViewer) return;
                 trackUiClick('canvas_run', 'run_stale', {
                   ...(activeProjectId ? { work_id: activeProjectId } : {}),
                 });
@@ -528,6 +535,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
             )}
             {(data.errorCode === 'insufficient_balance' ||
               showTierUpgrade ||
+              (cloudMode && tierFailure) ||
               data.errorCode === 'auth_expired' ||
               isByokError ||
               isBillingOpen) && (
@@ -535,6 +543,18 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                 style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--od-space-6)' }}
                 data-testid={`node-error-cta-${data.errorCode}`}
               >
+                {cloudMode ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    data-testid="node-error-cloud-quota-btn"
+                    onClick={() => openModal('settings', 'usage')}
+                  >
+                    <span>{t.cloud.quotaCta}</span>
+                  </Button>
+                ) : (
+                  <>
                 {data.errorCode === 'insufficient_balance' && (
                   <AttributedOutboundLink
                     targetKind="billing_recharge"
@@ -604,6 +624,8 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
                 )}
                 {(data.errorCode === 'byok_insufficient_balance' || data.errorCode === 'provider_billing_open') &&
                   (data.providerId === 'aiapbot' || /^lf\//i.test(data.model ?? '')) && <AiapbotPortalLink />}
+                  </>
+                )}
               </div>
             )}
           </div>

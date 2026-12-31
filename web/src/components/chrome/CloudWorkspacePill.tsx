@@ -334,7 +334,7 @@ export function CloudWorkspacePill({ compact = false }: { compact?: boolean }) {
           </div>
         </div>
         <Divider hairline="subtle" />
-        <Button type="button" variant="plain" className="otv-nav-item" data-testid="cloud-settings-btn" onClick={() => { setOpen(false); openModal('settings', 'providers'); }}>
+        <Button type="button" variant="plain" className="otv-nav-item" data-testid="cloud-settings-btn" onClick={() => { setOpen(false); openModal('settings', 'usage'); }}>
           <RiSettings3Line size={14} aria-hidden="true" />
           <span>{ct.settingsLabel}</span>
         </Button>

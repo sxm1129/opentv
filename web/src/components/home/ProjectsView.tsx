@@ -1,4 +1,5 @@
 import { isCloudDomMarker } from '../../api/transport';
+import { useIsCloudViewer } from '../../utils/cloudCapabilities';
 import { useRef, useState } from 'react';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiClapperboardLine from 'open-design-ui/icons/clapperboard-line';
@@ -22,6 +23,7 @@ import { ProjectCover, useProjectCovers } from './CardCover';
 
 export function ProjectsView() {
   const t = useI18n();
+  const isViewer = useIsCloudViewer();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const { projects, busy, handleQuickNew } = useProjectActions();
@@ -39,6 +41,7 @@ export function ProjectsView() {
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const handleImportZipFile = async (f: File) => {
+    if (isViewer) return;
     try {
       const imported = await importProjectZip(f);
       const cid =
@@ -75,13 +78,13 @@ export function ProjectsView() {
       style={{ display: 'flex', flexDirection: 'column', gap: 'var(--od-space-18)' }}
       data-testid="projects-view"
       onDragEnter={(e) => {
-        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        if (isViewer || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
         e.preventDefault();
         dragDepthRef.current += 1;
         setIsDragOver(true);
       }}
       onDragOver={(e) => {
-        if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+        if (isViewer || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
         if (!isDragOver) setIsDragOver(true);
@@ -94,7 +97,7 @@ export function ProjectsView() {
         const files = Array.from(e.dataTransfer?.files ?? []);
         dragDepthRef.current = 0;
         setIsDragOver(false);
-        if (files.length === 1 && isZipArchiveFile(files[0].name)) {
+        if (!isViewer && files.length === 1 && isZipArchiveFile(files[0].name)) {
           e.preventDefault();
           e.stopPropagation();
           void handleImportZipFile(files[0]);
@@ -110,7 +113,14 @@ export function ProjectsView() {
         </div>
       )}
       <div className="otv-page-header">
-        <h1 className="otv-page-title">{t.home.allProjects}</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-10)', flexWrap: 'wrap' }}>
+          <h1 className="otv-page-title">{t.home.allProjects}</h1>
+          {isViewer && (
+            <span className="otv-badge" data-testid="projects-viewer-readonly" title={t.cloud.readOnlyHint}>
+              {t.cloud.readOnlyWorkspace}
+            </span>
+          )}
+        </div>
 
         <div className="otv-project-header-actions">
           {!isCloudDomMarker() && (
@@ -134,8 +144,10 @@ export function ProjectsView() {
             size="sm"
             aria-description={importing ? undefined : t.home.projectActions.importHint}
             icon={<RiUpload2Line size={14} aria-hidden="true" />}
-            disabled={!!importing}
+            disabled={!!importing || isViewer}
+            title={isViewer ? t.cloud.readOnlyHint : undefined}
             onClick={() => {
+              if (isViewer) return;
               trackUiClick('project_import', 'import_zip', { page: 'projects' });
               fileRef.current?.click();
             }}
@@ -161,8 +173,10 @@ export function ProjectsView() {
             data-testid="projects-new-btn"
             aria-description={t.app.newProject}
             icon={<RiAddLine size={14} aria-hidden="true" />}
-            disabled={busy}
+            disabled={busy || isViewer}
+            title={isViewer ? t.cloud.readOnlyHint : undefined}
             onClick={() => {
+              if (isViewer) return;
               trackUiClick('project_create', 'create_blank', { page: 'projects', trigger: 'projects_new_btn' });
               void handleQuickNew();
             }}
@@ -244,7 +258,7 @@ export function ProjectsView() {
                   <div className="otv-asset-body">
                     <div className="otv-project-title">
                       <strong>{p.name}</strong>
-                      {p.totalCostUsd > 0 && <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>}
+                      {!isCloudDomMarker() && p.totalCostUsd > 0 && <span className="otv-project-cost">${p.totalCostUsd.toFixed(3)}</span>}
                     </div>
                     <div className="otv-project-meta">
                       <time dateTime={p.updatedAt} title={isCloudDomMarker() ? undefined : p.rootDir}>
@@ -269,8 +283,12 @@ export function ProjectsView() {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    onClick={() => void deleteProject(p.id)}
-                    title={t.app.delete}
+                    disabled={isViewer}
+                    onClick={() => {
+                      if (isViewer) return;
+                      void deleteProject(p.id);
+                    }}
+                    title={isViewer ? t.cloud.readOnlyHint : t.app.delete}
                     aria-label={`${t.app.delete} ${label}`}
                     icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                   />

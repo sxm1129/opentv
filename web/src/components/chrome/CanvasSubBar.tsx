@@ -1,4 +1,5 @@
 import { ExportJobActions, exportStage } from '../common/ExportJobActions';
+import { useIsCloudViewer } from '../../utils/cloudCapabilities';
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { BRAND } from '@shared/brand';
 import { mediaLimitMessage } from '@shared/media-limit';
@@ -35,22 +36,12 @@ import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import '../../styles/loading.css';
-import { ConfirmDialog } from '../common/ConfirmDialog';
+import { CanvasDeleteDialog, type CanvasDeleteTarget } from './CanvasDeleteDialog';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { RenameCanvasDialog } from './RenameCanvasDialog';
 import { LazyStyle } from '../common/LazyStyle';
 import canvasSubbarCss from './canvas-subbar.css?inline';
-
-interface PendingCanvasDelete {
-  projectId: string;
-  canvasId: string;
-  name: string;
-  positionIndex: number;
-  nodeCount: number;
-  isActive: boolean;
-  hasDuplicateName: boolean;
-}
 
 // Keep aligned 1-to-1 with @container canvas-subbar breakpoints in canvas-subbar.css.
 const SUBBAR_BP = {
@@ -69,6 +60,7 @@ const jobBadge: Partial<Record<WorkflowJob['status'], string>> = {
 
 export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome?: boolean; inert?: boolean }) {
   const t = useI18n();
+  const isViewer = useIsCloudViewer();
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
@@ -114,7 +106,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   const [templateDesc, setTemplateDesc] = useState('');
   const [row2El, setRow2El] = useState<HTMLDivElement | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ projectId: string; id: string } | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<PendingCanvasDelete | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<CanvasDeleteTarget | null>(null);
   const [deletingCanvas, setDeletingCanvas] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deletingRef = useRef(false);
@@ -171,7 +163,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   };
 
   const handleConfirmDelete = async () => {
-    if (!pendingDelete || deletingRef.current) return;
+    if (isViewer || !pendingDelete || deletingRef.current) return;
     deletingRef.current = true;
     setDeletingCanvas(true);
     setDeleteError(null);
@@ -344,11 +336,12 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               type="button"
               variant="ghost"
               size="xs"
-              title={copy.newProject}
+              title={isViewer ? t.cloud.readOnlyHint : copy.newProject}
               aria-label={copy.newProject}
+              disabled={isViewer}
               icon={<RiAddLine size={13} aria-hidden="true" />}
               onClick={async () => {
-                if (!await confirmCanvasLeave()) return;
+                if (isViewer || !await confirmCanvasLeave()) return;
                 trackUiClick('project_create', 'create_blank', { trigger: 'host_subbar' });
                 const created = await createProject({
                   name: copy.projectName(projects.length + 1),
@@ -367,6 +360,11 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             <span className="otv-tab-label">{currentCanvas.name}</span>
           </div>
         )}
+        {isViewer && (
+          <span className="otv-badge" data-testid="canvas-viewer-readonly" title={t.cloud.readOnlyHint}>
+            {t.cloud.readOnlyWorkspace}
+          </span>
+        )}
         <Button
           type="button"
           variant="plain"
@@ -375,8 +373,11 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           icon={<RiAddLine size={16} aria-hidden="true" />}
           aria-label={t.workspace.addCanvas}
           data-testid="add-canvas-btn"
+          disabled={isViewer}
+          title={isViewer ? t.cloud.readOnlyHint : undefined}
           loading={creatingCanvas}
           onClick={async () => {
+            if (isViewer) return;
             setCanvasMenuOpen(false);
             trackUiClick('canvas_header', 'create_canvas', {
               work_id: project.id,
@@ -472,11 +473,13 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                     type="button"
                     variant="ghost"
                     size="xs"
-                    title={copy.renameCanvas}
+                    disabled={isViewer}
+                    title={isViewer ? t.cloud.readOnlyHint : copy.renameCanvas}
                     aria-label={copy.renameLabel(positionIndex, c.name)}
                     data-testid={`rename-canvas-btn-${c.id}`}
                     icon={<RiPencilLine size={13} aria-hidden="true" />}
                     onClick={() => {
+                      if (isViewer) return;
                       setCanvasMenuOpen(false);
                       setRenameTarget({ projectId: project.id, id: c.id });
                     }}
@@ -486,7 +489,9 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                       type="button"
                       variant="ghost"
                       size="xs"
+                      disabled={isViewer}
                       onClick={() => {
+                        if (isViewer) return;
                         setCanvasMenuOpen(false);
                         setDeleteError(null);
                         setPendingDelete({
@@ -499,7 +504,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                           hasDuplicateName,
                         });
                       }}
-                      title={deleteAria}
+                      title={isViewer ? t.cloud.readOnlyHint : deleteAria}
                       aria-label={deleteAria}
                       data-testid={`delete-canvas-btn-${c.id}`}
                       icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
@@ -518,12 +523,13 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           variant="ghost"
           size="sm"
           className="otv-subbar-undo-btn"
-          disabled={!canUndo}
+          disabled={!canUndo || isViewer}
           onClick={() => {
+            if (isViewer) return;
             trackUiClick('canvas_header', 'undo', { work_id: project.id });
             undo();
           }}
-          title={`${t.workspace.undo} (Cmd/Ctrl+Z)`}
+          title={isViewer ? t.cloud.readOnlyHint : `${t.workspace.undo} (Cmd/Ctrl+Z)`}
           aria-label={t.workspace.undo}
           icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
           data-testid="undo-btn"
@@ -534,12 +540,13 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           variant="ghost"
           size="sm"
           className="otv-subbar-redo-btn"
-          disabled={!canRedo}
+          disabled={!canRedo || isViewer}
           onClick={() => {
+            if (isViewer) return;
             trackUiClick('canvas_header', 'redo', { work_id: project.id });
             redo();
           }}
-          title={`${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
+          title={isViewer ? t.cloud.readOnlyHint : `${t.workspace.redo} (Cmd/Ctrl+Shift+Z)`}
           aria-label={t.workspace.redo}
           icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
           data-testid="redo-btn"
@@ -857,7 +864,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                     {j.videoTask && (
                       <span style={{ fontSize: 'var(--od-text-xs)', overflowWrap: 'anywhere' }}>
                         {j.videoTask.workspaceId || videoCopy.original} · {j.videoTask.taskId}
-                        {j.videoTask.actualCostUsd !== undefined && ` · $${j.videoTask.actualCostUsd}`}
+                        {!isCloudDomMarker() && j.videoTask.actualCostUsd !== undefined && ` · $${j.videoTask.actualCostUsd}`}
                         {!isQueuedRow && j.videoTask.status === 'pending' && !j.finishedAt && ` · ${videoCopy.cancelRisk}`}
                       </span>
                     )}
@@ -966,14 +973,15 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           size={hostChrome ? 'xs' : 'sm'}
           className="otv-subbar-export-btn"
           onClick={() => {
+            if (isViewer) return;
             trackUiClick('canvas_header', 'open_export', {
               option_value: 'video',
               ...(activeProjectId ? { work_id: activeProjectId } : {}),
             });
             openModal('export', 'video');
           }}
-          disabled={!exportEnabled}
-          title={exportEnabled ? t.workspace.exportSettings : exportHint}
+          disabled={!exportEnabled || isViewer}
+          title={isViewer ? t.cloud.readOnlyHint : exportEnabled ? t.workspace.exportSettings : exportHint}
           aria-label={t.workspace.exportSettings}
           data-testid="export-settings-btn"
         >
@@ -1032,9 +1040,10 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
               <>
                 <DropdownItem
                   icon={<RiArrowGoBackLine size={14} aria-hidden="true" />}
-                  disabled={!canUndo}
+                  disabled={!canUndo || isViewer}
                   data-testid="more-menu-undo"
                   onClick={() => {
+                    if (isViewer) return;
                     setMoreMenuOpen(false);
                     trackUiClick('canvas_header', 'undo', {
                       work_id: project.id,
@@ -1047,9 +1056,10 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
                 </DropdownItem>
                 <DropdownItem
                   icon={<RiArrowGoForwardLine size={14} aria-hidden="true" />}
-                  disabled={!canRedo}
+                  disabled={!canRedo || isViewer}
                   data-testid="more-menu-redo"
                   onClick={() => {
+                    if (isViewer) return;
                     setMoreMenuOpen(false);
                     trackUiClick('canvas_header', 'redo', {
                       work_id: project.id,
@@ -1084,7 +1094,9 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             <DropdownItem
               icon={<RiBookmark2Line size={14} aria-hidden="true" />}
               data-testid="more-menu-save-template"
+              disabled={isViewer}
               onClick={() => {
+                if (isViewer) return;
                 setMoreMenuOpen(false);
                 trackUiClick('canvas_header', 'open_save_template', {
                   work_id: project.id,
@@ -1143,69 +1155,13 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
           returnFocus={switcherBtnRef}
         />
       )}
-      <ConfirmDialog
-        open={Boolean(pendingDelete)}
-        title={cd.title}
-        details={
-          pendingDelete ? (
-            <div
-              className="otv-canvas-delete-summary"
-              data-testid="delete-canvas-confirm-summary"
-            >
-              <div className="otv-canvas-delete-summary-head">
-                <span className="otv-canvas-delete-name">{pendingDelete.name}</span>
-                {pendingDelete.isActive && (
-                  <span className="otv-canvas-switcher-active-pill">{cd.activeBadge}</span>
-                )}
-              </div>
-              <div className="otv-canvas-delete-meta">
-                <span>
-                  {pendingDelete.nodeCount === 0
-                    ? cd.emptyCanvasCount
-                    : pendingDelete.nodeCount === 1
-                      ? cd.nodeCountSingle
-                      : cd.nodeCountPlural.replace('{count}', String(pendingDelete.nodeCount))}
-                </span>
-                {pendingDelete.hasDuplicateName && (
-                  <>
-                    <span className="otv-canvas-delete-meta-sep" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>
-                      {cd.tabOrderLabel.replace('{n}', String(pendingDelete.positionIndex))}
-                    </span>
-                  </>
-                )}
-              </div>
-              {pendingDelete.hasDuplicateName && (
-                <p className="otv-canvas-delete-note">
-                  {cd.duplicateHint.replace('{n}', String(pendingDelete.positionIndex))}
-                </p>
-              )}
-              {pendingDelete.isActive && (
-                <p className="otv-canvas-delete-note">{cd.switchActiveNotice}</p>
-              )}
-            </div>
-          ) : null
-        }
-        description={
-          pendingDelete
-            ? pendingDelete.nodeCount === 0
-              ? cd.impactEmpty
-              : pendingDelete.nodeCount === 1
-                ? cd.impactWithSingleNode
-                : cd.impactWithNodes.replace('{count}', String(pendingDelete.nodeCount))
-            : ''
-        }
-        error={deleteError}
-        confirmLabel={deleteError ? cd.retryAction : cd.confirmAction}
-        loadingLabel={cd.deleting}
+      <CanvasDeleteDialog
+        pendingDelete={pendingDelete}
+        deleteError={deleteError}
+        deletingCanvas={deletingCanvas}
+        copy={cd}
         cancelLabel={t.app.cancel}
         closeLabel={t.app.close}
-        confirmVariant="danger"
-        loading={deletingCanvas}
-        testId="delete-canvas-confirm-dialog"
-        popupAttrs={pendingDelete ? { 'data-canvas-id': pendingDelete.canvasId } : undefined}
         finalFocusRef={switcherBtnRef}
         onConfirm={() => void handleConfirmDelete()}
         onCancel={handleCancelDelete}

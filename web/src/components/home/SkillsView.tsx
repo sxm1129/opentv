@@ -16,7 +16,6 @@ import {
   publicSkillTrackingId,
   type SkillCategory,
   type SkillDetail,
-  type SkillExecutionBoundary,
   type SkillRecord,
 } from '@shared/skill-catalog';
 import { LazyStyle } from '@/components/common/LazyStyle';
@@ -26,80 +25,21 @@ import { homeTabToPath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { useSkillsStore } from '../../store/useSkillsStore';
 import { useI18n } from '../../store/useI18n';
+import { useIsCloudAgentDisabled } from '../../utils/cloudCapabilities';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { SkillMarkdownView } from '../common/SkillMarkdownView';
+import {
+  FILTER_GROUPS,
+  formatTabFileLabel,
+  trimSentence,
+  type FilterGroupId,
+} from './skillViewHelpers';
 import skillsViewCss from './skills-view.css?inline';
-
-type FilterGroupId = 'all' | 'film' | 'short-drama' | 'comic' | 'commercial' | 'game-mv' | 'ops';
-
-const FILTER_GROUPS: ReadonlyArray<{
-  id: FilterGroupId;
-  zh: string;
-  en: string;
-  categories?: readonly SkillCategory[];
-}> = [
-  { id: 'all', zh: '全部', en: 'All' },
-  { id: 'film', zh: '影视', en: 'Film', categories: ['film-directing'] },
-  { id: 'short-drama', zh: '短剧', en: 'Short Drama', categories: ['short-drama'] },
-  { id: 'comic', zh: '漫剧', en: 'Anime', categories: ['comic-anime'] },
-  { id: 'commercial', zh: '广告', en: 'Ads', categories: ['commercial'] },
-  { id: 'game-mv', zh: '游戏 MV', en: 'Game & MV', categories: ['gaming-pv', 'music-mv'] },
-  { id: 'ops', zh: '效率', en: 'Workflow', categories: ['workflow-ops'] },
-];
-
-const CATEGORY_SHORT_LABELS: Record<SkillCategory, { zh: string; en: string }> = {
-  'film-directing': { zh: '影视', en: 'Film' },
-  'short-drama': { zh: '短剧', en: 'Short Drama' },
-  'comic-anime': { zh: '漫剧', en: 'Anime' },
-  commercial: { zh: '广告', en: 'Ads' },
-  'gaming-pv': { zh: '游戏 PV', en: 'Gaming' },
-  'music-mv': { zh: '音乐 MV', en: 'MV' },
-  'workflow-ops': { zh: '效率', en: 'Workflow' },
-};
-
-function boundaryShortLabel(boundary: SkillExecutionBoundary, isZh: boolean): string {
-  switch (boundary) {
-    case 'plan-only':
-      return isZh ? '仅规划（0 消耗）' : 'Plan only (free)';
-    case 'canvas-confirm':
-      return isZh ? '先搭画布，确认后生成' : 'Wire first, confirm spend';
-    case 'full-pipeline-confirm':
-    default:
-      return isZh ? '全流程，确认后生成' : 'Full flow, confirm spend';
-  }
-}
-
-function formatTabFileLabel(relPath: string, isZh: boolean): string {
-  if (relPath === 'SKILL.md') return isZh ? '技能说明' : 'Guide';
-  const base = relPath.split('/').pop() ?? relPath;
-  return base.replace(/\.md$/i, '');
-}
-
-function boundaryOutcomeStep(boundary: SkillExecutionBoundary, isZh: boolean): string {
-  switch (boundary) {
-    case 'plan-only':
-      return isZh
-        ? '直接获得完整方案与可执行结果，全程不消耗生成积分'
-        : 'Receive a complete plan and ready-to-use prompts with zero generation spend';
-    case 'canvas-confirm':
-      return isZh
-        ? '先在画布中搭好节点并给出费用预估，等你确认后再开始生成'
-        : 'Review the wired canvas nodes and cost estimate before confirming generation';
-    case 'full-pipeline-confirm':
-    default:
-      return isZh
-        ? '先拆解并搭好完整工作流与预算清单，你确认后再执行生成与合成'
-        : 'Review the full workflow graph and budget first, then confirm to generate and stitch';
-  }
-}
-
-function trimSentence(text: string): string {
-  return text.trim().replace(/[。；;]+$/, '');
-}
 
 export function SkillsView() {
   const portalContainer = use(PortalContainer);
   const t = useI18n();
+  const cloudAgentDisabled = useIsCloudAgentDisabled();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const standalone = useAppStore((s) => s.standalone);
@@ -253,6 +193,10 @@ export function SkillsView() {
   };
 
   const handleUseSkill = (skill: SkillRecord) => {
+    if (cloudAgentDisabled) {
+      pushToast(t.cloud.agentDisabledSkillsHint, 'info');
+      return;
+    }
     mountSkillForComposer(skill.id, 'marketplace');
     closeDetail();
     void navigate(homeTabToPath('home'));
@@ -321,10 +265,10 @@ export function SkillsView() {
   const isDetailInstalled = Boolean(detailSkill && detailSkill.installedHosts.length > 0);
   const categoryOptions = useMemo(
     () =>
-      (Object.entries(CATEGORY_SHORT_LABELS) as Array<[SkillCategory, { zh: string; en: string }]>).map(
-        ([value, label]) => ({ value, label: isZh ? label.zh : label.en }),
+      (Object.entries(t.skillsMeta.categories) as Array<[SkillCategory, string]>).map(
+        ([value, label]) => ({ value, label }),
       ),
-    [isZh],
+    [t.skillsMeta.categories],
   );
 
   return (
@@ -429,7 +373,7 @@ export function SkillsView() {
               trackSkillMarketplaceAction('filter_category', { category: item.id });
             }}
           >
-            {isZh ? item.zh : item.en}
+            {t.skillsMeta.groups[item.id]}
           </Button>
         ))}
       </div>
@@ -501,7 +445,7 @@ export function SkillsView() {
                     data-testid={`skill-detail-btn-${skill.id}`}
                     onClick={() => void openDetail(skill)}
                   />
-                  {skill.enabled && (
+                  {skill.enabled && !cloudAgentDisabled && (
                     <Button
                       type="button"
                       variant="plain"
@@ -649,7 +593,7 @@ export function SkillsView() {
                       </li>
                       <li>
                         <span className="otv-skills-step-num" aria-hidden="true">03</span>
-                        <span>{boundaryOutcomeStep(detailSkill.executionBoundary, isZh)}</span>
+                        <span>{t.skillsMeta.boundaryOutcome[detailSkill.executionBoundary]}</span>
                       </li>
                     </ol>
                   </section>
@@ -720,7 +664,7 @@ export function SkillsView() {
                               data-active={active ? 'true' : undefined}
                               onClick={() => void selectDetailFile(file.path)}
                             >
-                              {formatTabFileLabel(file.path, isZh)}
+                              {formatTabFileLabel(file.path, t.skillsMeta.guideTab)}
                             </Button>
                           );
                         })}
@@ -771,10 +715,8 @@ export function SkillsView() {
               <aside className="otv-skills-detail-side">
                 <div className="otv-skills-detail-side-scroll">
                   <div className="otv-skills-eyebrow">
-                    {isZh
-                      ? CATEGORY_SHORT_LABELS[detailSkill.category].zh
-                      : CATEGORY_SHORT_LABELS[detailSkill.category].en}{' '}
-                    · {boundaryShortLabel(detailSkill.executionBoundary, isZh)}
+                    {t.skillsMeta.categories[detailSkill.category]}{' '}
+                    · {t.skillsMeta.boundaryShort[detailSkill.executionBoundary]}
                   </div>
                   <h2 className="otv-skills-detail-title" id="skill-detail-dialog-title">
                     {isZh ? detailSkill.titleZh : detailSkill.titleEn}
@@ -812,13 +754,19 @@ export function SkillsView() {
                 </div>
 
                 <div className="otv-skills-detail-actions">
+                  {cloudAgentDisabled && (
+                    <p className="otv-muted" style={{ margin: '0 0 var(--od-space-8)', fontSize: 'var(--od-text-xs)' }} data-testid="skills-cloud-agent-disabled-hint">
+                      {t.cloud.agentDisabledSkillsHint}
+                    </p>
+                  )}
                   <div className="otv-skills-detail-actions-row">
                     <Button
                       type="button"
                       variant="primary"
                       size="lg"
                       className="otv-skills-cta-primary"
-                      disabled={!detailSkill.enabled}
+                      disabled={!detailSkill.enabled || cloudAgentDisabled}
+                      title={cloudAgentDisabled ? t.cloud.agentDisabledSkillsHint : undefined}
                       onClick={() => handleUseSkill(detailSkill)}
                       data-testid="skill-detail-use-btn"
                     >

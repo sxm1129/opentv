@@ -27,13 +27,15 @@ import {
   sessionBelongsToCanvas,
   summarizeAgentSession,
 } from '@shared/agent-session-utils';
-import { defaultAgentId, normalizeAgentId, selectableAgents, selectCliModels } from '@shared/agent-selection';
+import { defaultAgentId, normalizeAgentId, selectableAgents } from '@shared/agent-selection';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import type { planCheckout } from './checkout-refresh';
 import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
+import { isCloudAgentDisabled, isCloudViewer } from '../utils/cloudCapabilities';
+import { applyCloudStarterDag, defaultNodeLabels } from './starterDag';
 import {
   computeAlignedPositions,
   computeNonOverlappingPosition,
@@ -655,27 +657,7 @@ function makeDefaultNodeData(
 ): CanvasNodeData {
   const { locale, models, providers, accountStatus, userSettings } = state;
   const isZh = locale === 'zh-CN';
-  const labels: Record<NodeType, string> = isZh
-    ? {
-        text: '文本节点',
-        script: '剧本分镜',
-        image: '图片节点',
-        video: '视频节点',
-        director: 'AI 导演台',
-        editor: '视频剪辑器',
-        audio: '音频配音',
-        stage3d: '3D 虚拟片场',
-      }
-    : {
-        text: 'Text Node',
-        script: 'Script Shots',
-        image: 'Image Node',
-        video: 'Video Node',
-        director: 'AI Director',
-        editor: 'Video Editor',
-        audio: 'Audio & TTS',
-        stage3d: '3D Director Stage',
-      };
+  const labels = defaultNodeLabels(locale);
 
   const base: CanvasNodeData = {
     label: labels[nodeType],
@@ -886,6 +868,7 @@ export interface AppState extends ConfirmationState {
     description?: string;
     initialPrompt?: string; draftId?: string; source?: 'seedance_banner'; entryId?: string;
     initialFiles?: File[];
+    starterDagPrompt?: string;
     launchAgent?: boolean;
     agentId?: string;
     modelId?: string;
@@ -2139,6 +2122,23 @@ function createAppStore(
       await get().openCanvas(project.id, targetCanvasId);
     }
 
+    const starterPrompt = input.starterDagPrompt?.trim();
+    if (starterPrompt && !input.launchAgent) {
+      const key = canvasKey(project.id, targetCanvasId);
+      const aspect = input.aspectRatio ?? project.aspectRatio ?? get().defaultAspectRatio;
+      await applyCloudStarterDag({
+        projectId: project.id,
+        canvasId: targetCanvasId,
+        key,
+        prompt: starterPrompt,
+        aspectRatio: aspect,
+        hasCanvas: Boolean(get().canvases[key]),
+        makeDefaults: (nodeType, ar) => makeDefaultNodeData(nodeType, ar, get()),
+        updateCanvas: (k, patch) => set((state) => (state.canvases[k] ? { canvases: { ...state.canvases, [k]: { ...state.canvases[k], ...patch } } } : {})),
+        saveCanvas: (pid, cid, immediate) => get().saveCanvas(pid, cid, immediate),
+      });
+    }
+
     const uploadedAttachments: AssetRef[] = [];
     if (input.initialFiles?.length) {
       for (const file of input.initialFiles) {
@@ -2149,9 +2149,9 @@ function createAppStore(
     void get().refreshProjectAssets(project.id);
     // A blank project can navigate immediately. Waiting for its session list
     // here leaves the old URL (and active tab) pointing at the previous project.
-    const loadingSessions = get().loadSessions(project.id, targetCanvasId);
+    const loadingSessions = isCloudAgentDisabled() ? Promise.resolve() : get().loadSessions(project.id, targetCanvasId);
 
-    if (input.launchAgent && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
+    if (input.launchAgent && !isCloudAgentDisabled() && (input.initialPrompt?.trim() || uploadedAttachments.length > 0)) {
       await loadingSessions;
       lifetime.signal.throwIfAborted();
       set({ agentDock: 'sidebar' });
@@ -2286,8 +2286,8 @@ function createAppStore(
         };
       });
       void get().refreshCanvasMediaHealth(projectId, canvasId);
-      void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
-      void get().loadSessions(projectId, canvasId);
+      if (!isCloudViewer()) void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
+      if (!isCloudAgentDisabled()) void get().loadSessions(projectId, canvasId);
       return { ok: true, canvas };
     } catch (err) {
       if (navSeq !== workspaceNavSeq) {
@@ -5077,6 +5077,7 @@ function createAppStore(
     projectId: string, sessionId: string | undefined, draft: AgentTurnInput,
     delivery: 'turn' | 'message', options: SendOptions = {},
   ) {
+    if (isCloudAgentDisabled()) return false;
     const state = store.getState();
     const { canvasId } = draft;
     const expected = state.sessions[projectId]?.find(s => s.id === sessionId);

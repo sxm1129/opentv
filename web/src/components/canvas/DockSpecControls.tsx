@@ -5,6 +5,7 @@ import { cn } from 'open-design-ui/cn';
 import { Slider } from 'open-design-ui/slider';
 import { getModelPresentation, type VideoAudioCapability } from '@shared/model-presentation';
 import type { AspectRatio, CanvasNode, ModelDescriptor, NodeTake } from '@shared/types';
+import { isCloudDomMarker } from '../../api/transport';
 import { RatioGlyph } from './RatioGlyph';
 
 const IMAGE_RATIO_ORDER: ReadonlyArray<string> = [
@@ -153,7 +154,7 @@ export const VideoSpecPopoverContent: React.FC<VideoSpecPopoverProps> = ({
 
       {takeSpecsContent}
 
-      {cost != null && cost > 0 && (
+      {!isCloudDomMarker() && cost != null && cost > 0 && (
         <div className="otv-spec-inline-row">
           <span className="otv-spec-label">{isZh ? '当前版本费用' : 'Current take cost'}</span>
           <span className="otv-spec-value">${cost.toFixed(4)}</span>
@@ -415,7 +416,7 @@ export const ImageSpecPopoverContent: React.FC<SharedSpecProps> = ({
 
       {takeSpecsContent}
 
-      {cost != null && cost > 0 && (
+      {!isCloudDomMarker() && cost != null && cost > 0 && (
         <div className="otv-spec-inline-row">
           <span className="otv-spec-label">{isZh ? '当前版本费用' : 'Current take cost'}</span>
           <span className="otv-spec-value">${cost.toFixed(4)}</span>

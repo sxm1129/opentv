@@ -53,6 +53,8 @@ import { useProjectActions } from '../chrome/ProjectActions';
 import { ComposerAttachmentTray, type ComposerAttachmentItem } from '../common/ComposerAttachmentTray';
 import { isApiMounted } from '../../api/transport';
 import { MAX_COMPOSER_FILES, MAX_UPLOAD_FILE_BYTES, collectDroppedFiles, extractClipboardFiles, getFileVisualKind, maxUploadBytesForFile } from '../../utils/composerFiles';
+import { useIsCloudAgentDisabled, useIsCloudViewer } from '../../utils/cloudCapabilities';
+import { HomeComposerSettingsPopover } from './HomeComposerSettingsPopover';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { HomeExamples } from './HomeExamples';
 import { HomeSeedanceBanner } from './HomeSeedanceBanner';
@@ -69,6 +71,8 @@ function canonicalAgentId(raw?: string): string {
 
 export function HomeView() {
   const t = useI18n();
+  const cloudAgentDisabled = useIsCloudAgentDisabled();
+  const isViewer = useIsCloudViewer();
   const navigate = useNavigate();
   const locale = useAppStore((s) => s.locale);
   const isZh = locale === 'zh-CN'; const maasOnly = useAppStore(isMaasOnly);
@@ -447,6 +451,7 @@ export function HomeView() {
   }, []);
 
   const stageComposerFiles = (fileList: FileList | File[] | null) => {
+    if (isViewer) return;
     const incoming = fileList ? Array.from(fileList) : [];
     if (!incoming.length) return;
     const isZh = locale === 'zh-CN';
@@ -514,6 +519,10 @@ export function HomeView() {
   };
 
   const handleComposerLaunch = async () => {
+    if (isViewer) {
+      pushToast(t.cloud.readOnlyHint, 'warning');
+      return;
+    }
     const trimmedPrompt = prompt.trim();
     const filesToUpload = stagedFiles.map((s) => s.file);
     if (busy || (!trimmedPrompt && filesToUpload.length === 0)) return;
@@ -531,6 +540,39 @@ export function HomeView() {
       (isZh
         ? `请查看并处理我上传的文件（${filesToUpload.map((f) => f.name).join('、')}）。`
         : `Please inspect and work with my attached file(s): ${filesToUpload.map((f) => f.name).join(', ')}.`);
+    if (cloudAgentDisabled) {
+      setMentionOpen(false);
+      setSlashOpen(false);
+      setSettingsOpen(false);
+      setCreating(true);
+      try {
+        const firstStem = filesToUpload[0]?.name.replace(/\.[^.]+$/, '') || '';
+        const shortTitle = (trimmedPrompt || firstStem).replace(/\s+/g, ' ').slice(0, 18);
+        const created = await createProject({
+          name: shortTitle || t.home.newCanvasTitle,
+          kind: 'short-drama',
+          aspectRatio,
+          description: effectivePrompt,
+          starterDagPrompt: effectivePrompt,
+          draftId,
+          initialFiles: filesToUpload.length ? filesToUpload : undefined,
+          launchAgent: false,
+        });
+        setPrompt('');
+        draftTracking.reset(scope);
+        setMentions([]);
+        clearStagedFiles();
+        pushToast(t.cloud.starterCreatedToast, 'success');
+        const cid =
+          useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
+        void navigate(buildWorkspacePath(created.id, 'canvas', cid));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Failed to launch project', 'error');
+      } finally {
+        setCreating(false);
+      }
+      return;
+    }
     const activeMentions = mentions.length > 0 ? mentions : undefined;
     const explicitSettings =
       lastAgentSelection && lastAgentSelection.agentId === selectedAgentId
@@ -626,7 +668,7 @@ export function HomeView() {
   };
 
   const handleZipChange = async (file: File | undefined) => {
-    if (!file || busy) return;
+    if (!file || busy || isViewer) return;
     setCreating(true);
     try {
       const imported = await importProjectZip(file);
@@ -644,7 +686,7 @@ export function HomeView() {
 
   const handleImportFiles = async (fileList: FileList | File[] | null) => {
     const files = fileList ? Array.from(fileList) : [];
-    if (busy || files.length === 0) return;
+    if (busy || isViewer || files.length === 0) return;
 
     const { zipFile, validEntries, unsupportedNames } = partitionHomeImportFiles(files);
     if (zipFile) {
@@ -736,8 +778,10 @@ export function HomeView() {
           type="button"
           variant="plain"
           className="otv-hero-card otv-hero-card--canvas"
-          disabled={busy}
+          disabled={busy || isViewer}
+          title={isViewer ? t.cloud.readOnlyHint : undefined}
           onClick={() => {
+            if (isViewer) return;
             trackUiClick('project_create', 'create_blank', { trigger: 'home_quick_new' });
             void handleQuickNew();
           }}
@@ -753,13 +797,13 @@ export function HomeView() {
           className="otv-hero-drop-wrap"
           data-drag-over={isImportDragOver || undefined}
           onDragEnter={(e) => {
-            if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+            if (isViewer || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
             e.preventDefault();
             importDragDepthRef.current += 1;
             setIsImportDragOver(true);
           }}
           onDragOver={(e) => {
-            if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+            if (isViewer || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
             if (!isImportDragOver) setIsImportDragOver(true);
@@ -772,19 +816,20 @@ export function HomeView() {
             e.preventDefault();
             importDragDepthRef.current = 0;
             setIsImportDragOver(false);
-            void handleImportFiles(e.dataTransfer?.files ?? null);
+            if (!isViewer) void handleImportFiles(e.dataTransfer?.files ?? null);
           }}
         >
           <Button
             type="button"
             variant="plain"
             className="otv-hero-card otv-hero-card--import"
-            disabled={busy}
+            disabled={busy || isViewer}
             onClick={() => {
+              if (isViewer) return;
               trackUiClick('home_composer', 'import_files_to_canvas', { trigger: 'hero_card' });
               filesInputRef.current?.click();
             }}
-            title={t.home.importFilesHint}
+            title={isViewer ? t.cloud.readOnlyHint : t.home.importFilesHint}
             data-testid="import-files-card"
           >
             <span className="otv-hero-folder-icon" aria-hidden="true">
@@ -823,13 +868,13 @@ export function HomeView() {
             className="otv-composer-card"
             data-dragging={composerDragging || undefined}
             onDragEnter={(e) => {
-              if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+              if (isViewer || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
               e.preventDefault();
               composerDragDepthRef.current += 1;
               setComposerDragging(true);
             }}
             onDragOver={(e) => {
-              if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+              if (isViewer || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
               e.preventDefault();
               e.dataTransfer.dropEffect = 'copy';
               if (!composerDragging) setComposerDragging(true);
@@ -842,7 +887,7 @@ export function HomeView() {
               e.preventDefault();
               composerDragDepthRef.current = 0;
               setComposerDragging(false);
-              void collectDroppedFiles(e.dataTransfer).then((files) => stageComposerFiles(files));
+              if (!isViewer) void collectDroppedFiles(e.dataTransfer).then((files) => stageComposerFiles(files));
             }}
           >
             {composerDragging && (
@@ -861,14 +906,16 @@ export function HomeView() {
                 <Button
                   variant="plain"
                   type="button"
+                  disabled={isViewer}
                   data-permission-mode={permissionMode}
                   className={`otv-mode-status-chip${permissionMode === 'on-request' ? ' is-confirm' : ''}`}
                   onClick={() => {
+                    if (isViewer) return;
                     setSettingsOpen((v) => !v);
                     setMentionOpen(false);
                     setSlashOpen(false);
                   }}
-                  title={t.agentStatus.change}
+                  title={isViewer ? t.cloud.readOnlyHint : t.agentStatus.change}
                 >
                   <RiShieldCheckLine size={11} />
                   <span>{permissionMode === 'on-request' ? t.agentStatus.step : t.agentStatus.auto}</span>
@@ -877,13 +924,15 @@ export function HomeView() {
                   <Button
                     variant="plain"
                     type="button"
+                    disabled={isViewer}
                     className="otv-mode-status-chip"
                     onClick={() => {
+                      if (isViewer) return;
                       setSettingsOpen((v) => !v);
                       setMentionOpen(false);
                       setSlashOpen(false);
                     }}
-                    title={isZh ? '点击切换工作模式' : 'Click to change mode'}
+                    title={isViewer ? t.cloud.readOnlyHint : isZh ? '点击切换工作模式' : 'Click to change mode'}
                   >
                     <span>
                       {executionMode === 'plan'
@@ -911,13 +960,11 @@ export function HomeView() {
                     <Button
                       variant="plain"
                       type="button"
+                      disabled={isViewer}
                       className="otv-chip-remove-btn"
                       aria-label={isZh ? '移除引用' : 'Remove mention'}
-                      onClick={() =>
-                        setMentions((prev) =>
-                          prev.filter((x) => !(x.kind === m.kind && x.id === m.id)),
-                        )
-                      }
+                      title={isViewer ? t.cloud.readOnlyHint : undefined}
+                      onClick={() => { if (!isViewer) setMentions((prev) => prev.filter((x) => !(x.kind === m.kind && x.id === m.id))); }}
                     >
                       <RiCloseLine size={10} />
                     </Button>
@@ -927,8 +974,9 @@ export function HomeView() {
             <textarea
               ref={composerInputRef}
               rows={1}
+              disabled={isViewer}
               aria-label={t.home.composerPlaceholder}
-              placeholder={t.home.composerPlaceholder}
+              placeholder={isViewer ? t.cloud.readOnlyHint : t.home.composerPlaceholder}
               value={setupPrompt ?? prompt}
               onCompositionStart={() => {
                 composingRef.current = true;
@@ -994,8 +1042,8 @@ export function HomeView() {
                         variant="ghost"
                         size="sm"
                         className="rounded-full"
-                        disabled={busy}
-                        title={t.home.importLocalTitle}
+                        disabled={busy || isViewer}
+                        title={isViewer ? t.cloud.readOnlyHint : t.home.importLocalTitle}
                         aria-label={t.home.importLocalTitle}
                         data-testid="home-import-menu"
                         icon={<RiAddLine size={20} aria-hidden="true" />}
@@ -1087,7 +1135,7 @@ export function HomeView() {
                   variant="plain"
                   className="otv-icon-action otv-editor-toggle"
                   aria-expanded={mentionOpen}
-                  disabled={busy}
+                  disabled={busy || isViewer}
                   onClick={() => {
                     if (!mentionOpen) trackUiClick('home_composer', 'open_mention');
                     setMentionOpen((v) => !v);
@@ -1103,7 +1151,7 @@ export function HomeView() {
                   variant="plain"
                   className="otv-icon-action otv-editor-toggle"
                   aria-expanded={slashOpen}
-                  disabled={busy}
+                  disabled={busy || isViewer}
                   onClick={() => {
                     if (!slashOpen) trackUiClick('home_composer', 'open_slash');
                     setSlashQuery('');
@@ -1116,19 +1164,21 @@ export function HomeView() {
                   data-testid="home-slash-btn"
                   icon={<RiSlashCommands2 size={14} />}
                 />
-                <AgentModelPicker
-                  agentId={selectedAgentId}
-                  modelId={selectedModelId || 'default'}
-                  reasoning={selectedReasoning}
-                  side="bottom"
-                  align="start"
-                  disabled={busy}
-                  isZh={isZh}
-                  testId="home-agent-picker"
-                  trackingArea="home_composer"
-                  onOpen={() => void useAppStore.getState().refreshAgents()}
-                  onSelect={handlePickerSelect}
-                />
+                {!cloudAgentDisabled && (
+                  <AgentModelPicker
+                    agentId={selectedAgentId}
+                    modelId={selectedModelId || 'default'}
+                    reasoning={selectedReasoning}
+                    side="bottom"
+                    align="start"
+                    disabled={busy || isViewer}
+                    isZh={isZh}
+                    testId="home-agent-picker"
+                    trackingArea="home_composer"
+                    onOpen={() => void useAppStore.getState().refreshAgents()}
+                    onSelect={handlePickerSelect}
+                  />
+                )}
               </div>
 
               <div className="otv-composer-right">
@@ -1138,7 +1188,7 @@ export function HomeView() {
                   className={`otv-composer-settings-btn ${settingsOpen ? 'is-open' : ''}`}
                   data-has-badge={hasNonDefaultSettings || undefined}
                   data-testid="home-composer-settings-btn"
-                  disabled={busy}
+                  disabled={busy || isViewer}
                   onClick={() => {
                     if (!settingsOpen) trackUiClick('home_composer', 'open_settings');
                     setSettingsOpen((v) => !v);
@@ -1156,9 +1206,9 @@ export function HomeView() {
                   variant="primary"
                   size="sm"
                   className="rounded-full"
-                  disabled={busy || (!prompt.trim() && stagedFiles.length === 0)}
+                  disabled={busy || isViewer || (!prompt.trim() && stagedFiles.length === 0)}
                   onClick={() => void handleComposerLaunch()}
-                  title={t.home.composerLaunch}
+                  title={isViewer ? t.cloud.readOnlyHint : t.home.composerLaunch}
                   aria-label={t.home.composerLaunch}
                   icon={<RiArrowUpLine size={17} aria-hidden="true" />}
                   data-testid="home-composer-launch"
@@ -1279,109 +1329,30 @@ export function HomeView() {
 
             {/* Confirmation & workflow settings popover (downward on Home, parity with internal AgentPanel) */}
             {settingsOpen && (
-              <div
-                className="otv-composer-settings-popover otv-home-popover otv-home-popover--end"
-                role="dialog"
-                aria-label={isZh ? '执行与确认设置' : 'Execution & confirmation settings'}
-                data-testid="home-composer-settings-popover"
-              >
-                <div className="otv-composer-settings-group">
-                  <div className="otv-composer-settings-label">
-                    {isZh ? '操作确认方式' : 'Confirmation mode'}
-                  </div>
-                  <div className="otv-composer-seg">
-                    <Button
-                      variant="plain"
-                      type="button"
-                      className="otv-composer-seg-btn"
-                      data-active={permissionMode === 'on-request' || undefined}
-                      onClick={() => {
-                        trackUiClick('home_composer', 'toggle_permission', { option_value: 'on-request' });
-                        setPermissionMode('on-request');
-                      }}
-                    >
-                      {t.agentStatus.step}
-                    </Button>
-                    <Button
-                      variant="plain"
-                      type="button"
-                      className="otv-composer-seg-btn"
-                      data-active={permissionMode === 'auto' || undefined}
-                      onClick={() => {
-                        trackUiClick('home_composer', 'toggle_permission', { option_value: 'auto' });
-                        setPermissionMode('auto');
-                      }}
-                    >
-                      {t.agentStatus.auto}
-                    </Button>
-                  </div>
-                  <p className="otv-composer-settings-hint">
-                    {permissionMode === 'on-request'
-                      ? isZh
-                        ? '搭建节点、修改画布或生成素材前逐一展示详情并等待确认。'
-                        : 'Pause and show a plain-language summary before each canvas or media action.'
-                      : isZh
-                        ? '按计划连续自动执行所有工具步骤，无需中途弹窗确认。'
-                        : 'Run all canvas and media actions continuously without pausing.'}
-                  </p>
-                </div>
-
-                <div className="otv-composer-settings-group">
-                  <div className="otv-composer-settings-label">
-                    {isZh ? '工作模式' : 'Workflow mode'}
-                  </div>
-                  <div className="otv-composer-seg">
-                    {(
-                      [
-                        { id: 'auto', label: isZh ? '完整执行' : 'Full' },
-                        { id: 'plan', label: isZh ? '仅做规划' : 'Plan only' },
-                        { id: 'canvas-only', label: isZh ? '仅搭画布' : 'Canvas only' },
-                      ] as const
-                    ).map((item) => (
-                      <Button
-                        key={item.id}
-                        variant="plain"
-                        type="button"
-                        className="otv-composer-seg-btn"
-                        data-active={executionMode === item.id || undefined}
-                        onClick={() => {
-                          trackUiClick('home_composer', 'switch_agent_mode', { option_value: item.id });
-                          setExecutionMode(item.id);
-                        }}
-                      >
-                        {item.label}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="otv-composer-settings-group">
-                  <div className="otv-composer-settings-label">
-                    {isZh ? '画面比例' : 'Aspect ratio'}
-                  </div>
-                  <div className="otv-composer-seg">
-                    {(['9:16', '16:9', '1:1'] as const).map((ratio) => (
-                      <Button
-                        key={ratio}
-                        variant="plain"
-                        type="button"
-                        className="otv-composer-seg-btn"
-                        data-active={aspectRatio === ratio || undefined}
-                        onClick={() => {
-                          trackUiClick('home_composer', 'select_aspect_ratio', { option_value: ratio });
-                          setAspectRatio(ratio);
-                        }}
-                      >
-                        {ratio}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <HomeComposerSettingsPopover
+                stepLabel={t.agentStatus.step}
+                autoLabel={t.agentStatus.auto}
+                permissionMode={permissionMode}
+                executionMode={executionMode}
+                aspectRatio={aspectRatio}
+                onPermissionChange={setPermissionMode}
+                onExecutionModeChange={setExecutionMode}
+                onAspectRatioChange={setAspectRatio}
+              />
             )}
           </div>
 
-          <HomeExamples prompt={prompt} inputRef={composerInputRef} example={example} busy={busy} />
+          {isViewer ? (
+            <p className="otv-muted" style={{ margin: 'var(--od-space-8) 0 0', fontSize: 'var(--od-text-xs)' }} data-testid="home-viewer-readonly">
+              {t.cloud.readOnlyHint}
+            </p>
+          ) : cloudAgentDisabled ? (
+            <p className="otv-muted" style={{ margin: 'var(--od-space-8) 0 0', fontSize: 'var(--od-text-xs)' }} data-testid="home-cloud-starter-hint">
+              {t.cloud.composerDisabledAgentHint}
+            </p>
+          ) : null}
+
+          <HomeExamples prompt={prompt} inputRef={composerInputRef} example={example} busy={busy || isViewer} />
         </div>
       </section>
 

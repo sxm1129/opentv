@@ -1,4 +1,7 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
+import { useIsCloudViewer } from '../../utils/cloudCapabilities';
+import { useI18n } from '../../store/useI18n';
+import { EmptyCanvasOverlay } from './EmptyCanvasOverlay';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
@@ -27,12 +30,7 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import reactFlowCss from '@xyflow/react/dist/style.css?inline';
-import RiVideoLine from 'open-design-ui/icons/video-line';
-import RiCursorLine from 'open-design-ui/icons/cursor-line';
-import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiHistoryLine from 'open-design-ui/icons/history-line';
-import RiImageAddLine from 'open-design-ui/icons/image-add-line';
-import RiRhythmLine from 'open-design-ui/icons/rhythm-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import { Alert } from 'open-design-ui/alert';
@@ -230,6 +228,8 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 }
 
 const CanvasInner: React.FC = () => {
+  const t = useI18n();
+  const isViewer = useIsCloudViewer();
   const locale = useAppStore((s) => s.locale);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
@@ -784,6 +784,7 @@ const CanvasInner: React.FC = () => {
         setSelectedNodeIds(Array.from(nextSelected));
       }
 
+      if (isViewer) return;
       // Removals are handled atomically via ReactFlow onDelete -> deleteElements
       // so deleting connected nodes records a single Undo snapshot instead of two.
       const structuralChanges = changes.filter(
@@ -806,7 +807,7 @@ const CanvasInner: React.FC = () => {
       }));
       setNodes(mapped, shouldPersist);
     },
-    [canvasNodes, rfNodes, setNodes, setSelectedNodeIds],
+    [canvasNodes, rfNodes, setNodes, setSelectedNodeIds, isViewer],
   );
 
   const handleEdgesChange = useCallback(
@@ -826,6 +827,7 @@ const CanvasInner: React.FC = () => {
         setSelectedEdgeIds(Array.from(nextSelected));
       }
 
+      if (isViewer) return;
       const otherChanges = changes.filter((c) => c.type !== 'select' && c.type !== 'remove');
       if (otherChanges.length === 0) return;
       const existingById = new Map(canvasEdges.map((e) => [e.id, e]));
@@ -844,21 +846,23 @@ const CanvasInner: React.FC = () => {
       });
       setEdges(mapped, true, true);
     },
-    [canvasEdges, rfEdges, setEdges, setSelectedEdgeIds],
+    [canvasEdges, rfEdges, setEdges, setSelectedEdgeIds, isViewer],
   );
 
   const handleElementsDelete = useCallback(
     ({ nodes, edges }: { nodes: Node[]; edges: Edge[] }) => {
+      if (isViewer) return;
       deleteElements(
         nodes.map((n) => n.id),
         edges.map((e) => e.id),
       );
     },
-    [deleteElements],
+    [deleteElements, isViewer],
   );
 
   const handleIsValidConnection = useCallback<IsValidConnection>(
     (connection) => {
+      if (isViewer) return false;
       if (!connection.source || !connection.target || connection.source === connection.target) {
         return false;
       }
@@ -867,11 +871,12 @@ const CanvasInner: React.FC = () => {
       if (!src || !tgt) return false;
       return canNodesConnect(src.type, tgt.type, canvasPortMode(tgt));
     },
-    [nodesById],
+    [nodesById, isViewer],
   );
 
   const handleConnect = useCallback(
     (connection: Connection) => {
+      if (isViewer) return;
       if (connection.source && connection.target) {
         const srcHandle =
           connection.sourceHandle && connection.sourceHandle !== 'out'
@@ -884,11 +889,12 @@ const CanvasInner: React.FC = () => {
         connectNodes(connection.source, connection.target, srcHandle, tgtHandle);
       }
     },
-    [connectNodes],
+    [connectNodes, isViewer],
   );
 
   const handleConnectStart = useCallback(
     (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
+      if (isViewer) return;
       setQuickConnect(null);
       setContextMenu(null);
       setSpawnPicker(null);
@@ -914,13 +920,13 @@ const CanvasInner: React.FC = () => {
         channel: matched.channel,
       });
     },
-    [nodesById],
+    [nodesById, isViewer],
   );
 
   const handleConnectEnd = useCallback(
     (event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
       setActiveConnect(null);
-      if (connectionState.isValid || !connectionState.fromNode || !stageRef.current) {
+      if (isViewer || connectionState.isValid || !connectionState.fromNode || !stageRef.current) {
         return;
       }
       const targetEl = event.target as HTMLElement | null;
@@ -1020,7 +1026,7 @@ const CanvasInner: React.FC = () => {
         draftLine,
       });
     },
-    [nodesById, reactFlow, connectNodes],
+    [nodesById, reactFlow, connectNodes, isViewer],
   );
 
   const handlePortQuickAdd = useCallback(
@@ -1152,7 +1158,7 @@ const CanvasInner: React.FC = () => {
   const handleNodeDragStop = useCallback(() => {
     const origin = dragOriginRef.current;
     dragOriginRef.current = null;
-    if (!origin) return;
+    if (isViewer || !origin) return;
     const active = useAppStore.getState().getActiveCanvas();
     if (!active) return;
     const moved = active.nodes.some((n) => {
@@ -1163,14 +1169,14 @@ const CanvasInner: React.FC = () => {
     if (moved) {
       pushHistorySnapshot(origin.snapshot);
     }
-  }, [pushHistorySnapshot]);
+  }, [pushHistorySnapshot, isViewer]);
 
   const handleAutoLayout = useCallback(() => {
-    if (canvasNodes.length === 0) return;
+    if (isViewer || canvasNodes.length === 0) return;
     const laidOut = computeCompactAutoLayout(canvasNodes, canvasEdges, measuredRef.current);
     setNodes(laidOut, true, true);
     schedule(() => void reactFlow.fitView({ padding: 0.2, duration: 250 }), 60);
-  }, [canvasNodes, canvasEdges, setNodes, reactFlow, schedule]);
+  }, [canvasNodes, canvasEdges, setNodes, reactFlow, schedule, isViewer]);
 
   const spawnDroppedFiles = useCallback(
     async (files: File[], flowOrigin: { x: number; y: number }, targetNodeId?: string | null) => {
@@ -1307,22 +1313,22 @@ const CanvasInner: React.FC = () => {
 
   const handleCanvasDragEnter = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      if (!hasSupportedDragPayload(e.dataTransfer)) return;
+      if (isViewer || !hasSupportedDragPayload(e.dataTransfer)) return;
       e.preventDefault();
       dragDepthRef.current += 1;
       setIsDragOver(true);
     },
-    [hasSupportedDragPayload],
+    [hasSupportedDragPayload, isViewer],
   );
 
   const handleCanvasDragOver = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      if (!hasSupportedDragPayload(e.dataTransfer)) return;
+      if (isViewer || !hasSupportedDragPayload(e.dataTransfer)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
       if (!isDragOver) setIsDragOver(true);
     },
-    [hasSupportedDragPayload, isDragOver],
+    [hasSupportedDragPayload, isDragOver, isViewer],
   );
 
   const handleCanvasDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
@@ -1339,7 +1345,7 @@ const CanvasInner: React.FC = () => {
     (e: React.DragEvent<HTMLDivElement>) => {
       dragDepthRef.current = 0;
       setIsDragOver(false);
-      if (!hasSupportedDragPayload(e.dataTransfer)) return;
+      if (isViewer || !hasSupportedDragPayload(e.dataTransfer)) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -1437,6 +1443,7 @@ const CanvasInner: React.FC = () => {
       }
     },
     [
+      isViewer,
       hasSupportedDragPayload,
       reactFlow,
       spawnDroppedInternalAsset,
@@ -1458,6 +1465,7 @@ const CanvasInner: React.FC = () => {
     };
 
     const onAddCenter = (ev: Event) => {
+      if (isViewer) return;
       const detail = (ev as CustomEvent<{ nodeType?: NodeType }>).detail;
       if (!detail?.nodeType) return;
       spawnNodeAtCenter(detail.nodeType);
@@ -1497,6 +1505,7 @@ const CanvasInner: React.FC = () => {
           }
         }
         if (lower === 'v') {
+          if (isViewer) return;
           const state = useAppStore.getState();
           if (state.clipboard && state.clipboard.nodes.length > 0) {
             ev.preventDefault();
@@ -1505,6 +1514,7 @@ const CanvasInner: React.FC = () => {
           }
         }
         if (lower === 'd') {
+          if (isViewer) return;
           const state = useAppStore.getState();
           if (state.selectedNodeIds.length > 0) {
             ev.preventDefault();
@@ -1571,6 +1581,7 @@ const CanvasInner: React.FC = () => {
     };
 
     const onPaste = (ev: ClipboardEvent) => {
+      if (isViewer) return;
       const target = ev.target as HTMLElement | null;
       if (
         target &&
@@ -1614,7 +1625,7 @@ const CanvasInner: React.FC = () => {
       window.removeEventListener('paste', onPaste);
     };
   }, [
-    checkingDraft, canvasNodes, reactFlow, addNode,
+    checkingDraft, isViewer, canvasNodes, reactFlow, addNode,
     centerOnNode,
     spawnNodeAtCenter,
     handleAutoLayout,
@@ -1729,7 +1740,7 @@ const CanvasInner: React.FC = () => {
   }, [reactFlow, canvasInputMode, clientPlatform, classifyWheel, dismissCanvasMenus]);
 
   const openSpawnPickerAt = (clientX: number, clientY: number) => {
-    if (!stageRef.current) return;
+    if (isViewer || !stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
     const flowPos = reactFlow.screenToFlowPosition({ x: clientX, y: clientY });
     setQuickConnect(null);
@@ -2108,7 +2119,7 @@ const CanvasInner: React.FC = () => {
           }}
           connectOnClick={false}
           connectionDragThreshold={5}
-          deleteKeyCode={checkingDraft ? null : ['Backspace', 'Delete']}
+          deleteKeyCode={checkingDraft || isViewer ? null : ['Backspace', 'Delete']}
           onPaneClick={(e) => {
             dismissCanvasMenus();
             selectNode(null);
@@ -2122,7 +2133,7 @@ const CanvasInner: React.FC = () => {
           }}
           onPaneContextMenu={(e) => {
             e.preventDefault();
-            if (!stageRef.current) return;
+            if (isViewer || !stageRef.current) return;
             const rect = stageRef.current.getBoundingClientRect();
             const flowPos = reactFlow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
             setSpawnPicker(null);
@@ -2140,7 +2151,7 @@ const CanvasInner: React.FC = () => {
             const target = e.target;
             if (target instanceof HTMLElement && (target.matches('input, textarea') || target.isContentEditable)) return;
             e.preventDefault();
-            if (!stageRef.current) return;
+            if (isViewer || !stageRef.current) return;
             const rect = stageRef.current.getBoundingClientRect();
             const canvasNode = nodesById.get(node.id);
             setSpawnPicker(null);
@@ -2170,7 +2181,7 @@ const CanvasInner: React.FC = () => {
           }}
           onEdgeContextMenu={(e, edge) => {
             e.preventDefault();
-            if (!stageRef.current) return;
+            if (isViewer || !stageRef.current) return;
             const rect = stageRef.current.getBoundingClientRect();
             setSpawnPicker(null);
             setQuickConnect(null);
@@ -2183,9 +2194,9 @@ const CanvasInner: React.FC = () => {
           }}
           panOnDrag={isPanMode ? true : [1]}
           selectionOnDrag={activeTool === 'select'}
-          nodesDraggable={!isPanMode}
-          nodesConnectable={!isPanMode}
-          elementsSelectable={!isPanMode}
+          nodesDraggable={!isViewer && !isPanMode}
+          nodesConnectable={!isViewer && !isPanMode}
+          elementsSelectable={isViewer ? true : !isPanMode}
           zoomOnScroll={false}
           panOnScroll={false}
           zoomOnPinch={false}
@@ -2234,107 +2245,17 @@ const CanvasInner: React.FC = () => {
 
         {/* Empty Canvas Onboarding */}
         {canvasNodes.length === 0 && (
-          <div className="otv-empty-canvas-overlay">
-            <div className="otv-empty-canvas-box">
-              <div className="otv-empty-hint-pill">
-                <span>{isZh ? '双击画布' : 'Double-click canvas'}</span>
-                <RiCursorLine size={13} className="otv-empty-hint-icon" aria-hidden="true" />
-                <span>{isZh ? '创建节点' : 'Create node'}</span>
-              </div>
-
-              <div className="otv-empty-cards-4">
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-empty-card"
-                  title={isZh ? '打开侧边栏资产库并上传本地文件' : 'Open Asset Library to upload local files'}
-                  onClick={() => {
-                    trackUiClick('project_import', 'link_folder', {
-                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                    });
-                    requestAssetDrawerTab('local');
-                  }}
-                >
-                  <span className="otv-empty-card-icon">
-                    <RiFolderAddLine size={20} aria-hidden="true" />
-                  </span>
-                  <span className="otv-empty-card-title">
-                    {isZh ? '连接本地资产库' : 'Local Asset Library'}
-                  </span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-empty-card"
-                  title={isZh ? '文生图、图生图与角色参考图' : 'Text-to-image, edits & reference frames'}
-                  onClick={() => {
-                    trackUiClick('canvas_create', 'add_node', {
-                      option_value: 'image',
-                      trigger: 'empty_guide',
-                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                    });
-                    spawnNodeAtCenter('image');
-                  }}
-                >
-                  <span className="otv-empty-card-icon">
-                    <RiImageAddLine size={20} aria-hidden="true" />
-                  </span>
-                  <span className="otv-empty-card-title">
-                    {isZh ? '生成图片' : 'Generate Image'}
-                  </span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-empty-card"
-                  title={isZh ? '首帧、首尾帧与参考图生成视频' : 'Animate keyframes and references into video'}
-                  onClick={() => {
-                    trackUiClick('canvas_create', 'add_node', {
-                      option_value: 'video',
-                      trigger: 'empty_guide',
-                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                    });
-                    spawnNodeAtCenter('video');
-                  }}
-                >
-                  <span className="otv-empty-card-icon">
-                    <RiVideoLine size={20} aria-hidden="true" />
-                  </span>
-                  <span className="otv-empty-card-title">
-                    {isZh ? '生成视频' : 'Generate Video'}
-                  </span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="plain"
-                  className="otv-empty-card"
-                  title={isZh ? '角色配音、环境音效与背景配乐' : 'Voiceover, sound effects & background music'}
-                  onClick={() => {
-                    trackUiClick('canvas_create', 'add_node', {
-                      option_value: 'audio',
-                      trigger: 'empty_guide',
-                      ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                    });
-                    spawnNodeAtCenter('audio');
-                  }}
-                >
-                  <span className="otv-empty-card-icon">
-                    <RiRhythmLine size={20} aria-hidden="true" />
-                  </span>
-                  <span className="otv-empty-card-title">
-                    {isZh ? '生成音频' : 'Generate Audio'}
-                  </span>
-                </Button>
-              </div>
-            </div>
-          </div>
+          <EmptyCanvasOverlay
+            isViewer={isViewer}
+            readOnlyHint={t.cloud.readOnlyHint}
+            activeProjectId={activeProjectId}
+            onRequestLocalAssets={() => requestAssetDrawerTab('local')}
+            onSpawnNode={(nodeType) => spawnNodeAtCenter(nodeType)}
+          />
         )}
 
         {/* Multi-Selection Top Action Toolbar */}
-        {selectedNodeIds.length > 1 && (
+        {!isViewer && selectedNodeIds.length > 1 && (
           <MultiSelectBar
             selectedCount={selectedNodeIds.length}
             isZh={isZh}

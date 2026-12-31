@@ -21,7 +21,7 @@ import { useHref } from 'react-router';
 import type { CanvasNode, TemplateBeat } from '@shared/types';
 import { streamPreviews } from '@/data/examplePreviews';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
-import { apiFetch, productMediaUrl } from '../../api/transport';
+import { apiFetch, isCloudDomMarker, productMediaUrl } from '../../api/transport';
 import type { FeaturedCanvasCase, FeaturedCategory } from '../../data/featuredCases';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -815,10 +815,10 @@ export function TemplateDetailModal({
                           </strong>
                         </div>
                       )}
-                      <div className="otv-tpl-metric">
+                      {!isCloudDomMarker() && (<div className="otv-tpl-metric">
                         <span className="otv-tpl-metric-label">{zh ? '预估单次成本' : 'Est. Cost'}</span>
                         <strong className="otv-tpl-metric-val">{item.estCost || '~$0.25'}</strong>
-                      </div>
+                      </div>)}
                       <div className="otv-tpl-metric">
                         <span className="otv-tpl-metric-label">{metric4Label}</span>
                         <strong className="otv-tpl-metric-val" title={metric4Value}>{metric4Value}</strong>

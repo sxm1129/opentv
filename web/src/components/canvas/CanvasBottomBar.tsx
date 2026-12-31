@@ -29,6 +29,7 @@ import { useCloudSession } from '@/store/cloudSession';
 import { useAppStore, type CanvasToolMode, type ViewMode } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { useI18n } from '@/store/useI18n';
+import { useIsCloudViewer } from '@/utils/cloudCapabilities';
 import type { CanvasInputMode } from '@/utils/canvasInput';
 import { useCanvasInteraction } from './CanvasInteractionContext';
 
@@ -51,6 +52,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
 }) => {
   const navigate = useNavigate();
   const t = useI18n();
+  const isViewer = useIsCloudViewer();
   const locale = useAppStore((s) => s.locale);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
@@ -97,6 +99,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
     : copy.runAll;
 
   const handleRun = (scope: WorkflowScope) => {
+    if (isViewer) return;
     const currentShots = 'nodeIds' in scope;
     trackUiClick('canvas_run', currentShots ? 'run_selected' : 'run_all', {
       ...(activeProjectId ? { work_id: activeProjectId } : {}),
@@ -323,10 +326,12 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
         variant="ghost"
         size="xs"
         icon={<RiLayoutGridLine size={14} aria-hidden="true" />}
-        title={t.workspace.autoLayoutTooltip}
+        disabled={isViewer}
+        title={isViewer ? t.cloud.readOnlyHint : t.workspace.autoLayoutTooltip}
         aria-label={t.workspace.autoLayoutDesc}
         data-testid="canvas-auto-layout-btn"
         onClick={() => {
+          if (isViewer) return;
           trackUiClick('canvas_bottom_bar', 'auto_layout');
           onAutoLayout();
         }}
@@ -455,7 +460,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             variant="secondary"
             size="xs"
             className="otv-bar-run-btn"
-            disabled={isWorkflowRunning || Boolean(workflowDisabledReason)}
+            disabled={isViewer || isWorkflowRunning || Boolean(workflowDisabledReason)}
             icon={
               isWorkflowRunning ? (
                 <RiLoader4Line ref={animateSpinner} size={12} className="otv-spin" aria-hidden="true" />
@@ -466,7 +471,7 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
             onClick={() => handleRun(currentIds ? { nodeIds: currentIds } : { all: true })}
             aria-label={runLabel}
             aria-describedby={workflowDisabledReason && !isWorkflowRunning && !anyMenuOpen ? 'canvas-run-reason' : undefined}
-            title={workflowDisabledReason ?? (currentIds
+            title={isViewer ? t.cloud.readOnlyHint : workflowDisabledReason ?? (currentIds
               ? copy.runCurrentHint
               : copy.runAllHint)}
           >
@@ -505,8 +510,8 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
                   variant="secondary"
                   size="sm"
                   data-testid="director-run-all"
-                  disabled={isWorkflowRunning || Boolean(allDisabledReason)}
-                  title={allDisabledReason}
+                  disabled={isViewer || isWorkflowRunning || Boolean(allDisabledReason)}
+                  title={isViewer ? t.cloud.readOnlyHint : allDisabledReason}
                   onClick={() => {
                     setRunMenuOpen(false);
                     handleRun({ all: true });

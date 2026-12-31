@@ -7,6 +7,8 @@ import { DuplicateIcon } from '@/components/common/ToolIcons';
 import { IconButton } from 'open-design-ui/icon-button';
 import { getQueueCopy } from '@/i18n/video-orders';
 import { useAppStore } from '@/store/useAppStore';
+import { useI18n } from '@/store/useI18n';
+import { useIsCloudViewer } from '@/utils/cloudCapabilities';
 
 interface NodeActionsProps {
   id: string;
@@ -18,6 +20,8 @@ interface NodeActionsProps {
 }
 
 export function NodeActions({ id, busy, queued = false, hovered, runDisabledReason, onPreview }: NodeActionsProps) {
+  const t = useI18n();
+  const isViewer = useIsCloudViewer();
   const zh = useAppStore(s => s.locale === 'zh-CN');
   const qCopy = getQueueCopy(zh);
   const run = useAppStore(s => s.runNode);
@@ -60,16 +64,36 @@ export function NodeActions({ id, busy, queued = false, hovered, runDisabledReas
     ...(onPreview ? [{ label: zh ? '放大预览' : 'Expand preview', icon: RiZoomInLine, click: onPreview }] : []),
     {
       label: zh ? '运行此节点' : 'Run node',
-      title: queued
-        ? qCopy.queuedWaiting
-        : (runDisabledReason || (zh ? '运行此节点' : 'Run node')),
+      title: isViewer
+        ? t.cloud.readOnlyHint
+        : queued
+          ? qCopy.queuedWaiting
+          : (runDisabledReason || (zh ? '运行此节点' : 'Run node')),
       icon: RiPlayLine,
-      click: () => run(id),
-      disabled: busy || queued || Boolean(runDisabledReason),
+      click: () => { if (!isViewer) return run(id); },
+      disabled: isViewer || busy || queued || Boolean(runDisabledReason),
     },
-    { label: zh ? 'A/B 分支对比' : 'Branch A/B Compare', icon: RiGitBranchLine, click: () => branch(id) },
-    { label: zh ? '复制节点' : 'Duplicate', icon: DuplicateIcon, click: () => duplicate(id) },
-    { label: zh ? '删除节点' : 'Delete', icon: RiDeleteBinLine, click: () => remove(id) },
+    {
+      label: zh ? 'A/B 分支对比' : 'Branch A/B Compare',
+      title: isViewer ? t.cloud.readOnlyHint : undefined,
+      icon: RiGitBranchLine,
+      click: () => { if (!isViewer) branch(id); },
+      disabled: isViewer,
+    },
+    {
+      label: zh ? '复制节点' : 'Duplicate',
+      title: isViewer ? t.cloud.readOnlyHint : undefined,
+      icon: DuplicateIcon,
+      click: () => { if (!isViewer) duplicate(id); },
+      disabled: isViewer,
+    },
+    {
+      label: zh ? '删除节点' : 'Delete',
+      title: isViewer ? t.cloud.readOnlyHint : undefined,
+      icon: RiDeleteBinLine,
+      click: () => { if (!isViewer) remove(id); },
+      disabled: isViewer,
+    },
   ];
 
   return (
