@@ -10,6 +10,7 @@ export interface ImageOrder {
   modelId: string;
   accountHash: string;
   completionDigest?: string;
+  billingOpId?: string;
   inputKey: string;
   prompt?: string;
   aspectRatio?: AspectRatio;
@@ -41,11 +42,12 @@ export function mergeImageOrder(orders: readonly ImageOrder[], order: ImageOrder
   const next = [...orders];
   if (previous) {
     next[index] = previous.status === 'succeeded' && order.status === 'pending'
-      ? { ...previous, jobId: order.jobId ?? previous.jobId, completionDigest: order.completionDigest ?? previous.completionDigest, updatedAt: new Date().toISOString() }
+      ? { ...previous, jobId: order.jobId ?? previous.jobId, completionDigest: order.completionDigest ?? previous.completionDigest, billingOpId: previous.billingOpId ?? order.billingOpId, updatedAt: new Date().toISOString() }
       : {
           ...order,
           jobId: replaceOwner ? (order.jobId ?? previous.jobId) : (previous.jobId ?? order.jobId),
           completionDigest: replaceOwner ? (order.completionDigest ?? previous.completionDigest) : (previous.completionDigest ?? order.completionDigest),
+          billingOpId: previous.billingOpId ?? order.billingOpId,
           prompt: order.prompt ?? previous.prompt,
           waitTimedOut: order.waitTimedOut ?? previous.waitTimedOut,
           createdAt: previous.createdAt,

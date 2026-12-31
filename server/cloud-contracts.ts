@@ -63,6 +63,13 @@ export interface JobSchedulerAdapter {
   finishAccepted?(scope: JobScope, jobId: string, snapshot: JobSnapshot): Promise<boolean>;
   /** Finalize an accepted job that failed before acquiring a work-unit lease. */
   failAccepted?(scope: JobScope, jobId: string, snapshot: JobSnapshot): Promise<boolean>;
+  /** Register an AbortController to abort promptly when a parent workflow is cancelled. */
+  registerWorkflowCancel?(jobId: string, controller: AbortController): () => void;
+  checkWorkflowCancelled?(scope: JobScope, jobId: string, controller: AbortController): Promise<boolean>;
+  /** Sync global resource_limits capacities with runtime configuration. */
+  syncResourceLimits?(limits: { ffmpeg: number; remote: number }): Promise<void>;
+  /** Wake local queued lease waiters after a slot is freed (e.g. from PG LISTEN/NOTIFY). */
+  wakeWaiters?(resourceClass?: 'remote' | 'ffmpeg'): void;
   lookupPersistedJob(scope: JobScope, jobId: string): Promise<JobSnapshot | undefined>;
   cancel(scope: JobScope, jobId: string): Promise<{ ok: boolean; job: WorkflowJob }>;
 }
@@ -220,9 +227,11 @@ export interface CloudProviderHooks {
   /** Reserved for M2 quota ledger wiring in ProviderService / WorkflowExecutor. */
   billingHook?: {
     reserve?: (input: CloudBillingReserveInput) => Promise<CloudBillingReservation>;
+    markDispatching?: (input: { opId: string }) => Promise<void>;
     settle?: (input: CloudBillingSettleInput) => Promise<void>;
     release?: (input: CloudBillingReleaseInput) => Promise<void>;
     markPendingOrUnknown?: (input: CloudBillingPendingInput) => Promise<void>;
+    lookupOpByTaskId?: (taskId: string) => Promise<string | undefined>;
   };
 }
 

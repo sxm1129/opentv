@@ -59,6 +59,8 @@ export async function runAdminCli(
         accessKeyId: cfg.s3!.accessKeyId,
         secretAccessKey: cfg.s3!.secretAccessKey,
         publicOrigin: cfg.s3!.publicOrigin,
+        forcePathStyle: cfg.s3!.forcePathStyle ?? false,
+        publicOriginIncludesBucket: cfg.s3!.publicOriginIncludesBucket ?? 'auto',
       });
       const probe = await s3.probeCorsRedirect(cfg.trustedOrigins);
       return { exitCode: probe.ok ? 0 : 1, output: JSON.stringify(probe) };

@@ -263,6 +263,24 @@ export class QuotaLedger {
     return Boolean(res.rowCount && res.rowCount > 0);
   }
 
+  async findOperationByTaskId(
+    workspaceId: string,
+    taskId: string,
+  ): Promise<{ opId: string; state: ChargeState } | undefined> {
+    const cleanTaskId = taskId.trim();
+    if (!cleanTaskId) return undefined;
+    const res = await this.pool.query<{ op_id: string; state: ChargeState }>(
+      `SELECT op_id, state
+       FROM charge_operations
+       WHERE workspace_id = $1 AND task_id = $2
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+      [workspaceId, cleanTaskId],
+    );
+    const row = res.rows[0];
+    return row ? { opId: row.op_id, state: row.state } : undefined;
+  }
+
   async markPendingOrUnknown(
     workspaceId: string,
     opId: string,

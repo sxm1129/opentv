@@ -78,6 +78,7 @@ test('password reset, signup draft cookie, PgJsonbProjectRepository, team worksp
     cloudEvict: false,
     listenHost: '127.0.0.1',
     listenPort: 0,
+    enableTeams: true,
     capabilities: { remake: true, interactive: true, director3d: true },
   };
   const gateway = await createCloudGateway(config, {

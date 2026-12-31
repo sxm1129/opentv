@@ -281,6 +281,7 @@ export async function recoverProjectImageOrder(
   if (order.status === 'saved' || order.status === 'failed') {
     if (order.status === 'failed') await receipt.clearIfPending(order.jobId ?? order.id);
     else await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
+    await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: order.status });
     return { status: order.status };
   }
   const key = ctx.nodeExecutionKey(project.id, canvasId, nodeId);
@@ -294,9 +295,13 @@ export async function recoverProjectImageOrder(
       state.status = nextStatus;
       order.status = nextStatus;
       await persistImageOrder(ctx.store, ctx.emitEvent, projectId, order);
+      if (nextStatus === 'succeeded' || nextStatus === 'failed') {
+        await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: nextStatus });
+      }
     });
     if (!outputs?.length) {
       if (state.status === 'failed') {
+        await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: 'failed' });
         const canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, 'error', {
           errorMessage: `Aiapbot image task ${order.taskId} failed.`,
         }, order.jobId ?? order.id, revision);
@@ -342,6 +347,7 @@ export async function recoverProjectImageOrder(
     }
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
     await persistImageOrder(ctx.store, ctx.emitEvent, projectId, { ...order, status: 'saved' });
+    await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: 'saved' });
     return { status: 'saved', canvas };
   } finally {
     ctx.activeNodeJobs.delete(key);

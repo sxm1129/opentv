@@ -12,6 +12,7 @@ export interface S3ClientConfig {
   secretAccessKey: string;
   publicOrigin: string;
   forcePathStyle?: boolean;
+  publicOriginIncludesBucket?: 'auto' | '1' | '0';
 }
 
 export interface S3HeadResult {
@@ -100,6 +101,7 @@ export class S3Client {
   private readonly endpointUrl: URL;
   private readonly publicUrl: URL;
   private readonly forcePathStyle: boolean;
+  private readonly publicOriginIncludesBucket: 'auto' | '1' | '0';
 
   constructor(config: S3ClientConfig) {
     this.config = config;
@@ -109,17 +111,31 @@ export class S3Client {
       throw new Error('S3 endpoint must use http or https');
     }
     this.forcePathStyle = config.forcePathStyle ?? true;
+    this.publicOriginIncludesBucket = config.publicOriginIncludesBucket ?? 'auto';
   }
 
   private buildTarget(
     base: URL,
     key: string,
     query: ReadonlyArray<readonly [string, string]> = [],
+    opts: { isPublicOrigin?: boolean } = {},
   ): { url: URL; host: string; canonicalUri: string } {
     const cleanKey = key.replace(/^\/+/, '');
     const encodedKey = cleanKey ? `/${encodeObjectKey(cleanKey)}` : '';
     const url = new URL(base.origin);
-    if (this.forcePathStyle) {
+    let includesBucket = false;
+    if (opts.isPublicOrigin) {
+      if (this.publicOriginIncludesBucket === '1') {
+        includesBucket = true;
+      } else if (this.publicOriginIncludesBucket === 'auto') {
+        const bucketPrefix = `${this.config.bucket.toLowerCase()}.`;
+        includesBucket = base.hostname.toLowerCase().startsWith(bucketPrefix) || (!this.forcePathStyle && base.origin !== this.endpointUrl.origin);
+      }
+    }
+    if (includesBucket) {
+      url.hostname = base.hostname;
+      url.pathname = encodedKey || '/';
+    } else if (this.forcePathStyle) {
       url.pathname = `/${encodeRfc3986(this.config.bucket)}${encodedKey}`;
     } else {
       url.hostname = `${this.config.bucket}.${base.hostname}`;
@@ -360,7 +376,7 @@ export class S3Client {
       ['X-Amz-SignedHeaders', 'host'],
     ];
     for (const [k, v] of Object.entries(extraHeaders)) baseQuery.push([k, v]);
-    const target = this.buildTarget(this.publicUrl, key, baseQuery);
+    const target = this.buildTarget(this.publicUrl, key, baseQuery, { isPublicOrigin: true });
     const canonicalRequest = [
       method,
       target.canonicalUri,

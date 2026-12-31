@@ -339,6 +339,7 @@ test('PgWorkspaceRegistry isolates preparing/ready lifecycle, WorkspaceFsProject
     S3_ACCESS_KEY_ID: 'ak-test',
     S3_SECRET_ACCESS_KEY: 'sk-test',
     S3_PUBLIC_ORIGIN: mock.endpoint,
+    S3_FORCE_PATH_STYLE: '1',
   });
   assert.equal(cliRes.exitCode, 0);
   assert.equal((JSON.parse(cliRes.output) as { ok: boolean }).ok, true);

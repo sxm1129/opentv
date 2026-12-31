@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import type { JobLeaseHandle, JobSchedulerAdapter, JobScope, JobSnapshot } from '../../server/cloud-contracts.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { type PgPool, withTransaction } from '../db.ts';
@@ -77,7 +76,9 @@ export class PgJobScheduler implements JobSchedulerAdapter {
   private readonly leaseDurationSec: number;
   private readonly leaseRenewMs: number;
   private readonly pollIntervalMs: number;
-  private readonly workflowHeartbeats = new Map<string, ReturnType<typeof setInterval>>();
+  private readonly workflowHeartbeats = new Map<string, { timer: ReturnType<typeof setInterval>; workspaceId: string }>();
+  private readonly workflowCancels = new Map<string, AbortController>();
+  private readonly slotWaiters = new Map<'remote' | 'ffmpeg', Set<() => void>>();
   private closed = false;
 
   constructor(options: PgJobSchedulerOptions) {
@@ -90,39 +91,129 @@ export class PgJobScheduler implements JobSchedulerAdapter {
     this.pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 1500);
   }
 
+  private async tickWorkflowHeartbeat(workspaceId: string, jobId: string): Promise<void> {
+    if (this.closed) {
+      this.stopWorkflowHeartbeat(jobId);
+      return;
+    }
+    const res = await this.pool.query<{ cancel_requested_at: Date | null }>(
+      `UPDATE cloud_jobs
+       SET status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
+           started_at = COALESCE(started_at, now()),
+           lease_until = clock_timestamp() + ($4::int * interval '1 second'),
+           job_json = CASE WHEN status = 'queued' THEN job_json || '{"status":"running"}'::jsonb ELSE job_json END
+       WHERE workspace_id = $1 AND id = $2 AND worker_id = $3 AND run_epoch = 0 AND status IN ('queued', 'running')
+       RETURNING cancel_requested_at`,
+      [workspaceId, jobId, this.workerId, this.leaseDurationSec],
+    );
+    if (res.rowCount !== 1) {
+      this.workflowCancels.get(jobId)?.abort(new Error('Job cancelled or lease lost'));
+      this.stopWorkflowHeartbeat(jobId);
+      return;
+    }
+    if (res.rows[0]?.cancel_requested_at) {
+      this.workflowCancels.get(jobId)?.abort(new Error('Job cancelled'));
+      this.stopWorkflowHeartbeat(jobId);
+    }
+  }
+
   private startWorkflowHeartbeat(workspaceId: string, jobId: string): void {
     this.stopWorkflowHeartbeat(jobId);
     const timer = setInterval(() => {
-      if (this.closed) {
-        this.stopWorkflowHeartbeat(jobId);
-        return;
-      }
-      void this.pool.query(
-        `UPDATE cloud_jobs
-         SET lease_until = clock_timestamp() + ($4::int * interval '1 second')
-         WHERE workspace_id = $1 AND id = $2 AND worker_id = $3 AND run_epoch = 0 AND status IN ('queued', 'running')`,
-        [workspaceId, jobId, this.workerId, this.leaseDurationSec],
-      ).then((res) => {
-        if (res.rowCount !== 1) this.stopWorkflowHeartbeat(jobId);
-      // fail-open: stop workflow heartbeat silently on transient DB error.
-      }).catch(() => undefined);
+      // fail-open: keep heartbeat loop alive or let next tick stop it on transient DB error.
+      void this.tickWorkflowHeartbeat(workspaceId, jobId).catch(() => undefined);
     }, this.leaseRenewMs);
     timer.unref();
-    this.workflowHeartbeats.set(jobId, timer);
+    this.workflowHeartbeats.set(jobId, { timer, workspaceId });
+  }
+
+  async checkWorkflowCancelled(scope: JobScope, jobId: string, controller: AbortController): Promise<boolean> {
+    if (controller.signal.aborted) return true;
+    const hb = this.workflowHeartbeats.get(jobId);
+    if (hb) {
+      await this.tickWorkflowHeartbeat(hb.workspaceId, jobId);
+      if (controller.signal.aborted) return true;
+      if (this.workflowHeartbeats.has(jobId)) return false;
+    }
+    const check = await this.pool.query<{ status: string; cancel_requested_at: Date | null }>(
+      `SELECT status, cancel_requested_at FROM cloud_jobs WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
+      [scope.tenantWorkspaceId, jobId],
+    );
+    const row = check.rows[0];
+    if (!row || row.cancel_requested_at || row.status === 'cancelled' || row.status === 'waiting') {
+      controller.abort(new Error('Job cancelled'));
+      return true;
+    }
+    return false;
+  }
+
+  registerWorkflowCancel(jobId: string, controller: AbortController): () => void {
+    this.workflowCancels.set(jobId, controller);
+    return () => {
+      if (this.workflowCancels.get(jobId) === controller) {
+        this.workflowCancels.delete(jobId);
+      }
+    };
   }
 
   private stopWorkflowHeartbeat(jobId: string): void {
-    const timer = this.workflowHeartbeats.get(jobId);
-    if (timer) {
-      clearInterval(timer);
+    const entry = this.workflowHeartbeats.get(jobId);
+    if (entry) {
+      clearInterval(entry.timer);
       this.workflowHeartbeats.delete(jobId);
     }
+    this.workflowCancels.delete(jobId);
+  }
+
+  wakeWaiters(resourceClass?: 'remote' | 'ffmpeg'): void {
+    const classes: Array<'remote' | 'ffmpeg'> = resourceClass ? [resourceClass] : ['remote', 'ffmpeg'];
+    for (const rc of classes) {
+      const waiters = this.slotWaiters.get(rc);
+      if (!waiters) continue;
+      for (const wake of waiters) wake();
+    }
+  }
+
+  private async waitForSlot(resourceClass: 'remote' | 'ffmpeg', signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      let waiters = this.slotWaiters.get(resourceClass);
+      if (!waiters) {
+        waiters = new Set();
+        this.slotWaiters.set(resourceClass, waiters);
+      }
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        waiters!.delete(onWake);
+      };
+      const onWake = () => { cleanup(); resolve(); };
+      const onAbort = () => { cleanup(); reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })); };
+      const timer = setTimeout(onWake, this.pollIntervalMs);
+      timer.unref();
+      waiters.add(onWake);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async syncResourceLimits(limits: { ffmpeg: number; remote: number }): Promise<void> {
+    const ffmpeg = Math.max(1, Math.trunc(limits.ffmpeg));
+    const remote = Math.max(1, Math.trunc(limits.remote));
+    await this.pool.query(
+      `INSERT INTO resource_limits (resource_class, capacity)
+       VALUES ('remote', $1), ('ffmpeg', $2)
+       ON CONFLICT (resource_class) DO UPDATE SET capacity = EXCLUDED.capacity`,
+      [remote, ffmpeg],
+    );
+    this.wakeWaiters();
   }
 
   close(): void {
     this.closed = true;
-    for (const timer of this.workflowHeartbeats.values()) clearInterval(timer);
+    for (const entry of this.workflowHeartbeats.values()) clearInterval(entry.timer);
     this.workflowHeartbeats.clear();
+    this.workflowCancels.clear();
+    this.wakeWaiters();
   }
 
   async hasQueueCapacity(scope: JobScope): Promise<boolean> {
@@ -292,7 +383,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       const upd = await client.query(
         `UPDATE cloud_jobs
          SET status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
-             run_epoch = $3::bigint,
+             run_epoch = CASE WHEN job_kind = 'workflow' THEN run_epoch ELSE $3::bigint END,
              started_at = COALESCE(started_at, now()),
              lease_until = clock_timestamp() + ($4::int * interval '1 second'),
              job_json = job_json || jsonb_build_object('status', CASE WHEN status = 'queued' THEN 'running' ELSE status END)
@@ -369,7 +460,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
         acquired = await this.tryAcquireUnit(input.unitId, input.resourceClass);
         if (!acquired) {
           input.onQueuePosition(await this.countAhead(input.unitId, input.resourceClass));
-          await delay(this.pollIntervalMs, undefined, { signal: input.signal });
+          await this.waitForSlot(input.resourceClass, input.signal);
         }
       }
     } catch (error) {
@@ -386,6 +477,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
     const epoch = acquired.epoch;
     const leaseController = new AbortController();
     let dbReleased = false;
+    const isWorkflow = input.job.kind === 'workflow';
     const renewTimer = setInterval(() => {
       if (dbReleased) return;
       void (async () => {
@@ -395,9 +487,9 @@ export class PgJobScheduler implements JobSchedulerAdapter {
            FROM cloud_jobs j
            WHERE u.id = $1 AND u.worker_id = $2 AND u.epoch = $3::bigint AND u.status = 'running'
              AND j.id = u.job_id AND j.workspace_id = u.workspace_id AND j.worker_id = $2
-             AND j.status = 'running' AND j.run_epoch = $3::bigint AND j.cancel_requested_at IS NULL
+             AND j.status = 'running' AND ($5::boolean OR j.run_epoch = $3::bigint) AND j.cancel_requested_at IS NULL
            RETURNING j.cancel_requested_at`,
-          [input.unitId, this.workerId, epoch, this.leaseDurationSec],
+          [input.unitId, this.workerId, epoch, this.leaseDurationSec, isWorkflow],
         );
         if (res.rowCount !== 1 || res.rows[0]?.cancel_requested_at) {
           leaseController.abort();
@@ -406,8 +498,8 @@ export class PgJobScheduler implements JobSchedulerAdapter {
         const jUpd = await this.pool.query(
           `UPDATE cloud_jobs
            SET lease_until = clock_timestamp() + ($4::int * interval '1 second')
-           WHERE id = $1 AND worker_id = $2 AND run_epoch = $3::bigint AND status = 'running'`,
-          [input.job.id, this.workerId, epoch, this.leaseDurationSec],
+           WHERE id = $1 AND worker_id = $2 AND ($5::boolean OR run_epoch = $3::bigint) AND status = 'running'`,
+          [input.job.id, this.workerId, epoch, this.leaseDurationSec, isWorkflow],
         );
         if (jUpd.rowCount !== 1) leaseController.abort();
       })().catch(() => {
@@ -430,6 +522,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       });
       // Mark released only after PG commits so finally releaseDetached() can retry transient failures.
       dbReleased = true;
+      this.wakeWaiters(input.resourceClass);
     };
 
     return {
@@ -525,8 +618,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
   }
 
   async cancel(scope: JobScope, jobId: string): Promise<{ ok: boolean; job: WorkflowJob }> {
-    this.stopWorkflowHeartbeat(jobId);
-    return withTransaction(this.pool, async (client) => {
+    const out = await withTransaction(this.pool, async (client) => {
       const existingRes = await client.query<{
         user_id: string;
         job_kind: string;
@@ -546,7 +638,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       }
       const currentJob = mergeJobColumns(row);
       if (row.status === 'completed' || row.status === 'error' || row.status === 'cancelled') {
-        return { ok: false, job: currentJob };
+        return { ok: false, job: currentJob, freed: [] as Array<'remote' | 'ffmpeg'> };
       }
       await client.query(
         `UPDATE cloud_jobs SET cancel_requested_at = COALESCE(cancel_requested_at, now())
@@ -569,11 +661,20 @@ export class PgJobScheduler implements JobSchedulerAdapter {
           [scope.tenantWorkspaceId, jobId, JSON.stringify(nextJob)],
         );
       }
+      const freed: Array<'remote' | 'ffmpeg'> = [];
       for (const u of cancelledUnits.rows) {
-        await client.query('SELECT pg_notify($1, $2)', ['cloud_job_freed', u.resource_class]);
+        const rc = u.resource_class === 'ffmpeg' ? 'ffmpeg' : 'remote';
+        freed.push(rc);
+        await client.query('SELECT pg_notify($1, $2)', ['cloud_job_freed', rc]);
       }
-      return { ok: true, job: nextJob };
+      return { ok: true, job: nextJob, freed };
     });
+    if (out.ok) {
+      this.workflowCancels.get(jobId)?.abort(new Error('Job cancelled'));
+      this.stopWorkflowHeartbeat(jobId);
+    }
+    for (const rc of new Set(out.freed)) this.wakeWaiters(rc);
+    return { ok: out.ok, job: out.job };
   }
 
   /**

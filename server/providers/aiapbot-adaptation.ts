@@ -3,7 +3,9 @@ import { maasOnlyUnsupportedCapabilityMessage } from '../../shared/maas-mode.ts'
 import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { READER } from '../remake/episode-video.ts';
+import type { CloudProviderHooks } from '../cloud-contracts.ts';
 import type { ChatMessage } from './atlascloud.ts';
+import { estimateMaxInputTokens, withCloudBilling } from './cloud-billing.ts';
 import { MissingProviderCredentialsError } from './errors.ts';
 import {
   generateOpenDesignText,
@@ -62,8 +64,9 @@ export async function runAdaptationText(input: {
   listAiapbotText: (provider: ProviderConfig, signal?: AbortSignal) => Promise<ModelDescriptor[]>;
   unavailable: (modelId: string, message: string) => Error;
   maasOnly?: boolean;
+  cloudHooks?: CloudProviderHooks;
 }): Promise<AdaptationTextResult> {
-  const { opts, providers, scope, listAiapbotText, unavailable, maasOnly } = input;
+  const { opts, providers, scope, listAiapbotText, unavailable, maasOnly, cloudHooks } = input;
   const aiapbot = readyAiapbot(providers);
   const odEnabled = !maasOnly && providers.some((p) => p.enabled && p.kind === 'opendesign-account');
   const requested = opts.model.trim();
@@ -131,16 +134,29 @@ export async function runAdaptationText(input: {
 
   const { runAiapbotText } = await import('./aiapbot.ts');
   const normalizedMessages = hasVideo ? normalizeAiapbotAdaptationMessages(opts.messages) : opts.messages;
-  const result = await runAiapbotText(
+  const result = await withCloudBilling(
+    cloudHooks,
     {
-      model: chosen.id,
-      messages: normalizedMessages as unknown as ChatMessage[],
-      temperature: opts.temperature,
-      maxTokens: opts.maxTokens,
-      signal: opts.signal,
+      modality: 'text',
+      modelId: chosen.id,
+      providerId: aiapbot.id,
+      maxInputTokens: estimateMaxInputTokens(normalizedMessages),
+      maxOutputTokens: opts.maxTokens,
     },
-    chosen.id,
-    aiapbot,
+    ({ upstreamIdempotencyKey, markDispatched }) => runAiapbotText(
+      {
+        model: chosen.id,
+        messages: normalizedMessages as unknown as ChatMessage[],
+        temperature: opts.temperature,
+        maxTokens: opts.maxTokens,
+        signal: opts.signal,
+        idempotencyKey: upstreamIdempotencyKey,
+        beforeDispatch: markDispatched,
+      },
+      chosen.id,
+      aiapbot,
+    ),
+    (r) => ({ metadata: r.usage ? { usage: r.usage } : undefined }),
   );
   return {
     content: result.content,
@@ -180,6 +196,7 @@ export async function reviewAiapbotFrames(input: {
   signal: AbortSignal;
   providers: readonly ProviderConfig[];
   listAiapbotText: (provider: ProviderConfig, signal?: AbortSignal) => Promise<ModelDescriptor[]>;
+  cloudHooks?: CloudProviderHooks;
 }): Promise<string> {
   const aiapbot = readyAiapbot(input.providers);
   if (!aiapbot) return '';
@@ -188,26 +205,40 @@ export async function reviewAiapbotFrames(input: {
   if (!vision) return '';
   input.signal.throwIfAborted();
   const { runAiapbotText } = await import('./aiapbot.ts');
-  const result = await runAiapbotText(
+  const messages: OpenDesignChatMessage[] = [
+    { role: 'system', content: input.system },
     {
-      model: vision.id,
-      messages: [
-        { role: 'system', content: input.system },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: input.prompt },
-            ...input.images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
-          ],
-        },
-      ] as unknown as ChatMessage[],
-      temperature: 0.1,
-      maxTokens: 2500,
-      responseFormat: { type: 'json_object' },
-      signal: input.signal,
+      role: 'user',
+      content: [
+        { type: 'text', text: input.prompt },
+        ...input.images.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
+      ],
     },
-    vision.id,
-    aiapbot,
+  ];
+  const result = await withCloudBilling(
+    input.cloudHooks,
+    {
+      modality: 'text',
+      modelId: vision.id,
+      providerId: aiapbot.id,
+      maxInputTokens: estimateMaxInputTokens(messages),
+      maxOutputTokens: 2500,
+    },
+    ({ upstreamIdempotencyKey, markDispatched }) => runAiapbotText(
+      {
+        model: vision.id,
+        messages: messages as unknown as ChatMessage[],
+        temperature: 0.1,
+        maxTokens: 2500,
+        responseFormat: { type: 'json_object' },
+        signal: input.signal,
+        idempotencyKey: upstreamIdempotencyKey,
+        beforeDispatch: markDispatched,
+      },
+      vision.id,
+      aiapbot,
+    ),
+    (r) => ({ metadata: r.usage ? { usage: r.usage } : undefined }),
   );
   return result.content ?? '';
 }

@@ -73,12 +73,21 @@ export async function restoreProjectVideoOrder(
     order.actualCostUsd = cost ?? order.actualCostUsd;
     order.take.costUsd = cost ?? order.take.costUsd;
     await recordProjectVideoOrder(ctx, projectId, order);
+    if (status === 'succeeded' || status === 'failed') {
+      await ctx.providers.settleRecoveredOrder?.({
+        opId: order.billingOpId,
+        taskId: order.taskId,
+        status,
+        ...(cost !== undefined ? { metadata: { actualCostUsd: cost } } : {}),
+      });
+    }
   };
   const recovered: MediaOutput | undefined = ctx.providers.recoverVideoOutput
     ? await ctx.providers.recoverVideoOutput(order, update)
     : await ctx.providers.recoverVideo!(order, update).then(buffer => (buffer ? { buffer, mimeType: 'video/mp4' } : undefined));
   if (!recovered) {
     if (order.status === 'failed') {
+      await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: 'failed' });
       const canvas = await ctx.setNodeStatus(projectId, canvasId, nodeId, 'error', {
         errorMessage: ctx.messages.taskFailed(order.taskId),
       }, order.jobId ?? order.id, revision);
@@ -114,6 +123,7 @@ export async function restoreProjectVideoOrder(
     }
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
     await recordProjectVideoOrder(ctx, projectId, { ...order, status: 'saved' });
+    await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: 'saved' });
     return { status: 'saved', canvas };
   } finally {
     if (recovered.file) await recovered.dispose();
@@ -133,6 +143,7 @@ export async function recoverProjectVideoOrder(
   if (order.status === 'saved' || order.status === 'failed') {
     if (order.status === 'failed') await receipt.clearIfPending(order.jobId ?? order.id);
     else await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
+    await ctx.providers.settleRecoveredOrder?.({ opId: order.billingOpId, taskId: order.taskId, status: order.status });
     return { status: order.status };
   }
   const key = ctx.nodeExecutionKey(project.id, canvasId, nodeId);

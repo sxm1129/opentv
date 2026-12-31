@@ -122,6 +122,9 @@ export interface CloudConfig {
   trustedOrigins: readonly string[];
   /** Parsed from OPENTV_TRUSTED_PROXY_IPS; loadCloudConfig always populates this (default []). */
   trustedProxyIps?: readonly string[];
+  requireTrustedProxy?: boolean;
+  /** Parsed from OPENTV_CLOUD_ENABLE_TEAMS; loadCloudConfig always populates this (default false). */
+  enableTeams?: boolean;
   databaseUrl: string;
   masterKeys: CloudMasterKeyRing;
   otpPepper: string;
@@ -140,6 +143,10 @@ export interface CloudConfig {
     secretAccessKey: string;
     publicOrigin: string;
     redirectReads: 'auto' | '1' | '0';
+    /** Parsed from S3_FORCE_PATH_STYLE; loadCloudConfig always populates this (default false). */
+    forcePathStyle?: boolean;
+    /** Parsed from S3_PUBLIC_ORIGIN_INCLUDES_BUCKET; loadCloudConfig always populates this (default 'auto'). */
+    publicOriginIncludesBucket?: 'auto' | '1' | '0';
   };
   cloudEvict: boolean;
   smtp?: {
@@ -256,6 +263,12 @@ export function loadCloudConfig(
       throw new CloudConfigError(`Invalid IP or CIDR in OPENTV_TRUSTED_PROXY_IPS: ${entry}`);
     }
   }
+  const requireTrustedProxy = env.OPENTV_REQUIRE_TRUSTED_PROXY?.trim() === '1';
+  if (isProduction && requireTrustedProxy && trustedProxyIps.length === 0) {
+    throw new CloudConfigError(
+      'OPENTV_TRUSTED_PROXY_IPS is required when NODE_ENV=production and OPENTV_REQUIRE_TRUSTED_PROXY=1',
+    );
+  }
   const databaseUrl = required(env, 'DATABASE_URL');
   if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
     throw new CloudConfigError('DATABASE_URL must use postgres:// or postgresql://');
@@ -292,6 +305,18 @@ export function loadCloudConfig(
     if (redirectReadsRaw !== 'auto' && redirectReadsRaw !== '1' && redirectReadsRaw !== '0') {
       throw new CloudConfigError('OPENTV_S3_REDIRECT_READS must be auto, 1, or 0');
     }
+    const forcePathStyleRaw = env.S3_FORCE_PATH_STYLE?.trim();
+    if (forcePathStyleRaw && forcePathStyleRaw !== '1' && forcePathStyleRaw !== '0') {
+      throw new CloudConfigError('S3_FORCE_PATH_STYLE must be 1 or 0');
+    }
+    const publicOriginIncludesBucketRaw = (env.S3_PUBLIC_ORIGIN_INCLUDES_BUCKET?.trim() || 'auto').toLowerCase();
+    if (
+      publicOriginIncludesBucketRaw !== 'auto' &&
+      publicOriginIncludesBucketRaw !== '1' &&
+      publicOriginIncludesBucketRaw !== '0'
+    ) {
+      throw new CloudConfigError('S3_PUBLIC_ORIGIN_INCLUDES_BUCKET must be auto, 1, or 0');
+    }
     s3 = {
       endpoint: parseOrigin(required(env, 'S3_ENDPOINT'), 'S3_ENDPOINT'),
       region: required(env, 'S3_REGION'),
@@ -300,6 +325,8 @@ export function loadCloudConfig(
       secretAccessKey: required(env, 'S3_SECRET_ACCESS_KEY'),
       publicOrigin: parseOrigin(required(env, 'S3_PUBLIC_ORIGIN'), 'S3_PUBLIC_ORIGIN'),
       redirectReads: redirectReadsRaw,
+      forcePathStyle: forcePathStyleRaw === '1',
+      publicOriginIncludesBucket: publicOriginIncludesBucketRaw,
     };
   }
 
@@ -319,6 +346,8 @@ export function loadCloudConfig(
     publicOrigin,
     trustedOrigins,
     trustedProxyIps,
+    requireTrustedProxy,
+    enableTeams: env.OPENTV_CLOUD_ENABLE_TEAMS?.trim() === '1',
     databaseUrl,
     masterKeys,
     otpPepper,

@@ -11,7 +11,8 @@ RUN npm run build
 # Stage 2: minimal production runtime (FFmpeg/ffprobe + root prod deps + cloud deps)
 FROM node:22.19-bookworm-slim AS runtime
 RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update \
-    && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y --no-install-recommends ffmpeg ca-certificates \
+    && apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 install -y --no-install-recommends ffmpeg ca-certificates fonts-noto-cjk fontconfig \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production \
@@ -35,7 +36,7 @@ COPY templates ./templates
 COPY skills ./skills
 COPY --from=builder /app/web/dist ./web/dist
 
-RUN mkdir -p /data/opentv/.users /data/opentv/workspaces /data/opentv/config \
+RUN mkdir -p /data/opentv/.users /data/opentv/workspaces /data/opentv/config /data/opentv/tmp \
     && echo '{}' > /data/opentv/config/empty-readonly.json \
     && chmod 444 /data/opentv/config/empty-readonly.json \
     && chown -R node:node /data/opentv

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -37,7 +37,6 @@ import {
 } from './gateway-auth.ts';
 import {
   BoundedUploadLimiter,
-  computeTextActualMicroFromUsage,
   isApiOrControlPath,
   isHtmlNavigation,
   isSsePath,
@@ -46,7 +45,6 @@ import {
   normalizeGatewayPathname,
   readBoundedProjectCreateJson,
   redactCloudProjectResponse,
-  resolveCloudBillingResolution,
   trackAbortController,
   wrapCloudSseResponse,
 } from './gateway-helpers.ts';
@@ -60,8 +58,9 @@ import {
 import { PooledSubKeyProvisioner } from './keys/pool.ts';
 import { renderCloudMetrics, verifyBearerAdminToken } from './metrics.ts';
 import { handleCloudWorkspaceRoute } from './workspaces/service.ts';
-import { isModelPriced, quoteOperation } from './billing/quote.ts';
-import { deriveOpId, QuotaError, QuotaLedger } from './billing/ledger.ts';
+import { isModelPriced } from './billing/quote.ts';
+import { createCloudBillingHook } from './billing/gateway-hook.ts';
+import { QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
 import { createProjectHooksCache, PgWorkspaceRegistry, startProjectDeletionReaper } from './storage/workspace-registry.ts';
 import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
@@ -123,6 +122,8 @@ function buildS3Client(config: CloudConfig): S3Client | undefined {
     accessKeyId: config.s3.accessKeyId,
     secretAccessKey: config.s3.secretAccessKey,
     publicOrigin: config.s3.publicOrigin,
+    forcePathStyle: config.s3.forcePathStyle ?? false,
+    publicOriginIncludesBucket: config.s3.publicOriginIncludesBucket ?? 'auto',
   });
 }
 
@@ -176,6 +177,9 @@ export async function createCloudGateway(
     evictionEnabled: () => config.cloudEvict, logger,
   });
   const scheduler = new PgJobScheduler({ pool });
+  if (!deps.skipSchemaCheck) {
+    await scheduler.syncResourceLimits({ ffmpeg: config.maxFfmpeg, remote: config.maxRemote });
+  }
 
   const tenantAls = new AsyncLocalStorage<CloudTenantContext>();
   const reqContextMap = new WeakMap<Request, CloudTenantContext>();
@@ -288,74 +292,7 @@ export async function createCloudGateway(
       return `${ctx.workspaceId}:${keyPart}:${verPart}`;
     },
     isModelAllowed: (model) => isModelPriced(model.id),
-    billingHook: {
-      reserve: async (input) => {
-        const ctx = requireTenant();
-        const cred = await loadCredForContext(ctx);
-        if (!cred?.keyId) throw new Error('Workspace has no active MaaS sub-key');
-        const opId = input.opId || deriveOpId({ jobId: input.jobId, nodeId: input.nodeId, batchIdx: input.batchIdx, callIdx: input.callIdx });
-        const explicitJobId = input.jobId?.trim();
-        const jobId = explicitJobId || `direct:${createHash('sha256').update(`${ctx.workspaceId}:${opId}`).digest('hex').slice(0, 32)}`;
-        const resolution = resolveCloudBillingResolution(input.modelId, input.resolution, input.aspectRatio);
-        const quote = quoteOperation({
-          modelId: input.modelId, modality: input.modality, resolution, durationSec: input.durationSec, quantity: input.quantity,
-          maxInputTokens: input.maxInputTokens, maxOutputTokens: input.maxOutputTokens, charCount: input.charCount, upstreamPreflightCny: input.upstreamPreflightCny,
-        });
-        const digest = input.requestDigest || createHash('sha256').update(`${ctx.workspaceId}:${opId}:${input.modelId}`).digest('hex');
-        const upstreamIdempotencyKey = `otv:${createHash('sha256').update(`${ctx.workspaceId}:${opId}`).digest('hex').slice(0, 32)}`;
-        const reserved = await ledger.reserve({
-          workspaceId: ctx.workspaceId, opId, jobId, nodeId: input.nodeId, batchIdx: input.batchIdx, callIdx: input.callIdx,
-          keyId: input.keyId ?? cred.keyId, requestDigest: digest, upstreamIdempotencyKey, quote,
-          ensureDirectJob: explicitJobId ? undefined : { userId: ctx.userId, projectId: input.projectId },
-        });
-        return { opId, upstreamIdempotencyKey, estimateMicro: reserved.estimateMicro, created: reserved.created, state: reserved.state };
-      },
-      settle: async (input) => {
-        const ctx = requireTenant();
-        if (input.actualMicro !== undefined && (typeof input.actualMicro !== 'string' || !/^\d+$/.test(input.actualMicro))) {
-          throw new QuotaError(400, 'INVALID_AMOUNT', 'Settlement amount must be a non-negative integer string');
-        }
-        let actualMicro = input.actualMicro !== undefined ? BigInt(input.actualMicro) : 0n;
-        if (input.actualMicro === undefined) {
-          const row = await pool.query<{ estimate_micro: string; quote_json: { modelId?: string; modality?: string } }>(
-            'SELECT estimate_micro::text, quote_json FROM charge_operations WHERE workspace_id = $1 AND op_id = $2 LIMIT 1',
-            [ctx.workspaceId, input.opId],
-          );
-          if (!row.rows[0]) throw new QuotaError(404, 'OPERATION_NOT_FOUND', 'Charge operation not found');
-          const usageMicro = row.rows[0].quote_json?.modelId && row.rows[0].quote_json?.modality
-            ? computeTextActualMicroFromUsage(row.rows[0].quote_json.modelId, row.rows[0].quote_json.modality as 'text', input.metadata)
-            : undefined;
-          actualMicro = usageMicro ?? BigInt(row.rows[0].estimate_micro);
-        }
-        await ledger.settle({ workspaceId: ctx.workspaceId, opId: input.opId, taskId: input.taskId, actualMicro, metadata: input.metadata });
-        await pool.query(
-          `UPDATE cloud_jobs j SET status = 'completed', finished_at = COALESCE(j.finished_at, now())
-           FROM charge_operations c
-           WHERE c.workspace_id = $1 AND c.op_id = $2 AND j.workspace_id = c.workspace_id AND j.id = c.job_id AND j.job_kind = 'direct'`,
-          [ctx.workspaceId, input.opId],
-        );
-      },
-      release: async (input) => {
-        const ctx = requireTenant();
-        await ledger.release({ workspaceId: ctx.workspaceId, opId: input.opId, reason: input.reason });
-        await pool.query(
-          `UPDATE cloud_jobs j SET status = 'error', finished_at = COALESCE(j.finished_at, now())
-           FROM charge_operations c
-           WHERE c.workspace_id = $1 AND c.op_id = $2 AND j.workspace_id = c.workspace_id AND j.id = c.job_id AND j.job_kind = 'direct'`,
-          [ctx.workspaceId, input.opId],
-        );
-      },
-      markPendingOrUnknown: async (input) => {
-        const ctx = requireTenant();
-        await ledger.markPendingOrUnknown(ctx.workspaceId, input.opId, input.state, input.taskId);
-        await pool.query(
-          `UPDATE cloud_jobs j SET status = 'waiting'
-           FROM charge_operations c
-           WHERE c.workspace_id = $1 AND c.op_id = $2 AND j.workspace_id = c.workspace_id AND j.id = c.job_id AND j.job_kind = 'direct' AND j.status = 'running'`,
-          [ctx.workspaceId, input.opId],
-        );
-      },
-    },
+    billingHook: createCloudBillingHook({ pool, ledger, requireTenant, loadCredential: loadCredForContext }),
   };
 
   const cloudOptions: CloudServerOptions = {
@@ -391,6 +328,7 @@ export async function createCloudGateway(
     webDistDir: deps.webDistDir,
     enableWatcher: false,
     writeRuntimeState: false,
+    jobLimits: { archiveBytes: 512 * 1024 * 1024 },
     canAccessProject: (req, projectId) => {
       const ctx = reqContextMap.get(req);
       return Boolean(ctx && registry.canAccessProjectSync(ctx.workspaceId, projectId));
@@ -442,6 +380,7 @@ export async function createCloudGateway(
           logger.warn({ event: 'PG_NOTIFY_MALFORMED', errorCategory: 'invalid_payload' });
         }
       } else if (msg.channel === 'cloud_job_freed' && msg.payload) {
+        scheduler.wakeWaiters(msg.payload === 'ffmpeg' ? 'ffmpeg' : msg.payload === 'remote' ? 'remote' : undefined);
         deps.onJobFreed?.(msg.payload);
       }
     });
@@ -614,7 +553,7 @@ export async function createCloudGateway(
             if (!isTrustedRequestOrigin(c.req.raw, trustedOrigins)) return c.json({ error: 'Forbidden request source', code: 'cross_origin_forbidden' }, 403, { 'Cache-Control': 'no-store' });
             if (!verifyCsrfToken(session.csrfToken, c.req.raw.headers.get('x-csrf-token') ?? undefined)) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
           }
-          return handleCloudWorkspaceRoute(c, pool, session, pathname, API, abortSessionStreams);
+          return handleCloudWorkspaceRoute(c, pool, session, pathname, API, abortSessionStreams, { enableTeams: config.enableTeams ?? false });
         }
         if (pathname === `${API}/cloud/ledger`) {
           const [quota, storageRes, ledgerRes] = await Promise.all([
@@ -764,6 +703,9 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
   let closing = false;
   (async () => {
     const config = loadCloudConfig(process.env, { requireS3: true, requireSmtp: true });
+    if (process.env.NODE_ENV?.trim().toLowerCase() === 'production' && (config.trustedProxyIps?.length ?? 0) === 0) {
+      logger.warn({ event: 'TRUSTED_PROXY_IPS_EMPTY', errorCategory: 'trusted_proxy_unset' });
+    }
     const gateway = await createCloudGateway(config, { logger });
     const { url } = await gateway.listen();
     logger.info({ event: 'CLOUD_GATEWAY_STARTED', status: 'ready' });

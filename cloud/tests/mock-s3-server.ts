@@ -7,11 +7,19 @@ export interface MockS3Object {
   etag: string;
 }
 
+export type MockS3Mode = 'path-style' | 'virtual-hosted' | 'cdn-origin';
+
+export interface MockS3ServerOptions {
+  mode?: MockS3Mode;
+  objects?: Map<string, MockS3Object>;
+}
+
 export interface MockS3Server {
   endpoint: string;
   objects: Map<string, MockS3Object>;
   getCount: Map<string, number>;
   putCount: Map<string, number>;
+  requests: Array<{ method: string; host: string; pathname: string }>;
   setFailNextPut(status: number | null): void;
   setGetDelayMs(ms: number): void;
   setCorsEnabled(enabled: boolean): void;
@@ -22,16 +30,25 @@ function escapeXml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
-export async function createMockS3Server(t: test.TestContext, bucket = 'opentv-test'): Promise<MockS3Server> {
-  const objects = new Map<string, MockS3Object>();
+export async function createMockS3Server(
+  t: test.TestContext,
+  bucket = 'opentv-test',
+  options: MockS3ServerOptions = {},
+): Promise<MockS3Server> {
+  const mode: MockS3Mode = options.mode ?? 'path-style';
+  const objects = options.objects ?? new Map<string, MockS3Object>();
   const getCount = new Map<string, number>();
   const putCount = new Map<string, number>();
+  const requests: Array<{ method: string; host: string; pathname: string }> = [];
   let failNextPut: number | null = null;
   let getDelayMs = 0;
   let corsEnabled = true;
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const hostHeader = (req.headers.host ?? '').toLowerCase();
+    const hostOnly = hostHeader.replace(/:\d+$/, '');
+    requests.push({ method: req.method ?? 'GET', host: hostHeader, pathname: reqUrl.pathname });
     const auth = req.headers.authorization;
     const presigned = reqUrl.searchParams.has('X-Amz-Signature');
     if (!auth?.startsWith('AWS4-HMAC-SHA256 ') && !presigned) {
@@ -39,12 +56,33 @@ export async function createMockS3Server(t: test.TestContext, bucket = 'opentv-t
       return;
     }
 
+    const bucketLower = bucket.toLowerCase();
     const prefixPath = `/${bucket}`;
-    if (!reqUrl.pathname.startsWith(prefixPath)) {
-      res.writeHead(404).end('Unknown bucket');
-      return;
+    const hasBucketPathPrefix = reqUrl.pathname === prefixPath || reqUrl.pathname.startsWith(`${prefixPath}/`);
+    let rawKey: string;
+    if (mode === 'path-style') {
+      if (!hasBucketPathPrefix) {
+        res.writeHead(404).end('Unknown bucket');
+        return;
+      }
+      rawKey = reqUrl.pathname.slice(prefixPath.length).replace(/^\/+/, '');
+    } else if (mode === 'virtual-hosted') {
+      if (!hostOnly.startsWith(`${bucketLower}.`) || hostOnly.startsWith(`${bucketLower}.${bucketLower}.`)) {
+        res.writeHead(404).end('Invalid virtual-hosted bucket host');
+        return;
+      }
+      if (hasBucketPathPrefix) {
+        res.writeHead(404).end('Unexpected bucket prefix in virtual-hosted path');
+        return;
+      }
+      rawKey = reqUrl.pathname.replace(/^\/+/, '');
+    } else {
+      if (hostOnly.startsWith(`${bucketLower}.`) || hasBucketPathPrefix) {
+        res.writeHead(404).end('Unexpected bucket prefix on CDN origin');
+        return;
+      }
+      rawKey = reqUrl.pathname.replace(/^\/+/, '');
     }
-    const rawKey = reqUrl.pathname.slice(prefixPath.length).replace(/^\/+/, '');
     const key = rawKey.split('/').map(decodeURIComponent).join('/');
 
     if (corsEnabled && req.headers.origin) {
@@ -157,6 +195,7 @@ export async function createMockS3Server(t: test.TestContext, bucket = 'opentv-t
     objects,
     getCount,
     putCount,
+    requests,
     setFailNextPut: (status) => { failNextPut = status; },
     setGetDelayMs: (ms) => { getDelayMs = ms; },
     setCorsEnabled: (enabled) => { corsEnabled = enabled; },

@@ -26,6 +26,7 @@ import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/op
 import { ProviderRequestError, VideoPendingError, VideoRecoveryAccessError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { NodeValidationError, type JobRetention, type WorkflowExecutor } from './executor.ts';
+import { withCloudJobScheduler } from './cloud-lease.ts';
 import { installRunNodeErrorPersistence } from './preflight-node-error.ts';
 
 // Keep the public error details identical for ?wait=1 and polled jobs.
@@ -410,6 +411,7 @@ export class HttpJobs {
       this.executor.reportProgress(id, percent, message, cancellable);
     };
     let lease: JobLeaseHandle | undefined;
+    let unregisterWorkflowCancel: (() => void) | undefined;
     let leaseSettled = false;
     let persistedFinish = false;
     let finalJob: WorkflowJob | undefined;
@@ -427,13 +429,24 @@ export class HttpJobs {
           signal: controller.signal,
           onQueuePosition: (aheadCount) => this.executor.reportQueuePosition(id, aheadCount),
         });
+      } else if (scheduled && queued.kind === 'workflow') {
+        unregisterWorkflowCancel = scheduled.scheduler.registerWorkflowCancel?.(id, controller);
+        await scheduled.scheduler.checkWorkflowCancelled?.(scheduled.scope, id, controller);
       }
       const runSignal = lease ? AbortSignal.any([controller.signal, lease.signal]) : controller.signal;
       runSignal.throwIfAborted();
       if (queued.kind !== 'node' && queued.kind !== 'workflow') {
         progress(1, queued.message ?? queued.kind);
       }
-      const value = await withJobSignal(runSignal, () => work({ jobId: id, signal: runSignal, progress }));
+      const runWork = () => work({ jobId: id, signal: runSignal, progress });
+      const value = await withJobSignal(runSignal, () => (
+        scheduled && queued.kind === 'workflow'
+          ? withCloudJobScheduler(
+              { scheduler: scheduled.scheduler, scope: scheduled.scope, job: queued, signal: runSignal, holdsLease: false },
+              runWork,
+            )
+          : runWork()
+      ));
       runSignal.throwIfAborted();
       const job = this.executor.settledJob(id) ?? queued;
       const completed: WorkflowJob = {
@@ -502,6 +515,7 @@ export class HttpJobs {
         }
       }
     } finally {
+      unregisterWorkflowCancel?.();
       if (scheduled && lease && !leaseSettled) {
         // fail-open: guarantee concurrency slot release if release threw earlier.
         await lease.releaseDetached().catch(() => undefined);

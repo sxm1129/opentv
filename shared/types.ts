@@ -80,7 +80,7 @@ export interface VideoOrder {
   taskId: string;
   workspaceId?: string;
   accountHash: string;
-  completionDigest?: string;
+  completionDigest?: string; billingOpId?: string;
   canvasId: string;
   nodeId: string;
   status: 'pending' | 'succeeded' | 'failed' | 'saved';

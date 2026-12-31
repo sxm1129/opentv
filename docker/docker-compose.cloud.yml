@@ -48,7 +48,7 @@ services:
       - no-new-privileges:true
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,size=64m
     logging:
       driver: json-file
       options:
@@ -68,10 +68,13 @@ services:
       - "127.0.0.1:41730:41730"
     env_file:
       - .env.cloud
-    # Before first boot: mkdir -p docker/data/opentv/workspaces docker/data/opentv/.users && chown -R 1000:1000 docker/data/opentv
+    environment:
+      TMPDIR: /data/opentv/tmp
+    # Before first boot: mkdir -p docker/data/opentv/workspaces docker/data/opentv/.users docker/data/opentv/tmp && chown -R 1000:1000 docker/data/opentv
     volumes:
       - ./data/opentv/workspaces:/data/opentv/workspaces
       - ./data/opentv/.users:/data/opentv/.users
+      - ./data/opentv/tmp:/data/opentv/tmp
     mem_limit: 4g
     stop_grace_period: 60s
     init: true
@@ -81,7 +84,7 @@ services:
       - no-new-privileges:true
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,size=64m
     logging:
       driver: json-file
       options:

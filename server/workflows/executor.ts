@@ -19,7 +19,7 @@ import { reviewKeyframes, type FrameReview, type FrameReviewer } from '../remake
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
 import { byokRejectionState, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { outstandingVideoOrder, recoveringJobId, resolveUpstreamAiapbotVideoOrder, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
-import { recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { adoptImageOrderOwner, canUseImageTail, persistImageOrder, prepareImageOrderGuard, recoverProjectImageOrder, resolveBatchImageOrder, type ImageOrderPlan } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts';
+import { recoveringImageJobId, type ImageOrder } from '../../shared/image-order.ts'; import { adoptImageOrderOwner, canUseImageTail, persistImageOrder, prepareImageOrderGuard, recoverProjectImageOrder, resolveBatchImageOrder, type ImageOrderPlan } from './image-orders.ts'; import { recordProjectVideoOrder, recoverProjectVideoOrder, restoreProjectVideoOrder, type RecoverVideoContext } from './video-orders-recovery.ts'; import { withCloudNodeLease } from './cloud-lease.ts'; import { currentCloudBillingOpId, PreDispatchBillingError } from '../providers/cloud-billing.ts';
 import { bindExecutionProvider } from './execution-provider.ts';
 import { atlasUpscalerId } from '../../shared/atlas-upscaler.ts';
 import { getDefaultNodeDimensions, markDownstreamStale } from '../../shared/canvas-graph.ts';
@@ -159,7 +159,7 @@ export interface ProviderGatewayLike extends AudioModelSource {
     imageEdited?: boolean;
   }>;
 
-  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>; recoverVideoOutput?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<MediaOutput | undefined>; recoverImage?(order: ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>): Promise<Array<{ buffer: Buffer; mimeType: string }> | undefined>;
+  recoverVideo?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<Buffer | undefined>; recoverVideoOutput?(order: VideoOrder, update: (status: 'succeeded' | 'failed' | 'pending', cost?: number) => Promise<void>): Promise<MediaOutput | undefined>; recoverImage?(order: ImageOrder, update: (status: 'succeeded' | 'failed' | 'pending') => Promise<void>): Promise<Array<{ buffer: Buffer; mimeType: string }> | undefined>; settleRecoveredOrder?(input: import('../providers/cloud-billing.ts').RecoverOrderBillingInput): Promise<void>;
   isOpenDesignVideo?(node: CanvasNode, signal?: AbortSignal): Promise<boolean>;
   generateVideo(input: {
     beforeDispatch?: BeforeVideoDispatch;
@@ -2227,8 +2227,9 @@ export class WorkflowExecutor {
     const markSuperseded = async () => { if (supersededOrder) await this.recordVideoOrder(project.id, { ...supersededOrder, supersededBy: jobId }); supersededOrder = undefined; };
     let videoMetadataSource: NodeTake['outputMetadataSource'];
     const setVideoOrder = (order: VideoOrder) => {
-      videoOrder = order;
-      return this.recordVideoOrder(project.id, order);
+      const next = { ...order, billingOpId: order.billingOpId ?? videoOrder?.billingOpId ?? currentCloudBillingOpId() };
+      videoOrder = next;
+      return this.recordVideoOrder(project.id, next);
     };
     let releaseStitchCommit: (() => void) | undefined;
     const onParentAbort = () => controller.abort(options.signal?.reason);
@@ -2281,7 +2282,7 @@ export class WorkflowExecutor {
       currentTakeDispatched = true;
       if (submission) job = this.upsertJob({ ...job, videoDispatch: { status: 'submitting', ...submission } });
     };
-    try {
+    try { return await withCloudNodeLease(effectiveNode, Boolean(accepted), `unit-${jobId}`, controller, async () => {
       if (controller.signal.aborted || this.cancelledJobs.has(jobId)) {
         throw new Error('Job cancelled');
       }
@@ -2574,7 +2575,7 @@ export class WorkflowExecutor {
                   consistencyImagePaths: validationContext.consistencyImagePaths, seed: batchSeed, mode: imageOrderMode,
                   resumeScope: imgScope, idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
                   resumeImageOrder: openImg ? { taskId: openImg.taskId, accountHash: openImg.accountHash } : undefined,
-                  onImageReceipt: async (ev) => { const own = guarded && claimed; const ord: ImageOrder = { id: openImg?.id ?? imgOrdId, jobId: own ? jobId : (openImg?.jobId ?? jobId), taskId: ev.taskId, canvasId: canvas.id, nodeId, providerId: 'aiapbot', modelId: ev.modelId, accountHash: ev.accountHash, completionDigest: own ? receipt.completionDigest : openImg?.completionDigest, inputKey: imgKey, prompt: combinedPrompt, aspectRatio, resolution: effectiveNode.data.resolution, mode: imageOrderMode, batchIdx, status: ev.status, waitTimedOut: ev.waitTimedOut, createdAt: openImg?.createdAt ?? startedAt, updatedAt: new Date().toISOString() }; imageOrder = ord; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, ord, own); },
+                  onImageReceipt: async (ev) => { const own = guarded && claimed; const ord: ImageOrder = { id: openImg?.id ?? imgOrdId, jobId: own ? jobId : (openImg?.jobId ?? jobId), taskId: ev.taskId, canvasId: canvas.id, nodeId, providerId: 'aiapbot', modelId: ev.modelId, accountHash: ev.accountHash, completionDigest: own ? receipt.completionDigest : openImg?.completionDigest, billingOpId: openImg?.billingOpId ?? imageOrder?.billingOpId ?? currentCloudBillingOpId(), inputKey: imgKey, prompt: combinedPrompt, aspectRatio, resolution: effectiveNode.data.resolution, mode: imageOrderMode, batchIdx, status: ev.status, waitTimedOut: ev.waitTimedOut, createdAt: openImg?.createdAt ?? startedAt, updatedAt: new Date().toISOString() }; imageOrder = ord; await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, ord, own); if (openImg && ev.status !== 'pending') await this.providers.settleRecoveredOrder?.({ opId: ord.billingOpId, taskId: ord.taskId, status: ev.status }); },
                   onProgress: (pct, msg) => { job = this.upsertJob({ ...job, progress: Math.max(job.progress ?? 10, Math.min(95, Math.round(pct))), ...(msg ? { message: msg } : {}) }); },
                   signal: controller.signal,
                 });
@@ -2630,7 +2631,7 @@ export class WorkflowExecutor {
             const history = canvas.nodes.find(n => n.id === nodeId)?.data.takeHistory ?? [];
             const take: NodeTake = { id: `take-${imageOrder.id}`, createdAt: imageOrder.createdAt, modelId: usedModel ?? imageOrder.modelId, providerId: usedProviderId, ...(aspectRatio !== undefined ? { aspectRatio } : {}), ...(effectiveNode.data.resolution !== undefined ? { resolution: effectiveNode.data.resolution } : {}), prompt: combinedPrompt, costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0), outputAssets: batchRefs };
             canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running', { takeHistory: [...history, take], activeTakeIndex: history.length, outputAssets: batchRefs }, jobId, revision);
-            await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, { ...imageOrder, status: 'saved' }); imageOrder = undefined;
+            await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, { ...imageOrder, status: 'saved' }); if (openImg) await this.providers.settleRecoveredOrder?.({ opId: imageOrder.billingOpId, taskId: imageOrder.taskId, status: 'saved' }); imageOrder = undefined;
           } else if (batchIdx < batchCount - 1 && batchRefs.length > 0) {
             extraTakes.push({
               id: `take-${randomUUID().slice(0, 6)}`,
@@ -3226,7 +3227,7 @@ export class WorkflowExecutor {
       if (videoOrder) {
         await this.recordVideoOrder(project.id, { ...videoOrder, status: 'saved' });
       } else if (imageOrder) {
-        await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, { ...imageOrder, status: 'saved' });
+        await persistImageOrder(this.store, (e) => emitEvent(e as Parameters<typeof emitEvent>[0]), project.id, { ...imageOrder, status: 'saved' }); if (openImageOrder) await this.providers.settleRecoveredOrder?.({ opId: imageOrder.billingOpId, taskId: imageOrder.taskId, status: 'saved' });
       } else if (costUsd > 0) {
         const updatedProject = await this.store.addProjectCost(project.id, costUsd);
         emitEvent({
@@ -3266,7 +3267,7 @@ export class WorkflowExecutor {
       });
       videos?.set(nodeId, { count: (previous?.count ?? 0) + 1, fingerprint: fingerprint(finalNode), job });
       return { node: finalNode, canvas, job };
-    } catch (error) {
+    }); } catch (error) {
       const queueStopped = Boolean(
         options.queueAbortSignal?.aborted &&
         error === options.queueAbortSignal.reason &&
@@ -3289,8 +3290,9 @@ export class WorkflowExecutor {
       const rejectionCode = byok.code ?? (od
         ? (error instanceof OpenDesignMediaError ? error.limitCode : undefined) ?? error.billing?.code
           ?? (error.status === 401 ? 'auth_expired' : error.status === 429 ? 'rate_limited' : undefined) : undefined);
+      if (error instanceof PreDispatchBillingError) { dispatched = false; currentTakeDispatched = false; }
       const priorTakeCommitted = priorDispatch || priorVideoTake;
-      const definiteReject = error instanceof MissingProviderCredentialsError || rejected;
+      const definiteReject = error instanceof PreDispatchBillingError || error instanceof MissingProviderCredentialsError || rejected;
       if (claimed && !videoOrder && !imageOrder && !openImageOrder) {
         if (priorTakeCommitted) {
           if (isCancelled && !currentTakeDispatched) await receipt.release();

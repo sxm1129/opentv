@@ -238,6 +238,7 @@ export async function handleCloudWorkspaceRoute(
   pathname: string,
   apiPrefix: string,
   onSessionDisconnected: (sessionId: string) => void,
+  options?: { enableTeams?: boolean },
 ): Promise<Response> {
   const method = c.req.method.toUpperCase();
   const rel = pathname.slice(apiPrefix.length);
@@ -247,6 +248,13 @@ export async function handleCloudWorkspaceRoute(
       return c.json({ workspaces }, 200, { 'Cache-Control': 'no-store' });
     }
     if (rel === '/cloud/workspaces' && method === 'POST') {
+      if (options?.enableTeams === false) {
+        return c.json(
+          { error: 'Self-serve team workspace creation is disabled in Phase 1', code: 'teams_disabled_in_phase1' },
+          403,
+          { 'Cache-Control': 'no-store' },
+        );
+      }
       const body = await readJsonObject(c.req.raw);
       const workspace = await createTeamWorkspace(pool, { userId: session.userId, name: typeof body.name === 'string' ? body.name : '' });
       return c.json({ workspace }, 201, { 'Cache-Control': 'no-store' });
