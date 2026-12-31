@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { test, type TestContext } from 'node:test';
-import { createServer } from 'vite';
 import { buildCursorMcpDeeplink, buildVsCodeMcpDeeplink } from '../shared/external-urls.ts';
 import { createTestViteModuleLoader } from './helpers/vite-loader.ts';
 
@@ -277,38 +278,24 @@ test('useMembership pauses 60s refresh and 1s countdown intervals while document
   };
   Object.defineProperty(globalThis, '__otvTestHooks', { value: hookBridge, configurable: true, writable: true });
   t.after(() => Reflect.deleteProperty(globalThis, '__otvTestHooks'));
-  const vite = await createServer({
-    configFile: 'web/vite.config.ts',
-    server: { middlewareMode: true, port: 0, hmr: false, ws: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-    plugins: [{
-      name: 'mock-membership-react-hooks',
-      enforce: 'pre',
-      transform(code, id) {
-        if (id.endsWith('/components/billing/useMembership.ts')) {
-          return code
-            .replace("from 'react'", "from 'virtual:membership-react-hooks'")
-            .replace("from '@/store/useAppStore'", "from 'virtual:membership-react-hooks'");
-        }
-        return null;
-      },
-      resolveId(id) {
-        if (id === 'virtual:membership-react-hooks') return '\0membership-react-hooks';
-        return null;
-      },
-      load(id) {
-        if (id === '\0membership-react-hooks') {
-          return [
-            'export const useState = (init) => globalThis.__otvTestHooks.useState(init);',
-            'export const useEffect = (fn) => globalThis.__otvTestHooks.useEffect(fn);',
-            'export const useAppStore = (sel) => sel(globalThis.__otvTestHooks.state);',
-          ].join(' ');
-        }
-        return null;
-      },
-    }],
-  });
-  t.after(() => vite.close());
+  const vite = await createTestViteModuleLoader(t);
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'opentv-membership-test-'));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  const hooksFile = path.join(tmpDir, 'hooks.ts');
+  writeFileSync(
+    hooksFile,
+    [
+      'export const useState = (init: unknown) => (globalThis as Record<string, any>).__otvTestHooks.useState(init);',
+      'export const useEffect = (fn: unknown) => (globalThis as Record<string, any>).__otvTestHooks.useEffect(fn);',
+      'export const useAppStore = (sel: (s: unknown) => unknown) => sel((globalThis as Record<string, any>).__otvTestHooks.state);',
+    ].join('\n'),
+  );
+  const hooksSpecifier = '/@fs/' + hooksFile.replaceAll('\\', '/');
+  const membershipSrc = readFileSync('web/src/components/billing/useMembership.ts', 'utf8')
+    .replace("from 'react'", `from '${hooksSpecifier}'`)
+    .replace("from '@/store/useAppStore'", `from '${hooksSpecifier}'`);
+  const membershipFile = path.join(tmpDir, 'useMembership.ts');
+  writeFileSync(membershipFile, membershipSrc);
   Object.assign(hookBridge, {
     state: {
       locale: 'en-US',
@@ -319,7 +306,7 @@ test('useMembership pauses 60s refresh and 1s countdown intervals while document
   });
   t.mock.method(globalThis, 'fetch', async () => Response.json({ config: null }));
 
-  const { useMembership } = await vite.ssrLoadModule('/src/components/billing/useMembership.ts');
+  const { useMembership } = await vite.ssrLoadModule('/@fs/' + membershipFile.replaceAll('\\', '/'));
 
   const runMount = (hidden: boolean) => {
     doc.hidden = hidden;

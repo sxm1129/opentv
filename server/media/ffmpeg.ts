@@ -340,10 +340,23 @@ async function runFfmpeg(ffmpegBin: string, args: string[], timeout = 300_000, s
   }
 }
 
-const encoders = new Map<string, Promise<string>>();
+const encoderListings = new Map<string, Promise<string>>();
 
-async function probeEncoder(ffmpeg: string): Promise<string> {
-  const stdout = await runFfmpeg(ffmpeg, ['-hide_banner', '-encoders'], 15_000);
+function getEncoderListing(ffmpeg: string): Promise<string> {
+  // Share concurrent probes, but allow a retry after a timeout or transient failure.
+  let probe = encoderListings.get(ffmpeg);
+  if (!probe) {
+    probe = runFfmpeg(ffmpeg, ['-hide_banner', '-encoders'], 15_000).catch((error) => {
+      encoderListings.delete(ffmpeg);
+      throw error;
+    });
+    encoderListings.set(ffmpeg, probe);
+  }
+  return probe;
+}
+
+async function probeVideoEncoder(ffmpeg: string): Promise<string> {
+  const stdout = await getEncoderListing(ffmpeg);
   if (/\blibx264\b/.test(stdout)) return 'libx264';
   if (/\blibopenh264\b/.test(stdout)) return 'libopenh264';
   throw new Error('FFmpeg needs libopenh264 or libx264 to export H.264 video');
@@ -353,16 +366,7 @@ export async function videoEncoderArgs(ffmpeg: string, width: number, height: nu
   if (![width, height].every(n => Number.isSafeInteger(n) && n > 0) || !Number.isFinite(fps) || fps <= 0) {
     throw new Error('Expected positive integer width and height and a positive finite frame rate');
   }
-  // Share concurrent probes, but allow a retry after a timeout or transient failure.
-  let probe = encoders.get(ffmpeg);
-  if (!probe) {
-    probe = probeEncoder(ffmpeg).catch(error => {
-      encoders.delete(ffmpeg);
-      throw error;
-    });
-    encoders.set(ffmpeg, probe);
-  }
-  const encoder = await probe;
+  const encoder = await probeVideoEncoder(ffmpeg);
   if (encoder === 'libx264') return ['-c:v', encoder, '-preset', 'fast', '-crf', '20'];
   const bitrate = Math.min(50_000_000, Math.max(500_000, Math.round(width * height * fps * 0.15)));
   return ['-c:v', encoder, '-b:v', String(bitrate)];
@@ -1271,6 +1275,43 @@ export interface ExtractedRemakeShotAsset {
   audioPath: string | null;
 }
 
+async function extractAudioSlice(
+  ffmpeg: string,
+  absVideo: string,
+  absOutDir: string,
+  baseName: string,
+  startSec: number | undefined,
+  durationSec: number,
+  aacBitrate: string,
+  preferMp3: boolean,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const inputArgs = [
+    '-y', '-nostdin', ...ffmpegSafeInputArgs('video'),
+    ...(startSec !== undefined ? ['-ss', String(Math.max(0, startSec))] : []),
+    '-i', absVideo, '-t', String(durationSec), '-vn',
+  ];
+  if (preferMp3) {
+    const candidateMp3 = path.join(absOutDir, `${baseName}.mp3`);
+    try {
+      await runFfmpeg(ffmpeg, [...inputArgs, '-c:a', 'libmp3lame', '-q:a', '4', candidateMp3], undefined, signal);
+      if (existsSync(candidateMp3)) return candidateMp3;
+    } catch {
+      signal?.throwIfAborted();
+      // fail-open: fall back to AAC .m4a when libmp3lame encoding fails at runtime.
+    }
+  }
+  const candidateM4a = path.join(absOutDir, `${baseName}.m4a`);
+  try {
+    await runFfmpeg(ffmpeg, [...inputArgs, '-c:a', 'aac', '-b:a', aacBitrate, candidateM4a], undefined, signal);
+    if (existsSync(candidateM4a)) return candidateM4a;
+  } catch {
+    signal?.throwIfAborted();
+    // fail-open: omit optional audio slice when neither libmp3lame nor AAC succeeds.
+  }
+  return null;
+}
+
 export async function extractShotAssets(
   videoPath: string,
   shots: Array<{ index: number; startSec: number; endSec: number }>,
@@ -1294,33 +1335,19 @@ export async function extractShotAssets(
   const totalEndSec =
     shots.length > 0 ? Math.max(...shots.map((s) => s.endSec)) : 10;
 
+  let preferMp3 = false;
   let fullAudioPath: string | null = null;
   if (hasAudio) {
-    const candidateMp3 = path.join(absOutDir, 'full-audio.mp3');
     try {
-      await runFfmpeg(ffmpeg, [
-        '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', absVideo,
-        '-t', String(Number(totalEndSec.toFixed(3))), '-vn', '-c:a', 'libmp3lame', '-q:a', '4', candidateMp3,
-      ], undefined, signal);
-      if (existsSync(candidateMp3)) {
-        fullAudioPath = candidateMp3;
-      }
+      preferMp3 = /\blibmp3lame\b/.test(await getEncoderListing(ffmpeg));
     } catch {
       signal?.throwIfAborted();
-      const candidateM4a = path.join(absOutDir, 'full-audio.m4a');
-      try {
-        await runFfmpeg(ffmpeg, [
-          '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', absVideo,
-          '-t', String(Number(totalEndSec.toFixed(3))), '-vn', '-c:a', 'aac', '-b:a', '160k', candidateM4a,
-        ], undefined, signal);
-        if (existsSync(candidateM4a)) {
-          fullAudioPath = candidateM4a;
-        }
-      } catch {
-        signal?.throwIfAborted();
-        fullAudioPath = null;
-      }
+      // fail-open: probe failed; try libmp3lame once and fall back to AAC on failure.
+      preferMp3 = true;
     }
+    fullAudioPath = await extractAudioSlice(
+      ffmpeg, absVideo, absOutDir, 'full-audio', undefined, Number(totalEndSec.toFixed(3)), '160k', preferMp3, signal,
+    );
   }
 
   const dimensions = await probeMedia(absVideo, signal, FFMPEG_FORMAT_WHITELISTS.video);
@@ -1365,23 +1392,10 @@ export async function extractShotAssets(
     clipArgs.push(clipPath);
     await runFfmpeg(ffmpeg, clipArgs, undefined, signal);
 
-    // 3. Per-shot audio slice MP3 for hover preview.
-    let audioPath: string | null = null;
-    if (hasAudio) {
-      const candidateShotMp3 = path.join(absOutDir, `orig-audio-${tag}.mp3`);
-      try {
-        await runFfmpeg(ffmpeg, [
-          '-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-ss', String(Math.max(0, shot.startSec)), '-i', absVideo,
-          '-t', String(shotDur), '-vn', '-c:a', 'libmp3lame', '-q:a', '4', candidateShotMp3,
-        ], undefined, signal);
-        if (existsSync(candidateShotMp3)) {
-          audioPath = candidateShotMp3;
-        }
-      } catch {
-        signal?.throwIfAborted();
-        audioPath = null;
-      }
-    }
+    // 3. Per-shot audio slice (.mp3 when libmp3lame is available, else AAC .m4a) for hover preview.
+    const audioPath = hasAudio
+      ? await extractAudioSlice(ffmpeg, absVideo, absOutDir, `orig-audio-${tag}`, shot.startSec, shotDur, '128k', preferMp3, signal)
+      : null;
 
     extractedShots.push({
       index: shot.index,

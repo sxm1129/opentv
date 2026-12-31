@@ -8,12 +8,9 @@ import '@/styles/tokens.css';
 import '@/styles/global.css';
 import '@/styles/toast.css';
 import { bindShellHost } from '@/host';
-import { mountApi } from '@/api/transport';
 import manifest from '../open-design.json';
 import { PortalContainer } from '@/productRoot';
-import { createAppRouter } from '@/router';
 import { loadModuleWithRetry } from '@/utils/lazyWithRetry';
-import { initializeStore } from '@/store/useAppStore';
 import { canvasGuard, shellCapabilities } from './host';
 import { shellPreferences } from './preferences';
 
@@ -42,10 +39,20 @@ export const mount: ProductMount = async (el, ctx) => {
   try {
     const sdk = await connectShell(ctx.bridge);
     cleanup.push(bindShellHost(sdk));
-    const [preferences, account, { formatUserError }] = await Promise.all([
+    const [
+      preferences,
+      account,
+      { formatUserError },
+      { mountApi },
+      { initializeStore },
+      { createAppRouter },
+    ] = await Promise.all([
       shellPreferences(sdk.storage),
       sdk.session.getAccount(),
       loadModuleWithRetry(() => import('@/utils/errorDisplay'), { allowReload: false }),
+      loadModuleWithRetry(() => import('@/api/transport'), { allowReload: false }),
+      loadModuleWithRetry(() => import('@/store/useAppStore'), { allowReload: false }),
+      loadModuleWithRetry(() => import('@/router'), { allowReload: false }),
     ]);
     // Keep the API alive until the store has flushed its last canvas edit.
     cleanup.push(mountApi({ manifest, sdk, account: account.ok ? account.data : undefined }));
