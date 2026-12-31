@@ -681,7 +681,7 @@ async function runCodexAppServerTurn(
       let msg: any;
       try {
         msg = JSON.parse(trimmed);
-      } catch {
+      } catch { // fail-open: ignore non-JSON diagnostic line from codex stdout
         return;
       }
       if (msg.id !== undefined && !msg.method && pending.has(msg.id)) {
@@ -885,7 +885,7 @@ async function runCodexExecJsonTurn(opts: {
       let ev: any;
       try {
         ev = JSON.parse(trimmed);
-      } catch {
+      } catch { // fail-open: ignore non-JSON diagnostic line from codex exec stdout
         return;
       }
       guard.enqueue(async () => {
@@ -1082,7 +1082,7 @@ export async function runClaudeStreamAdapter(opts: {
           let ev: any;
           try {
             ev = JSON.parse(trimmed);
-          } catch {
+          } catch { // fail-open: ignore non-JSON diagnostic line from claude stdout
             return;
           }
           guard.enqueue(async () => {
@@ -1164,7 +1164,7 @@ export async function runClaudeStreamAdapter(opts: {
                     try {
                       parsed = JSON.parse(rawText);
                     } catch {
-                      // keep string
+                      // fail-open: keep raw tool result text when not valid JSON
                     }
                     const finishedAt = Date.now();
                     const base: AgentToolEvent = rec?.event ?? {
@@ -1536,7 +1536,7 @@ export async function runAcpAdapter(opts: {
       let msg: any;
       try {
         msg = JSON.parse(trimmed);
-      } catch {
+      } catch { // fail-open: ignore non-JSON diagnostic line from ACP stdout
         return;
       }
       if (msg.method && msg.id !== undefined) {
@@ -1655,7 +1655,7 @@ export async function runAcpAdapter(opts: {
             sessionId: acpSessionId,
             configId: modelOpt.id,
             value: opts.model,
-          }).catch(() => {});
+          }).catch(() => {}); // fail-open: agent may reject optional model config override
         }
       }
       if (newSession) await opts.callbacks.onThreadId(acpSessionId);
@@ -1666,7 +1666,7 @@ export async function runAcpAdapter(opts: {
           sessionId: acpSessionId,
           configId: thoughtOpt.id,
           value: matched,
-        }).catch(() => {});
+        }).catch(() => {}); // fail-open: agent may reject optional reasoning config override
       }
 
       promptStarted = true;
@@ -1764,7 +1764,7 @@ export async function runAgyStreamJsonAdapter(opts: {
       let ev: any;
       try {
         ev = JSON.parse(trimmed);
-      } catch {
+      } catch { // fail-open: ignore non-JSON diagnostic line from agy stdout
         return;
       }
       guard.enqueue(async () => {
@@ -1929,7 +1929,7 @@ export async function runPiRpcAdapter(opts: {
       let ev: any;
       try {
         ev = JSON.parse(trimmed);
-      } catch {
+      } catch { // fail-open: ignore non-JSON diagnostic line from pi stdout
         return;
       }
       guard.enqueue(async () => {

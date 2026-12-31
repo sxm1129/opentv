@@ -505,7 +505,7 @@ function adoptWindowsProcessTree<T extends ChildProcess>(child: T): T {
         });
         return true;
       } catch {
-        // Fallback to standard kill
+        // fail-open: fall back to standard kill when taskkill fails
       }
     }
     return kill(signal);
@@ -521,7 +521,7 @@ async function isExecutableFile(candidate: string): Promise<boolean> {
     if (!info.isFile()) return false;
     await access(candidate, constants.X_OK);
     return true;
-  } catch {
+  } catch { // fail-open: missing or non-executable binary candidate
     return false;
   }
 }
@@ -687,7 +687,7 @@ export function deepSeekAcpModelId(value: string): string {
       return `${pair[0]}/${pair[1]}`;
     }
   } catch {
-    // ignore
+    // fail-open: keep original model value when JSON parsing fails
   }
   return value;
 }
@@ -807,7 +807,7 @@ function parseAgentModelsByKind(kind: AgentDiscoveryKind, raw: string): AgentMod
     try {
       const value = JSON.parse(text);
       return normalizeAgentModels(Array.isArray(value) ? value : value.models ?? value.data ?? []);
-    } catch {
+    } catch { // fail-open: unreadable codex model list falls back to empty
       return [];
     }
   }
@@ -842,7 +842,7 @@ function parseAgentAuth(ok: boolean, raw: string): LocalAgentInfo['auth'] {
       if (typeof value.authenticated === 'boolean') return value.authenticated ? 'ready' : 'missing';
     }
   } catch {
-    // text CLI
+    // fail-open: fall back to plain-text auth status parsing
   }
   const text = stripAnsi(raw);
   if (
@@ -1049,7 +1049,7 @@ async function runNdjsonProbe<T>(
           try {
             hooks.onMessage(JSON.parse(line));
           } catch {
-            // ignore non-JSON diagnostic line
+            // fail-open: ignore non-JSON diagnostic line from probe stdout
           }
         }
       });
@@ -1396,7 +1396,7 @@ async function qwenModels(): Promise<AgentModelOption[]> {
     if (typeof value.model === 'string') entries.push({ id: value.model, label: value.model });
     else if (value.model?.name) entries.push({ id: value.model.name, label: value.model.name });
     return normalizeAgentModels(entries);
-  } catch {
+  } catch { // fail-open: unreadable opencode models output falls back to empty
     return [];
   }
 }
@@ -1442,7 +1442,7 @@ async function vibeConfigModels(): Promise<AgentModelOption[]> {
     }
     if (inModel) flush();
     return normalizeAgentModels(entries);
-  } catch {
+  } catch { // fail-open: unreadable model list output falls back to empty
     return [];
   }
 }
@@ -1452,7 +1452,7 @@ function parseAmpAgentOptions(raw: string): AgentModelOption[] {
     const value = JSON.parse(stripAnsi(raw));
     const list = Array.isArray(value) ? value : value.models ?? value.options?.models ?? [];
     return normalizeAgentModels(Array.isArray(list) ? list : []);
-  } catch {
+  } catch { // fail-open: unreadable amp options output falls back to empty
     return [];
   }
 }
@@ -1537,7 +1537,7 @@ async function readDiskCache(): Promise<Record<string, PersistedDiscoveryEntry>>
     const raw = await readFile(getDiscoveryCachePath(), 'utf8');
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
+  } catch { // fail-open: missing or corrupt discovery cache treated as empty
     return {};
   }
 }
@@ -1548,7 +1548,7 @@ async function writeDiskCacheEntry(id: string, entry: PersistedDiscoveryEntry): 
     current[id] = entry;
     await writeJsonAtomic(getDiscoveryCachePath(), current);
   } catch {
-    // ignore disk cache write failure
+    // fail-open: discovery cache write is best-effort; next scan retries
   }
 }
 
@@ -1576,7 +1576,7 @@ async function readCustomAgentsFromConfig(): Promise<CustomAgentConfig[]> {
     const raw = await readFile(getOpenTvConfigPath(), 'utf8');
     const parsed = JSON.parse(raw) as { customAgents?: CustomAgentConfig[] };
     return Array.isArray(parsed?.customAgents) ? parsed.customAgents : [];
-  } catch {
+  } catch { // fail-open: missing or corrupt customAgents config treated as empty
     return [];
   }
 }
@@ -2174,7 +2174,7 @@ function mergeCustomUserModels(info: LocalAgentInfo, customModelsByAgent: Record
 async function buildAgentSnapshot(only?: string): Promise<LocalAgentInfo[]> {
   const [customDefs, userSettings, diskCache] = await Promise.all([
     readCustomAgentsFromConfig(),
-    getProviderService().getUserSettings().catch(() => ({})),
+    getProviderService().getUserSettings().catch(() => ({})), // fail-open: optional user settings during discovery
     readDiskCache(),
   ]);
   const builtins = only ? BUILTIN_LOCAL_AGENTS.filter(def => def.id === only) : BUILTIN_LOCAL_AGENTS;
@@ -2253,7 +2253,7 @@ export async function inspectLocalAgent(
     const controller = new AbortController();
     const run = (async () => {
       const [userSettings, customDefs] = await Promise.all([
-        getProviderService().getUserSettings().catch(() => ({})),
+        getProviderService().getUserSettings().catch(() => ({})), // fail-open: optional user settings during discovery
         readCustomAgentsFromConfig(),
       ]);
       const customModelsByAgent =
@@ -2323,7 +2323,7 @@ export async function resolveDiscoveredAgentBinary(agentId: string, autoDetect =
   if (cachedHit && fresh) return cachedHit;
   // Fast-path builtin CLI resolution (~1ms) instead of blocking the turn on a full 29-CLI scan.
   const builtinDef = getBuiltinAgentDef(resolvedId);
-  const direct = builtinDef && await resolveCliBinary(builtinDef.bin, builtinDef.binAliases).catch(() => null);
+  const direct = builtinDef && await resolveCliBinary(builtinDef.bin, builtinDef.binAliases).catch(() => null); // fail-open: fall back to full scan
   if (direct) {
     cachedAgents?.binMap.set(resolvedId, direct);
     return direct;

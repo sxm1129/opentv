@@ -27,7 +27,7 @@ function readDefaultAppVersion(): string {
     const raw = readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as { version?: unknown };
     if (typeof parsed.version === 'string' && parsed.version.trim()) return parsed.version.trim();
-  } catch {
+  } catch { // fail-open: packaged bundles may omit package.json and supply OPENTV_APP_VERSION
     // Packaged app-server bundles may omit package.json and supply OPENTV_APP_VERSION.
   }
   return '0.1.0';
@@ -92,7 +92,7 @@ function isExecutableSync(candidate: string): boolean {
       accessSync(candidate, constants.X_OK);
     }
     return true;
-  } catch {
+  } catch { // fail-open: unreadable or non-executable candidate binary returns false
     return false;
   }
 }
@@ -303,7 +303,7 @@ async function readJsonTolerant<T>(filePath: string): Promise<T | null> {
     const raw = await readFile(filePath, 'utf8');
     if (!raw.trim()) return null;
     return JSON.parse(raw) as T;
-  } catch {
+  } catch { // fail-open: tolerant JSON reader treats missing or corrupt files as null
     return null;
   }
 }
@@ -315,7 +315,7 @@ async function installerState(file: string) {
     const state = JSON.parse(decode(before)) as OpenTvInstallState;
     if (state.managedBy === OPENTV_INSTALLER_OWNER && state.hosts && typeof state.hosts === 'object' &&
         !Array.isArray(state.hosts)) return { before, state };
-  } catch { /* Never replace unreadable or foreign state. */ }
+  } catch { } // fail-open: never replace unreadable or foreign state; throws MCP_CONFIG_INVALID below
   throw new McpSetupError('MCP_CONFIG_INVALID', `Invalid ${BRAND.displayName} install state.`);
 }
 
@@ -496,7 +496,7 @@ export function isOwnedEntry(
   if (typeof existing === 'string') {
     try {
       existing = lookup(parseConfig('toml', existing), ['mcp_servers', MCP_SERVER_NAME]);
-    } catch { return false; }
+    } catch { return false; } // fail-open: unparseable host config does not reference managed launcher
   }
   if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return false;
   const { command, url } = existing as { command?: unknown; url?: unknown };
@@ -666,7 +666,7 @@ let setupQueue = Promise.resolve();
 
 function queueSetup<T>(work: () => Promise<T>) {
   const run = setupQueue.then(work);
-  setupQueue = run.then(() => undefined, () => undefined);
+  setupQueue = run.then(() => undefined, () => undefined); // fail-open: isolate failed setup from subsequent queued runs
   return run;
 }
 
@@ -1031,7 +1031,7 @@ export async function inspectMcpHostStatuses(options: {
   const availableSkills = await listBundledSkills(repoRoot);
   const expectedLauncher = managedLauncherForRuntime(repoRoot, projectsDir, env, appVersion);
   const launcherExists = existsSync(launcherPath);
-  const launcherContent = launcherExists ? await readFile(launcherPath, 'utf8').catch(() => '') : '';
+  const launcherContent = launcherExists ? await readFile(launcherPath, 'utf8').catch(() => '') : ''; // fail-open: treat unreadable launcher as outdated
   const launcherUpToDate = launcherExists && launcherContent === expectedLauncher;
 
   const rawState = await readJsonTolerant<Partial<OpenTvInstallState>>(statePath);
@@ -1446,7 +1446,7 @@ async function cleanupQueuedHosts(env: NodeJS.ProcessEnv) {
         if (recorded) paths.add(recorded);
         try {
           paths.add(defaultHostConfigPath(host, env));
-        } catch { /* An unavailable profile must not hide the recorded paths. */ }
+        } catch { } // fail-open: unavailable profile must not hide recorded paths
         for (const file of paths) {
           const other = await readExistingHostEntry(host, file);
           if (other.invalid && refs.some(ref => ref.host === host && ref.configFile === file)) return [host];
@@ -1539,7 +1539,7 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
       : {};
   const hostEntries = Object.entries(hostsMap);
   const currentLauncher = existsSync(launcherPath)
-    ? await readFile(launcherPath, 'utf8').catch(() => '')
+    ? await readFile(launcherPath, 'utf8').catch(() => '') // fail-open: treat unreadable launcher as mismatched so sync skips overwriting
     : '';
   // Only refresh exact installer output, including launchers from before version forwarding.
   const previousRoot = rawState?.repoRoot;

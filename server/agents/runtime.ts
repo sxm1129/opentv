@@ -13,7 +13,7 @@ import { actionBlockMessage, generationLabel, mayUseCredits } from '../../shared
 import { assertValidMediaInputs } from '../media/validate-media.ts';
 import type { OpenTvAgentTool } from './pi-contract.ts';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readdir, readFile, rmdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
@@ -21,7 +21,6 @@ import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { fileURLToPath } from 'node:url';
 import { missingDshProvider, writeDshModelPatch } from './dsh-model.ts';
-import { WORKFLOW_TEMPLATE_CATEGORIES } from '../../shared/types.ts';
 import type { AgentApproval, AgentChoiceCardResponse, AgentFileOperation, AgentFollowUpMode, AgentMessagePhase, AgentPermissionMode, AgentPlanEntry, AgentToolEvent, AgentTurnActivity, AgentTurnFeedback, AgentUsage } from '../../shared/agent-types.ts';
 import {
   buildUnifiedDiffPreview,
@@ -38,7 +37,7 @@ import {
 import { readCommittedModel } from '../agent-models/engine/index.ts';
 import { requiresSpecializedModel } from '../../shared/account-models.ts';
 import { listNativeModels } from './model-catalog.ts';
-import { isModelAvailable, NODE_RESOLUTIONS } from '../../shared/model-capabilities.ts';
+import { isModelAvailable } from '../../shared/model-capabilities.ts';
 import { DEFAULT_MODEL_BY_MODALITY, resolveModelAlias } from '../../shared/model-presets.ts';
 import type {
   AgentExecutionMode,
@@ -80,7 +79,7 @@ import {
 import { RUNTIME_SESSIONS, SESSION_DIRECTORIES } from '../projects/session-files.ts';
 import { TemplateStore } from '../projects/templates.ts';
 import { getSkillStore, SkillStore } from '../skills/store.ts';
-import type { ChatMessage, ChatToolDefinition } from '../providers/atlascloud.ts';
+import type { ChatMessage } from '../providers/atlascloud.ts';
 import { WorkspaceUnavailableError } from '../providers/opendesign.ts';
 import { AgentTurnError } from './turn-error.ts';
 import { NO_FINAL_ANSWER, TurnSummary } from './turn-summary.ts';
@@ -116,6 +115,18 @@ import { DshTurn } from './dsh-turn.ts';
 import { buildDshHeadlessArgs } from './dsh-recovery.ts';
 import { resolveTrackingBillingRoute, type TrackingBillingRoute } from '../../shared/tracking-config.ts';
 import type { OpenTvTracker, RequestTrackingContext } from '../tracking.ts';
+import {
+  APPROVAL_TIMEOUT_MS, ATTACHMENT_EXCERPT_MAX_BYTES, MAX_CODEX_IMAGE_BYTES, MAX_TURN_IMAGES,
+  NATIVE_AGENT_TOOLS, VALID_NODE_TYPES, dimensionsForAspectRatio, historyWithOrigin,
+  isCodexLocalImageFile, isExcerptTextFile, isLengthTruncatedFinishReason,
+  parseToolArgumentsJson, resolveNativeTurnMaxTokens, sliceUtf8Bytes,
+  stageAgySessionMcpPlugin, summarizeChangedFilesForMessage, summarizeConversationDigest,
+  voiceFields,
+} from './runtime-helpers.ts';
+export {
+  NATIVE_AGENT_TOOLS, isLengthTruncatedFinishReason, parseToolArgumentsJson,
+  resolveNativeTurnMaxTokens, stageAgySessionMcpPlugin,
+} from './runtime-helpers.ts';
 
 function parseAgentModelTracking(rawModelId?: string) {
   const trimmed = rawModelId?.trim();
@@ -272,71 +283,6 @@ interface ResolvedMentions {
   localImagePaths: string[];
 }
 
-const ATTACHMENT_EXCERPT_MAX_BYTES = 16 * 1024;
-const MAX_TURN_IMAGES = 8;
-const MAX_CODEX_IMAGE_BYTES = 20 * 1024 * 1024;
-
-function isExcerptTextFile(mimeType?: string, filename?: string): boolean {
-  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
-  if (mime.startsWith('text/')) return true;
-  if (
-    /^application\/(?:json|javascript|typescript|xml|yaml|x-yaml|x-subrip|x-shellscript|x-python)$/i.test(
-      mime,
-    )
-  ) {
-    return true;
-  }
-  const ext = path.extname(filename || '').toLowerCase();
-  return [
-    '.txt',
-    '.md',
-    '.markdown',
-    '.csv',
-    '.fountain',
-    '.srt',
-    '.vtt',
-    '.lrc',
-    '.ass',
-    '.ssa',
-    '.json',
-    '.yaml',
-    '.yml',
-    '.xml',
-    '.toml',
-    '.ts',
-    '.tsx',
-    '.js',
-    '.jsx',
-    '.mjs',
-    '.cjs',
-    '.py',
-    '.sh',
-    '.html',
-    '.css',
-    '.scss',
-    '.sql',
-    '.svg',
-  ].includes(ext);
-}
-
-function isCodexLocalImageFile(mimeType?: string, filename?: string): boolean {
-  const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
-  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/gif') {
-    return true;
-  }
-  const ext = path.extname(filename || '').toLowerCase();
-  return ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
-}
-
-function sliceUtf8Bytes(buf: Buffer, maxBytes: number): Buffer {
-  if (buf.length <= maxBytes) return buf;
-  let end = maxBytes;
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
-    end -= 1;
-  }
-  return buf.subarray(0, end > 0 ? end : maxBytes);
-}
-
 interface PreparedTurn {
   authorizeText: (route: TextRoute) => Promise<void>;
   adaptation: boolean;
@@ -356,8 +302,6 @@ interface NativeToolOutput {
   plan?: AgentPlanEntry[];
 }
 
-const APPROVAL_TIMEOUT_MS = 120_000;
-
 interface ActiveRunEntry {
   sessionId: string;
   projectId: string;
@@ -373,544 +317,6 @@ interface ActiveRunEntry {
   stopChecks?: Set<Promise<AgentSession | null>>;
 }
 
-export const NATIVE_AGENT_TOOLS: ChatToolDefinition[] = [
-  {
-    type: 'function',
-    function: {
-      name: 'get_project_snapshot',
-      description:
-        `Read the current ${BRAND.displayName} project metadata, story entities (characters/scenes/props), active canvas nodes, edges, and workspace files.`,
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string', description: 'Optional canvas ID, defaults to active canvas' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'list_models',
-      description:
-        'List currently usable (available: true) AI models for text, image, video, or audio generation based on active credentials/OpenDesign sign-in.',
-      parameters: {
-        type: 'object',
-        properties: {
-          modality: { type: 'string', enum: ['text', 'image', 'video', 'audio'] },
-          providerId: { type: 'string' },
-          query: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'update_plan',
-      description: 'Update the structured multi-step execution plan shown live in the timeline.',
-      parameters: {
-        type: 'object',
-        properties: {
-          entries: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                content: { type: 'string' },
-                status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
-              },
-              required: ['content', 'status'],
-            },
-          },
-        },
-        required: ['entries'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'create_canvas_node',
-      description: 'Create a node on the project canvas (script/text, image, video, audio, or editor).',
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string' },
-          type: { type: 'string', enum: ['text', 'script', 'image', 'video', 'audio', 'editor', 'director'] },
-          title: { type: 'string' },
-          x: { type: 'number' },
-          y: { type: 'number' },
-          prompt: { type: 'string' },
-          dialogueText: { type: 'string' },
-          voiceId: { type: 'string', description: 'Preserve existing voices. Only omit for a new shot with a declared default. Ask before changing a voice.' },
-          speakerVoice: { type: 'string' },
-          model: { type: 'string' },
-          providerId: { type: 'string' },
-          mode: { type: 'string' },
-          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
-          aspectRatio: { type: 'string', enum: ['auto', '16:9', '9:16', '1:1', '4:3', '3:4'] },
-          durationSec: { type: 'number' },
-          generateAudio: { type: 'boolean' },
-          resolution: { type: 'string', enum: NODE_RESOLUTIONS },
-        },
-        required: ['type', 'title'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'update_canvas_node',
-      description: 'Update an existing node prompt, title, model, parameters, or dialogue.',
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string' },
-          nodeId: { type: 'string' },
-          title: { type: 'string' },
-          prompt: { type: 'string' },
-          dialogueText: { type: 'string' },
-          voiceId: { type: 'string', description: 'Use the user-confirmed voice ID for this shot only.' },
-          speakerVoice: { type: 'string' },
-          model: { type: 'string' },
-          providerId: { type: 'string' },
-          mode: { type: 'string' },
-          audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
-          aspectRatio: { type: 'string' },
-          durationSec: { type: 'number' },
-          generateAudio: { type: 'boolean' },
-          resolution: { type: 'string' },
-        },
-        required: ['nodeId'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'delete_node',
-      description: 'Delete a node and all edges connected to it from the active canvas.',
-      parameters: {
-        type: 'object',
-        required: ['nodeId'],
-        properties: {
-          canvasId: { type: 'string' },
-          nodeId: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'connect_nodes',
-      description: 'Connect an upstream source node to a downstream target node (prompt / image / video / audio flow).',
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string' },
-          sourceNodeId: { type: 'string' },
-          targetNodeId: { type: 'string' },
-          label: { type: 'string' },
-        },
-        required: ['sourceNodeId', 'targetNodeId'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'create_story_entity',
-      description: 'Save a reusable character, scene, or prop bible entity for consistent multi-shot creation.',
-      parameters: {
-        type: 'object',
-        properties: {
-          kind: { type: 'string', enum: ['character', 'scene', 'prop'] },
-          name: { type: 'string' },
-          description: { type: 'string' },
-          visualPrompt: { type: 'string' },
-          voiceId: { type: 'string' },
-        },
-        required: ['kind', 'name', 'description'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'disconnect_nodes',
-      description: 'Disconnect an edge by edgeId or by (source, target) node IDs on the active canvas.',
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string' },
-          edgeId: { type: 'string' },
-          source: { type: 'string' },
-          target: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'batch_build_workflow',
-      description: 'Create or replace multiple connected workflow nodes and edges in one atomic operation (great for multi-shot short dramas or motion comics).',
-      parameters: {
-        type: 'object',
-        required: ['nodes'],
-        properties: {
-          replaceExisting: { type: 'boolean' },
-          nodes: {
-            type: 'array',
-            items: {
-              type: 'object',
-              required: ['type'],
-              properties: {
-                id: { type: 'string' },
-                key: { type: 'string' },
-                refId: { type: 'string' },
-                type: { type: 'string', enum: ['text', 'script', 'director', 'image', 'video', 'audio', 'editor'] },
-                label: { type: 'string' },
-                prompt: { type: 'string' },
-                dialogueText: { type: 'string' },
-                model: { type: 'string' },
-                providerId: { type: 'string' },
-                mode: { type: 'string' },
-                audioTrackKind: { type: 'string', enum: ['voiceover', 'bgm', 'sfx'] },
-                aspectRatio: { type: 'string' },
-                resolution: { type: 'string' },
-                durationSec: { type: 'number' },
-                generateAudio: { type: 'boolean' },
-                voiceId: { type: 'string', description: 'Preserve existing voices. Only omit for a new shot with a declared default. Ask before changing a voice.' },
-                speakerVoice: { type: 'string' },
-                position: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } } },
-              },
-            },
-          },
-          edges: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                source: { type: 'string' },
-                target: { type: 'string' },
-                sourceKey: { type: 'string' },
-                targetKey: { type: 'string' },
-                sourceHandle: { type: 'string' },
-                targetHandle: { type: 'string' },
-                label: { type: 'string' },
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'run_node',
-      description: 'Execute a single generation node (script/text, image, video, audio, or editor stitch) immediately.',
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string' },
-          nodeId: { type: 'string' },
-        },
-        required: ['nodeId'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'run_workflow',
-      description: 'Execute only the named nodes in dependency order. Specify non-empty nodeIds OR all:true for an explicitly authorized full run.',
-      parameters: {
-        type: 'object',
-        properties: {
-          canvasId: { type: 'string' },
-          nodeIds: { type: 'array', minItems: 1, items: { type: 'string' } },
-          all: { type: 'boolean' },
-          concurrency: { type: 'number' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'stitch_video_clips',
-      description: 'Concatenate multiple generated video clips and optional voiceover/BGM audio using FFmpeg into a final MP4.',
-      parameters: {
-        type: 'object',
-        properties: {
-          clipUrlsOrPaths: { type: 'array', items: { type: 'string' } },
-          audioUrlOrPath: { type: 'string' },
-          outputTitle: { type: 'string' },
-        },
-        required: ['clipUrlsOrPaths'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'read_canvas_file',
-      description: 'Read any project workspace file (e.g. project.json, canvases/canvas-1.canvas.json, assets/scripts/...).',
-      parameters: {
-        type: 'object',
-        properties: {
-          relativePath: { type: 'string' },
-        },
-        required: ['relativePath'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'write_canvas_file',
-      description: 'Create or update a text/Markdown/JSON file inside the project workspace.',
-      parameters: {
-        type: 'object',
-        properties: {
-          relativePath: { type: 'string' },
-          content: { type: 'string' },
-        },
-        required: ['relativePath', 'content'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'extract_entities',
-      description: 'Extract recurring characters (with distinct voiceIds), scenes, and props from text or a script/director node and persist them to project.entities.',
-      parameters: {
-        type: 'object',
-        properties: {
-          nodeId: { type: 'string' },
-          text: { type: 'string' },
-          createCharacterNodes: { type: 'boolean' },
-          createMaterialPresets: { type: 'boolean' },
-          model: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'list_project_files',
-      description: `List files inside the ${BRAND.displayName} project folder.`,
-      parameters: { type: 'object', properties: {} },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'list_templates',
-      description: `List built-in and saved WorkflowTemplates (${WORKFLOW_TEMPLATE_CATEGORIES.join(', ')}).`,
-      parameters: {
-        type: 'object',
-        properties: {
-          category: { type: 'string', enum: [...WORKFLOW_TEMPLATE_CATEGORIES] },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'instantiate_template',
-      description: 'Create a new canvas tab inside the current project from a WorkflowTemplate.',
-      parameters: {
-        type: 'object',
-        required: ['templateId'],
-        properties: {
-          templateId: { type: 'string' },
-          name: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'get_node',
-      description: 'Read one node in detail (prompt, params, input/output assets, takeHistory, errorMessage, and connected edges).',
-      parameters: {
-        type: 'object',
-        required: ['nodeId'],
-        properties: {
-          nodeId: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'get_job',
-      description: 'Read live status, progress, and outputs of a WorkflowJob by jobId.',
-      parameters: {
-        type: 'object',
-        required: ['jobId'],
-        properties: {
-          jobId: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'list_jobs',
-      description: 'List recent and active WorkflowJobs for the current project, optionally filtered by status.',
-      parameters: {
-        type: 'object',
-        properties: {
-          status: { type: 'string', enum: ['queued', 'running', 'waiting', 'completed', 'error', 'cancelled'] },
-          limit: { type: 'number' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'inspect_media',
-      description: 'Probe a project asset or canvas node outputs with FFprobe to verify playability, duration, resolution, and codecs.',
-      parameters: {
-        type: 'object',
-        properties: {
-          nodeId: { type: 'string' },
-          relativePath: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'import_asset',
-      description: 'Reference an existing project asset by assetRelativePath and optionally attach it to a node or create a media node.',
-      parameters: {
-        type: 'object',
-        properties: {
-          assetRelativePath: { type: 'string' },
-          category: { type: 'string' },
-          role: { type: 'string' },
-          attachToNodeId: { type: 'string' },
-          createNode: { type: 'boolean' },
-          nodeLabel: { type: 'string' },
-        },
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'cancel_job',
-      description: 'Abort an in-flight WorkflowJob via AbortController and mark it cancelled.',
-      parameters: {
-        type: 'object',
-        required: ['jobId'],
-        properties: {
-          jobId: { type: 'string' },
-        },
-      },
-    },
-  },
-];
-
-// Old sessions recorded only the last host and canvas. Keep the original
-// messages byte-for-byte intact, including across subsequent engine switches.
-function historyWithOrigin(session: AgentSession): AgentMessage[] {
-  const last = session.messages.findLast(m => m.role === 'user');
-  if (!session.legacyOrigin && session.canvasId && last && (!last.agentId || !last.canvasId)
-    && (!last.agentId || last.agentId === session.agentId) && (!last.canvasId || last.canvasId === session.canvasId)) {
-    session.legacyOrigin = { messageId: last.id, agentId: session.agentId, canvasId: session.canvasId };
-  }
-  const origin = session.legacyOrigin;
-  if (!origin) return session.messages;
-  let legacyTurn = false;
-  return session.messages.map(m => {
-    if (m.role === 'user') legacyTurn = m.id === origin.messageId;
-    if (!legacyTurn || (m.role !== 'user' && m.role !== 'assistant')) return m;
-    return { ...m, agentId: m.agentId ?? origin.agentId, canvasId: m.canvasId ?? origin.canvasId };
-  });
-}
-
-function summarizeConversationDigest(messages: AgentMessage[], maxItems = 12): string {
-  const relevant = messages
-    .filter((m) => !m.omitFromContext && (m.role === 'user' || m.role === 'assistant') && m.content.trim())
-    .slice(-maxItems);
-  return relevant
-    .map((m) => {
-      const label = m.role === 'user' ? 'User' : `Assistant (${m.agentId || 'agent'})`;
-      const trimmed = m.content.trim().slice(0, 600);
-      return `- **${label}**: ${trimmed}`;
-    })
-    .join('\n');
-}
-
-function summarizeChangedFilesForMessage(session: AgentSession, msg: AgentMessage): AgentFileOperation[] | undefined {
-  const byTurn = session.turnChangedFiles?.[msg.id];
-  if (byTurn?.length) return byTurn;
-  return undefined;
-}
-
-function safeParseJsonObject(raw: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function resolveNativeTurnMaxTokens(modelId: string): number {
-  const id = (modelId || '').trim().toLowerCase();
-  const isModernClaude =
-    /(?:claude|sonnet|opus|haiku)/.test(id) &&
-    !/claude-(?:2|instant|3-opus|3-sonnet|3-haiku)/.test(id);
-  const isModernOpenAi = /(?:gpt-4\.1|gpt-5|gpt-6|\bo[134](?:[-.]|$))/.test(id);
-  const isModernGemini = /gemini-[2-9]/.test(id);
-  const isHighCapDeepSeek = /deepseek-(?:r1|reasoner|v[4-9])/.test(id);
-  const isModernQwen = /qwen[-.]?3/.test(id);
-
-  if (isModernClaude || isModernOpenAi || isModernGemini || isHighCapDeepSeek || isModernQwen) {
-    return 16384;
-  }
-  return 8192;
-}
-
-export function isLengthTruncatedFinishReason(finishReason?: string): boolean {
-  const norm = (finishReason || '').trim().toLowerCase();
-  return norm === 'length' || norm === 'max_tokens' || norm === 'max_output_tokens';
-}
-
-export function parseToolArgumentsJson(
-  raw: string,
-): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
-  if (!raw || !raw.trim()) {
-    return { ok: true, args: {} };
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ok: false, error: 'Tool arguments must be a JSON object' };
-    }
-    return { ok: true, args: parsed as Record<string, unknown> };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
 function looksLikePendingUserQuestion(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
@@ -923,37 +329,6 @@ function looksLikePendingUserQuestion(text: string): boolean {
   const cleaned = lastLine.replace(/[*_`~)"'」】\]]+$/g, '').trim();
   return cleaned.endsWith('?') || cleaned.endsWith('？');
 }
-
-function voiceFields(args: Record<string, unknown>): Partial<CanvasNode['data']> {
-  const voice = args.voiceId ?? args.speakerVoice;
-  return typeof voice === 'string' ? { voiceId: voice, speakerVoice: voice } : {};
-}
-
-function dimensionsForAspectRatio(aspectRatio?: AspectRatio): { width: number; height: number } {
-  switch (aspectRatio) {
-    case '16:9':
-      return { width: 1280, height: 720 };
-    case '1:1':
-      return { width: 1024, height: 1024 };
-    case '4:3':
-      return { width: 1024, height: 768 };
-    case '3:4':
-      return { width: 768, height: 1024 };
-    case '9:16':
-    default:
-      return { width: 720, height: 1280 };
-  }
-}
-
-const VALID_NODE_TYPES = new Set<NodeType>([
-  'text',
-  'script',
-  'director',
-  'image',
-  'video',
-  'audio',
-  'editor',
-]);
 
 export interface LocalCliInvocation {
   args: string[];
@@ -1171,47 +546,6 @@ export function buildLocalCliInvocation(options: {
   };
 }
 
-export async function stageAgySessionMcpPlugin(
-  projectRootDir: string,
-  mcpUrl: string,
-): Promise<{ pluginDir: string; cleanup: () => Promise<void> }> {
-  const agentsDir = path.join(projectRootDir, '.agents');
-  const pluginsDir = path.join(agentsDir, 'plugins');
-  const pluginName = `opentv-session-${randomUUID().slice(0, 8)}`;
-  const pluginDir = path.join(pluginsDir, pluginName);
-  await mkdir(pluginDir, { recursive: true });
-  await writeFile(
-    path.join(pluginDir, 'plugin.json'),
-    JSON.stringify({ name: pluginName }, null, 2) + '\n',
-    'utf8',
-  );
-  await writeFile(
-    path.join(pluginDir, 'mcp_config.json'),
-    JSON.stringify(
-      {
-        mcpServers: {
-          opentv: {
-            url: mcpUrl, ...turnHeaders(mcpUrl),
-            timeoutSeconds: DEFAULT_MCP_TOOL_TIMEOUT_SEC,
-          },
-        },
-      },
-      null,
-      2,
-    ) + '\n',
-    { encoding: 'utf8', mode: 0o600 },
-  );
-
-  const cleanup = async () => {
-    await rm(pluginDir, { recursive: true, force: true }).catch(() => undefined);
-    // Prune parent directories only if empty so user customizations are never touched.
-    await rmdir(pluginsDir).catch(() => undefined);
-    await rmdir(agentsDir).catch(() => undefined);
-  };
-
-  return { pluginDir, cleanup };
-}
-
 export interface BuildAcpMcpServersOptions {
   repoRoot: string;
   projectsDir: string;
@@ -1358,7 +692,7 @@ export class AgentRuntime {
         try {
           listener(session);
         } catch {
-          // ignore listener errors
+          // fail-open: listener errors must not break sibling subscribers
         }
       }
     }
@@ -1402,7 +736,7 @@ export class AgentRuntime {
   private async withSessionFile<Result>(file: string, work: () => Promise<Result>): Promise<Result> {
     const pending = this.sessionLocks.get(file) ?? Promise.resolve();
     const result = pending.then(work);
-    const settled = result.then(() => undefined, () => undefined);
+    const settled = result.then(() => undefined, () => undefined); // fail-open: keep lock queue moving after failure
     this.sessionLocks.set(file, settled);
     try {
       return await result;
@@ -1501,7 +835,7 @@ export class AgentRuntime {
         // current format atomically and shadows the original on later reads.
         return await this.normalizeSession(session, dir === RUNTIME_SESSIONS ? file : undefined);
       } catch {
-        // A missing or corrupt copy must not hide a readable conversation.
+        // fail-open: missing or corrupt copy must not hide a readable conversation
       }
     }
     return null;
@@ -1528,17 +862,17 @@ export class AgentRuntime {
       const root = await this.resolveProjectDir(projectId);
       const targetCanvasId = opts?.canvasId?.trim() || undefined;
       const legacyCanvasId = targetCanvasId
-        ? resolveLegacyCanvasId((await this.projectStore.getProject(projectId).catch(() => null))?.canvases)
+        ? resolveLegacyCanvasId((await this.projectStore.getProject(projectId).catch(() => null))?.canvases) // fail-open: optional legacy canvas metadata
         : undefined;
       const ids = new Set<string>();
       for (const dir of SESSION_DIRECTORIES) {
-        const files = await readdir(path.join(root, dir)).catch(() => []);
+        const files = await readdir(path.join(root, dir)).catch(() => []); // fail-open: session directory may not exist yet
         for (const file of files) {
           if (/^[a-zA-Z0-9_-]+\.json$/.test(file)) ids.add(file.slice(0, -5));
         }
       }
       const list: AgentSession[] = [];
-      const owner = await this.providers.getAgentSessionIdentity().then(nativeSessionOwner).catch(() => null);
+      const owner = await this.providers.getAgentSessionIdentity().then(nativeSessionOwner).catch(() => null); // fail-open: identity lookup optional when listing sessions
       for (const id of ids) {
         const session = this.activeRuns.get(runKey(projectId, id))?.session ?? await this.readSession(root, projectId, id);
         if (!session || (session.accountOwner && session.accountOwner !== owner)) continue;
@@ -1549,7 +883,7 @@ export class AgentRuntime {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
         return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
       });
-    } catch {
+    } catch { // fail-open: unreadable sessions directory returns empty list
       return [];
     }
   }
@@ -1575,7 +909,7 @@ export class AgentRuntime {
       const session = active?.session ?? await this.readSession(await this.resolveProjectDir(projectId), projectId, sanitizeId(sessionId));
       if (session?.accountOwner && session.accountOwner !== nativeSessionOwner(await this.providers.getAgentSessionIdentity())) return null;
       return session;
-    } catch {
+    } catch { // fail-open: missing or unreadable session returns null
       return null;
     }
   }
@@ -1620,7 +954,7 @@ export class AgentRuntime {
       updatedAt: now,
     };
     const providerId = agentId === NATIVE_AGENT_ID && textProviderId(session.modelId);
-    if (providerId) session.textTarget = await currentTextTarget(this.providers, providerId).catch(() => null) ?? undefined;
+    if (providerId) session.textTarget = await currentTextTarget(this.providers, providerId).catch(() => null) ?? undefined; // fail-open: optional initial textTarget snapshot
     if (input.textOnlyTarget !== undefined) {
       if (!session.textTarget || input.textOnlyTarget !== session.textTarget.id) {
         throw new SessionProviderMismatchError();
@@ -1743,7 +1077,7 @@ export class AgentRuntime {
         payload: { sessionId, deleted: true },
       });
       return true;
-    } catch {
+    } catch (err) { console.warn("[agent-runtime] deleteSession failed:", err instanceof Error ? ((err as NodeJS.ErrnoException).code ?? err.name) : "error");
       return false;
     } finally {
       this.deleting.delete(key);
@@ -1754,7 +1088,7 @@ export class AgentRuntime {
     try {
       return await this.providers.listModels({});
     } catch {
-      // The conversation can still use the configured model without a catalog.
+      // fail-open: conversation can still use the configured model without a catalog
       return [];
     }
   }
@@ -1790,15 +1124,15 @@ export class AgentRuntime {
       attachments.length > 0 || mentions.some((m) => m.kind === 'file' || m.kind === 'asset');
 
     const [project, allModels, projectDirRaw] = await Promise.all([
-      needsProject ? this.projectStore.getProject(projectId).catch(() => null) : Promise.resolve(null),
+      needsProject ? this.projectStore.getProject(projectId).catch(() => null) : Promise.resolve(null), // fail-open: project metadata optional for mention resolution
       needsModelCatalog && !skipCatalog ? this.promptModels() : Promise.resolve([]),
-      needsFiles ? this.resolveProjectDir(projectId).catch(() => null) : Promise.resolve(null),
+      needsFiles ? this.resolveProjectDir(projectId).catch(() => null) : Promise.resolve(null), // fail-open: project dir optional for non-file mentions
     ]);
     const projectRoot = projectDirRaw ? path.resolve(projectDirRaw) : null;
     const targetCanvasId = canvasId || project?.activeCanvasId;
     const canvas =
       snapshot ??
-      (targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null);
+      (targetCanvasId ? await this.projectStore.getCanvas(projectId, targetCanvasId).catch(() => null) : null); // fail-open: canvas snapshot optional for mentions
 
     const contextLines: string[] = [];
     const preferredMediaModels: string[] = [];
@@ -1833,7 +1167,7 @@ export class AgentRuntime {
       if (seenFiles.has(resolved)) return;
       seenFiles.add(resolved);
 
-      const info = await stat(resolved).catch(() => null);
+      const info = await stat(resolved).catch(() => null); // fail-open: mentioned file may be removed or inaccessible
       const sizeBytes = meta.sizeBytes ?? (info?.isFile() ? info.size : undefined);
       const details: string[] = [];
       if (meta.kind) details.push(`kind=${meta.kind}`);
@@ -1859,7 +1193,7 @@ export class AgentRuntime {
         }
 
         if (isExcerptTextFile(meta.mimeType, resolved) && info.size > 0 && info.size <= 5 * 1024 * 1024) {
-          const buf = await readFile(resolved).catch(() => null);
+          const buf = await readFile(resolved).catch(() => null); // fail-open: unreadable attachment excerpt is omitted
           if (buf && !buf.subarray(0, 1024).includes(0)) {
             const sliced = sliceUtf8Bytes(buf, ATTACHMENT_EXCERPT_MAX_BYTES);
             const excerpt = sliced.toString('utf8');
@@ -2864,7 +2198,7 @@ ${choiceHint}
       case 'list_project_files': {
         const files: string[] = [];
         const walk = async (dir: string, prefix = '') => {
-          const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+          const entries = await readdir(dir, { withFileTypes: true }).catch(() => []); // fail-open: skip unreadable subdirectory during walk
           for (const entry of entries) {
             if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
             const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -3481,8 +2815,8 @@ ${choiceHint}
   async buildChannelModelGuidance(toolMode: 'native' | 'mcp' = 'native', includeExamples = true): Promise<string> {
     const listTool = toolMode === 'mcp' ? 'opentv_list_models' : 'list_models'; const maasOnly = this.providers.isMaasOnly?.() === true;
     const [accountStatus, models] = await Promise.all([
-      this.providers.getAccountStatus?.(false).catch(() => null),
-      includeExamples ? this.providers.listModels().catch(() => []) : [],
+      this.providers.getAccountStatus?.(false).catch(() => null), // fail-open: account status optional for model guidance
+      includeExamples ? this.providers.listModels().catch(() => []) : [], // fail-open: model catalog optional for guidance examples
     ]);
     // Keep provider-supplied identifiers out of system instructions. The model
     // tool can retrieve the current catalog when an explicit choice is needed.
@@ -4210,7 +3544,7 @@ ${choiceHint}
       return;
     }
 
-    const customInfo = await selectedAgent().catch(() => undefined);
+    const customInfo = await selectedAgent().catch(() => undefined); // fail-open: optional custom agent metadata
     await runCliFallbackAdapter({
       agentDef,
       bin,
@@ -4343,13 +3677,13 @@ ${choiceHint}
       }
       return;
     }
-    const current = await currentTextTarget(this.providers, session.textTarget.providerId).catch(() => null);
+    const current = await currentTextTarget(this.providers, session.textTarget.providerId).catch(() => null); // fail-open: missing target triggers mismatch below
     if (!current || current.id !== session.textTarget.id) throw new SessionProviderMismatchError();
   }
 
   // Check the actual dispatch, including model resolution, queued messages and tool continuations.
   private async bindTextRoute(session: AgentSession, route: TextRoute, allowFirst: boolean) {
-    const current = await currentTextTarget(this.providers, route.providerId, route).catch(() => null);
+    const current = await currentTextTarget(this.providers, route.providerId, route).catch(() => null); // fail-open: missing target handled as unavailable or mismatch
     if (!current) {
       // Keep workspace changes during dispatch distinct from a stale saved recipient.
       if (!this.providers.isMaasOnly?.() && route.providerId === 'opendesign-account') throw new WorkspaceUnavailableError();
@@ -4379,7 +3713,7 @@ ${choiceHint}
       return;
     }
 
-    const project = await this.projectStore.getProject(projectId).catch(() => null);
+    const project = await this.projectStore.getProject(projectId).catch(() => null); // fail-open: legacy canvas lookup optional
     const legacyCanvasId = resolveLegacyCanvasId(project?.canvases);
     if (requestedCanvasId) {
       if (!sessionBelongsToCanvas(session, requestedCanvasId, legacyCanvasId)) {
@@ -4561,8 +3895,7 @@ ${choiceHint}
       if (saved) emitEvent({ type: 'canvas:updated', projectId: canvas.projectId, canvasId: canvas.id, payload: { canvas: saved } });
       return saved;
     } catch {
-      // A concurrent edit must not turn an already persisted message into a
-      // rejection. The dock can retry cleanup on completion.
+      // fail-open: concurrent edit must not reject an already persisted message; dock retries cleanup
     }
   }
 
@@ -4862,7 +4195,7 @@ ${choiceHint}
     runEntry.promise = turnPromise;
 
     void turnPromise.catch(() => {
-      // Errors are persisted on the session object inside executeTurn
+      // fail-open: errors are persisted on the session object inside executeTurn
     });
 
     return { session, queued: false };
@@ -5392,8 +4725,8 @@ ${choiceHint}
           durationMs: Date.now() - turnStartedAt, ttftMs,
           error: cancelled ? 'cancelled' : turnError,
         });
-      } catch {
-        // A failing reporter must not reject a completed turn or prevent queue cleanup.
+      } catch (err) { console.warn("[agent-runtime] turn reporter failed:", err instanceof Error ? err.name : "error");
+        // fail-open: failing reporter must not reject a completed turn or prevent queue cleanup
       }
       const key = runKey(projectId, sessionId);
       const active = this.activeRuns.get(key);
@@ -5446,7 +4779,7 @@ ${choiceHint}
       for (const resolve of active.pendingApprovals.values()) resolve(false);
       active.pendingApprovals.clear();
       active.abortController.abort();
-      await active.promise.catch(() => {});
+      await active.promise.catch(() => {}); // fail-open: cancellation awaits settlement; turn error is already recorded
     }
 
     session.state = 'cancelled';
@@ -5558,7 +4891,7 @@ ${choiceHint}
   async exportSessionMarkdown(projectId: string, sessionId: string): Promise<string | null> {
     const session = await this.getSession(projectId, sessionId);
     if (!session) return null;
-    const project = await this.projectStore.getProject(projectId).catch(() => null);
+    const project = await this.projectStore.getProject(projectId).catch(() => null); // fail-open: fall back to projectId when metadata unavailable
     const lines: string[] = [
       `# ${session.title}`,
       '',
