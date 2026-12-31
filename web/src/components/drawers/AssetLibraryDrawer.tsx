@@ -8,7 +8,6 @@ import RiFileTextLine from 'open-design-ui/icons/file-text-line';
 import RiFilmLine from 'open-design-ui/icons/film-line';
 import RiFolderAddLine from 'open-design-ui/icons/folder-add-line';
 import RiImageLine from 'open-design-ui/icons/image-line';
-import RiLoader4Line from 'open-design-ui/icons/loader-4-line';
 import RiMultiImageLine from 'open-design-ui/icons/multi-image-line';
 import RiMusic2Line from 'open-design-ui/icons/music-2-line';
 import RiSearchLine from 'open-design-ui/icons/search-line';
@@ -32,6 +31,7 @@ import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { OPENTV_ASSET_MIME } from '@/utils/canvasDrop';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
+import { CloudUploadProgressBar, uploadAssetBatch, type CloudUploadProgressState } from './cloudDirectUpload';
 
 type AssetDrawerTab = 'local' | 'history' | 'team' | 'upload';
 
@@ -72,7 +72,8 @@ export const AssetLibraryDrawer: React.FC = () => {
   const [kindFilter, setKindFilter] = useState<'all' | 'image' | 'video' | 'audio' | 'script' | 'model3d'>('all');
   const [query, setQuery] = useState('');
   const [uploading, setUploading] = useState(false);
-
+  const [uploadState, setUploadState] = useState<CloudUploadProgressState | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isZh = locale === 'zh-CN';
 
@@ -121,19 +122,21 @@ export const AssetLibraryDrawer: React.FC = () => {
 
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || !activeProjectId) return;
-    trackUiClick('asset_drawer', 'upload_asset', {
-      file_count: files.length,
-      work_id: activeProjectId,
-    });
+    trackUiClick('asset_drawer', 'upload_asset', { file_count: files.length, work_id: activeProjectId });
+    const ctrl = new AbortController();
+    uploadAbortRef.current = ctrl;
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
-        await uploadAsset(activeProjectId, file);
-      }
-      pushToast(isZh ? `已上传 ${files.length} 个本地素材` : `Uploaded ${files.length} asset(s)`, 'success');
+      const result = await uploadAssetBatch({
+        projectId: activeProjectId, files: Array.from(files), fallbackUpload: uploadAsset,
+        refreshProjectAssets, onProgress: setUploadState, signal: ctrl.signal,
+      });
+      if (!result.aborted) pushToast(isZh ? `已上传 ${files.length} 个本地素材` : `Uploaded ${files.length} asset(s)`, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
+      if ((err as { name?: unknown } | null)?.name !== 'AbortError') pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
     } finally {
+      uploadAbortRef.current = null;
+      setUploadState(null);
       setUploading(false);
     }
   };
@@ -394,14 +397,7 @@ export const AssetLibraryDrawer: React.FC = () => {
       ) : (
         <div className="otv-asset-grid-2">
           {uploading && (
-            <div className="otv-asset-skeleton" aria-label={isZh ? '正在上传素材' : 'Uploading asset'}>
-              <div className="otv-asset-skeleton-thumb">
-                <RiLoader4Line size={20} className="otv-spin" aria-hidden="true" />
-              </div>
-              <div className="otv-asset-skeleton-label otv-subtle">
-                {isZh ? '正在导入本地素材…' : 'Uploading asset…'}
-              </div>
-            </div>
+            <CloudUploadProgressBar locale={locale} state={uploadState} onCancel={() => uploadAbortRef.current?.abort()} />
           )}
           {filtered.map((asset) => {
             const src = api.getAssetFileUrl(asset.projectId, asset);

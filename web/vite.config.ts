@@ -123,7 +123,11 @@ export default defineConfig({
           ) {
             return 'canvas-core';
           }
-          if (normalized.startsWith(apiDir)) {
+          if (
+            normalized.startsWith(apiDir) &&
+            !normalized.endsWith('/web/src/api/cloud-studio.ts') &&
+            !normalized.endsWith('/web/src/api/cloud-upload.ts')
+          ) {
             return 'opentv-api';
           }
           if (!normalized.includes('/node_modules/')) {

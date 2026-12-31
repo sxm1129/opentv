@@ -213,6 +213,9 @@ export function ReviewPlayerView({
   };
 
   const videoUrl = safeReviewMediaUrl(detail?.videoUrl ?? detail?.review.videoUrl);
+  const downloadUrl = videoUrl
+    ? `${videoUrl}${videoUrl.includes('?') ? '&' : '?'}download=1`
+    : undefined;
   const currentTimecode = formatReviewTimecode(playheadMs);
   const statusClass =
     detail?.review.status === 'approved'
@@ -385,9 +388,9 @@ export function ReviewPlayerView({
                   <RiTimeLine size={12} aria-hidden="true" />
                   <span>{copy.playheadLabel}: {currentTimecode}</span>
                 </span>
-                {detail.review.allowDownload && videoUrl ? (
+                {detail.review.allowDownload && downloadUrl ? (
                   <a
-                    href={videoUrl}
+                    href={downloadUrl}
                     download
                     className={buttonClasses('secondary', buttonSizes.sm)}
                     data-testid="review-download-btn"

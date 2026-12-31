@@ -445,6 +445,61 @@ test('ReviewPlayerView renders password gate, timecode comments, status controls
   );
   assert.doesNotMatch(noDlHtml, /data-testid="review-download-btn"/);
   assert.match(noDlHtml, /data-testid="review-download-disabled"/);
+
+  // Download link appends download=1 without clobbering existing signed query params
+  const signedHtml = renderToStaticMarkup(
+    React.createElement(playerMod.ReviewPlayerView, {
+      token: 'rvt_demo',
+      initialDetail: {
+        ...detail,
+        videoUrl: '/api/cloud/public/reviews/rvt_demo/media?exp=9999999999&sig=abc',
+        review: { ...detail.review, allowDownload: true },
+      },
+    }),
+  );
+  assert.match(signedHtml, /href="\/api\/cloud\/public\/reviews\/rvt_demo\/media\?exp=9999999999&amp;sig=abc&amp;download=1"/);
+});
+
+test('ReviewShareTrigger is cloud-only and cloudDirectUpload validates candidates, builds safe rel paths, and renders progress bar', async (t) => {
+  const restoreNonCloud = mockDom(false);
+  const vite = await createTestViteModuleLoader(t);
+  const storeMod = await vite.ssrLoadModule('/src/store/useAppStore.ts');
+  const mounted = storeMod.initializeStore({ get: () => null, set() {} });
+  t.after(() => mounted.dispose());
+  t.mock.method(React, 'useSyncExternalStore', (_s: unknown, snap: () => unknown) => snap());
+
+  const project = makeProject();
+  storeMod.useAppStore.setState({ locale: 'en-US', projects: [project], activeProjectId: project.id });
+
+  const triggerMod = await vite.ssrLoadModule('/src/components/chrome/ReviewShareTrigger.tsx');
+  const hiddenHtml = renderToStaticMarkup(React.createElement(triggerMod.ReviewShareTrigger));
+  restoreNonCloud();
+  assert.equal(hiddenHtml, '');
+
+  const restoreCloud = mockDom(true);
+  t.after(restoreCloud);
+  const shownHtml = renderToStaticMarkup(React.createElement(triggerMod.ReviewShareTrigger));
+  assert.match(shownHtml, /data-testid="review-share-trigger"/);
+
+  const uploadMod = await vite.ssrLoadModule('/src/components/drawers/cloudDirectUpload.tsx');
+  assert.equal(uploadMod.isDirectUploadCandidate({ size: 128, type: 'video/mp4', name: 'cut.mp4' }), true);
+  assert.equal(uploadMod.isDirectUploadCandidate({ size: 128, type: 'text/plain', name: 'script.txt' }), false);
+  assert.equal(uploadMod.isDirectUploadCandidate({ size: 0, type: 'video/mp4', name: 'empty.mp4' }), false);
+  assert.match(uploadMod.buildDirectUploadRel({ name: '../evil\\shot 1.mp4' }, 42), /^assets\/uploads\/42-shot_1\.mp4$/);
+  assert.equal(uploadMod.formatUploadBytes(1536), '1.5 KB');
+
+  const progressHtml = renderToStaticMarkup(
+    React.createElement(uploadMod.CloudUploadProgressBar, {
+      locale: 'en-US',
+      state: { fileName: 'ep01.mp4', loaded: 512, total: 1024, percent: 50, active: true },
+      onCancel: () => {},
+    }),
+  );
+  assert.match(progressHtml, /data-testid="cloud-upload-progress"/);
+  assert.match(progressHtml, /role="progressbar"/);
+  assert.match(progressHtml, /aria-valuenow="50"/);
+  assert.match(progressHtml, /50% · 512 B \/ 1\.0 KB/);
+  assert.match(progressHtml, /data-testid="cloud-upload-cancel-btn"/);
 });
 
 test('router exposes public /review/:token outside RootLayout and CanvasBottomBar renders view-tab-timeline with viewer gating', async (t) => {
