@@ -58,7 +58,6 @@ import {
   isRoleAllowedForRoute,
   rejectsProjectRootDir,
 } from './route-policy.ts';
-import { PooledSubKeyProvisioner } from './keys/pool.ts';
 import {
   normalizeMetricRoute,
   recordHttpRequest,
@@ -70,7 +69,6 @@ import {
 } from './metrics.ts';
 import { handleCloudWorkspaceRoute } from './workspaces/service.ts';
 import { isModelPriced } from './billing/quote.ts';
-import { createCloudBillingHook } from './billing/gateway-hook.ts';
 import { QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
 import {
@@ -81,6 +79,15 @@ import {
 } from './storage/workspace-registry.ts';
 import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
 import { CLOUD_ALLOWED_NATIVE_TOOLS, handlePhase2CloudRoute, handleRemoteMcpRequest } from './routes/phase2-endpoints.ts';
+import {
+  createAnchoredBillingHook,
+  createCloudKeyProvisioner,
+  handleBillingCloudRoute,
+  handleCloudLedgerRoute,
+  handleCloudSessionRoute,
+  handleStripeWebhookRoute,
+} from './routes/billing-endpoints.ts';
+import { handlePublicReviewRoute, handleStudioCloudRoute } from './routes/studio-endpoints.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const API = standaloneApiPrefix;
@@ -189,7 +196,7 @@ export async function createCloudGateway(
     sendEmail,
     logger,
   });
-  const keyPool = new PooledSubKeyProvisioner(pool, config.masterKeys);
+  const keyPool = createCloudKeyProvisioner(pool, config, logger);
   const ledger = new QuotaLedger(pool, config.billingTimeZone, logger);
   const registry = new PgWorkspaceRegistry({
     pool,
@@ -215,7 +222,7 @@ export async function createCloudGateway(
 
   const loadCredForContext = async (ctx: CloudTenantContext): Promise<CloudTenantCredential | undefined> => {
     if (ctx.cachedCred !== undefined) return ctx.cachedCred ?? undefined;
-    const cred = await keyPool.getAssignedCredential(ctx.workspaceId);
+    const cred = await keyPool.getCredential(ctx.workspaceId);
     ctx.cachedCred = cred ?? null;
     return cred;
   };
@@ -314,7 +321,9 @@ export async function createCloudGateway(
       return `${ctx.workspaceId}:${keyPart}:${verPart}`;
     },
     isModelAllowed: (model) => isModelPriced(model.id),
-    billingHook: createCloudBillingHook({ pool, ledger, requireTenant, loadCredential: loadCredForContext }),
+    billingHook: createAnchoredBillingHook({
+      pool, ledger, config, keyProvisioner: keyPool, requireTenant, loadCredential: loadCredForContext,
+    }),
   };
 
   const cloudOptions: CloudServerOptions = {
@@ -372,6 +381,7 @@ export async function createCloudGateway(
   const loginLimiter = new SlidingWindowLimiter();
   const signupLimiter = new SlidingWindowLimiter();
   const otpLimiter = new SlidingWindowLimiter();
+  const reviewLimiter = new SlidingWindowLimiter();
   const shutdownAbort = new AbortController();
   let draining = false;
 
@@ -478,6 +488,8 @@ export async function createCloudGateway(
     onSessionRevoked: abortSessionStreams,
     getClientIp: (c: Context) => extractClientIp(c.req.raw, peerSocket(c)?.remoteAddress, config.trustedProxyIps),
   };
+  const billingDeps = { pool, ledger, apiPrefix: API, trustedOrigins, stripeWebhookSecret: config.stripeWebhookSecret, logger };
+  const studioDeps = { pool, apiPrefix: API, trustedOrigins, reviewLimiter, getClientIp: authDeps.getClientIp };
 
   outerApp.use('*', async (c, next) => {
     const reqId = sanitizeIncomingRequestId(c.req.raw.headers.get('x-request-id')) ?? randomUUID();
@@ -576,6 +588,8 @@ export async function createCloudGateway(
         return c.json({ error: decision.message, code: decision.code }, decision.status, { 'Cache-Control': 'no-store' });
       }
       if (decision.handler === 'mcp') return handleRemoteMcpRequest(c, phase2Deps);
+      if (decision.handler === 'cloud-webhook') return handleStripeWebhookRoute(c, billingDeps);
+      if (decision.handler === 'cloud-public') return handlePublicReviewRoute(c, studioDeps, pathname);
       const rawToken = readSessionTokenFromCookie(c.req.raw.headers.get('cookie'), config.publicOrigin);
       if (decision.handler === 'health') {
         if (pathname === `${API}/health/live`) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
@@ -601,6 +615,8 @@ export async function createCloudGateway(
         return c.json({ error: 'Authentication required', code: 'cloud_auth_required' }, 401, { 'Cache-Control': 'no-store' });
       }
       if (decision.handler === 'cloud-phase2') return handlePhase2CloudRoute(c, phase2Deps, session, pathname);
+      if (decision.handler === 'cloud-billing') return handleBillingCloudRoute(c, billingDeps, session, pathname);
+      if (decision.handler === 'cloud-studio') return handleStudioCloudRoute(c, studioDeps, session, pathname);
       if (decision.handler === 'cloud-session') {
         if (pathname.startsWith(`${API}/cloud/workspaces`)) {
           if (c.req.method.toUpperCase() !== 'GET') {
@@ -609,68 +625,21 @@ export async function createCloudGateway(
           }
           return handleCloudWorkspaceRoute(c, pool, session, pathname, API, abortSessionStreams, { enableTeams: config.enableTeams ?? false });
         }
-        if (pathname === `${API}/cloud/ledger`) {
-          const [quota, storageRes, ledgerRes] = await Promise.all([
-            ledger.getQuotaSnapshot(session.workspaceId),
-            pool.query<{ used_bytes: string; storage_limit_bytes: string }>(
-              `SELECT
-                 (SELECT COALESCE(sum(storage_bytes), 0)::text FROM projects_index WHERE workspace_id = $1 AND deleted_at IS NULL) AS used_bytes,
-                 w.storage_limit_bytes::text
-               FROM workspaces w WHERE w.id = $1 LIMIT 1`,
-              [session.workspaceId],
-            ),
-            pool.query<{ id: string; entry_type: string; delta_balance: string; delta_reserved: string; balance_after: string; modality: string | null; model_id: string | null; created_at: Date }>(
-              `SELECT id::text, entry_type, delta_balance::text, delta_reserved::text, balance_after::text, modality, model_id, created_at
-               FROM quota_ledger WHERE workspace_id = $1 ORDER BY id DESC LIMIT 50`,
-              [session.workspaceId],
-            ),
-          ]);
-          return c.json({
-            quota: {
-              balanceMicro: quota.balanceMicro, reservedMicro: quota.reservedMicro,
-              dailyLimitMicro: quota.dailyLimitMicro, todayChargedMicro: quota.todayChargedMicro,
-              dailyRemainingMicro: quota.dailyRemainingMicro, currency: quota.currency,
-            },
-            storage: {
-              usedBytes: storageRes.rows[0]?.used_bytes ?? '0',
-              limitBytes: storageRes.rows[0]?.storage_limit_bytes ?? '0',
-            },
-            entries: ledgerRes.rows.map((r) => ({
-              id: r.id, entryType: r.entry_type, deltaBalanceMicro: r.delta_balance,
-              deltaReservedMicro: r.delta_reserved, balanceAfterMicro: r.balance_after,
-              modality: r.modality, modelId: r.model_id, createdAt: r.created_at.toISOString(),
-            })),
-          }, 200, { 'Cache-Control': 'no-store' });
-        }
-        const quota = await ledger.getQuotaSnapshot(session.workspaceId);
-        return c.json({
-          cloudMode: true,
-          ...(config.supportUrl ? { supportUrl: config.supportUrl } : {}),
-          user: {
-            id: session.userId,
-            email: session.email,
-            displayName: session.displayName,
-            role: session.role,
-          },
-          workspace: {
-            id: session.workspaceId,
-            name: session.workspaceName,
-            kind: session.workspaceKind,
-          },
-          csrfToken: session.csrfToken,
-          capabilities: config.capabilities,
-          quota: {
-            balanceMicro: quota.balanceMicro,
-            reservedMicro: quota.reservedMicro,
-            dailyRemainingMicro: quota.dailyRemainingMicro,
-            currency: quota.currency,
-          },
-        }, 200, { 'Cache-Control': 'no-store' });
+        if (pathname === `${API}/cloud/ledger`) return handleCloudLedgerRoute(c, pool, ledger, session);
+        return handleCloudSessionRoute(c, ledger, config, session);
       }
       return handleAuthorizedCore(c, session, pathname);
     }
 
     if (isHtmlNavigation(c.req.raw, pathname)) {
+      if (
+        /^\/review\/[^/?#]+$/.test(pathname) &&
+        !pathname.includes('..') &&
+        !pathname.includes('\\') &&
+        !/%2f|%5c/i.test(url.pathname)
+      ) {
+        return coreHandle.app.fetch(c.req.raw, c.env);
+      }
       const rawToken = readSessionTokenFromCookie(c.req.raw.headers.get('cookie'), config.publicOrigin);
       const session = await authService.getSessionByToken(rawToken);
       if (!session) {

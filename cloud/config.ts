@@ -129,8 +129,12 @@ export interface CloudConfig {
   enableAgent?: boolean;
   /** Parsed from OPENTV_CLOUD_ENABLE_REMOTE_MCP; loadCloudConfig always populates this (default false). */
   enableRemoteMcp?: boolean;
-  /** Parsed from OPENTV_CLOUD_KEY_PROVISIONER; loadCloudConfig always populates this (default 'pooled'). */
+  /** Parsed from OPENTV_CLOUD_KEY_PROVISIONER (fallback OPENTV_KEY_PROVISIONER); default 'pooled'. */
   keyProvisioner?: 'pooled' | 'master';
+  /** Optional master upstream API key when keyProvisioner='master'. */
+  masterKeyApiKey?: string;
+  /** Optional Stripe webhook signing secret for /api/cloud/webhooks/stripe. */
+  stripeWebhookSecret?: string;
   /** Parsed from OPENTV_CLOUD_RUNTIME_MODE; loadCloudConfig always populates this (default 'all'). */
   runtimeMode?: 'all' | 'api' | 'worker-ai' | 'worker-ffmpeg';
   databaseUrl: string;
@@ -354,10 +358,16 @@ export function loadCloudConfig(
 
   const enableAgent = env.OPENTV_CLOUD_ENABLE_AGENT?.trim() === '1';
   const enableRemoteMcp = env.OPENTV_CLOUD_ENABLE_REMOTE_MCP?.trim() === '1';
-  const keyProvisionerRaw = (env.OPENTV_CLOUD_KEY_PROVISIONER?.trim() || 'pooled').toLowerCase();
+  const keyProvisionerRaw = (
+    env.OPENTV_CLOUD_KEY_PROVISIONER?.trim() ||
+    env.OPENTV_KEY_PROVISIONER?.trim() ||
+    'pooled'
+  ).toLowerCase();
   if (keyProvisionerRaw !== 'pooled' && keyProvisionerRaw !== 'master') {
     throw new CloudConfigError('OPENTV_CLOUD_KEY_PROVISIONER must be pooled or master');
   }
+  const masterKeyApiKey = env.OPENTV_MASTER_KEY_API_KEY?.trim() || undefined;
+  const stripeWebhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim() || undefined;
   const runtimeModeRaw = (env.OPENTV_CLOUD_RUNTIME_MODE?.trim() || 'all').toLowerCase();
   if (
     runtimeModeRaw !== 'all' &&
@@ -377,6 +387,8 @@ export function loadCloudConfig(
     enableAgent,
     enableRemoteMcp,
     keyProvisioner: keyProvisionerRaw,
+    ...(masterKeyApiKey ? { masterKeyApiKey } : {}),
+    ...(stripeWebhookSecret ? { stripeWebhookSecret } : {}),
     runtimeMode: runtimeModeRaw,
     databaseUrl,
     masterKeys,

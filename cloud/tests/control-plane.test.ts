@@ -26,7 +26,7 @@ test('migrations are idempotent, detect checksum drift, enforce append-only quot
   assert.ok(rerun.skipped.includes('002_pg_project_repo.sql'));
   assert.ok(rerun.skipped.includes('003_batch2_hardening.sql'));
   assert.ok(rerun.skipped.includes('004_phase1_indexes_and_audit.sql'));
-  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '005_phase2_commerce_compliance_mcp.sql');
+  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '006_phase2_integration_and_phase3_studio.sql');
 
   // Tampering schema_migrations checksum must fail closed
   await db.bootstrapPool.query(`UPDATE schema_migrations SET checksum = 'bad' WHERE version = '001_init.sql'`);

@@ -22,7 +22,22 @@ export interface CloudCapabilities {
 }
 
 export type RouteDecision =
-  | { action: 'allow'; handler: 'auth' | 'health' | 'metrics' | 'cloud-session' | 'cloud-phase2' | 'mcp' | 'settings' | 'core' }
+  | {
+      action: 'allow';
+      handler:
+        | 'auth'
+        | 'health'
+        | 'metrics'
+        | 'cloud-session'
+        | 'cloud-phase2'
+        | 'cloud-billing'
+        | 'cloud-webhook'
+        | 'cloud-studio'
+        | 'cloud-public'
+        | 'mcp'
+        | 'settings'
+        | 'core';
+    }
   | { action: 'deny'; status: 403 | 404; code: string; message: string };
 
 const API = standaloneApiPrefix;
@@ -119,6 +134,36 @@ export function evaluateCloudRoute(
     )
   ) {
     return { action: 'allow', handler: 'cloud-phase2' };
+  }
+  if (pathname === `${API}/cloud/webhooks/stripe` && upperMethod === 'POST') {
+    return { action: 'allow', handler: 'cloud-webhook' };
+  }
+  if (
+    pathname.startsWith(`${API}/`) &&
+    (
+      (/^\/cloud\/public\/reviews\/[^/]+$/.test(pathname.slice(API.length)) && upperMethod === 'GET') ||
+      (/^\/cloud\/public\/reviews\/[^/]+\/comments$/.test(pathname.slice(API.length)) && upperMethod === 'POST') ||
+      (/^\/cloud\/public\/reviews\/[^/]+\/status$/.test(pathname.slice(API.length)) && upperMethod === 'PATCH')
+    )
+  ) {
+    return { action: 'allow', handler: 'cloud-public' };
+  }
+  if (
+    (pathname === `${API}/cloud/wallet` && upperMethod === 'GET') ||
+    (pathname === `${API}/cloud/billing/checkout` && upperMethod === 'POST')
+  ) {
+    return { action: 'allow', handler: 'cloud-billing' };
+  }
+  if (
+    pathname.startsWith(`${API}/`) &&
+    (
+      (pathname === `${API}/cloud/series-entities` && (upperMethod === 'GET' || upperMethod === 'POST')) ||
+      (/^\/cloud\/series-entities\/[^/]+$/.test(pathname.slice(API.length)) && (upperMethod === 'PUT' || upperMethod === 'DELETE')) ||
+      (/^\/cloud\/projects\/[^/]+\/reviews$/.test(pathname.slice(API.length)) && (upperMethod === 'GET' || upperMethod === 'POST')) ||
+      (/^\/cloud\/projects\/[^/]+\/reviews\/[^/]+$/.test(pathname.slice(API.length)) && upperMethod === 'DELETE')
+    )
+  ) {
+    return { action: 'allow', handler: 'cloud-studio' };
   }
   if (matchesPrefix(pathname, `${API}/cloud/admin`)) {
     return { action: 'deny', status: 403, code: 'admin_api_disabled', message: 'Use admin CLI in Phase 1' };

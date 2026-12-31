@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { aiapbotAccountHash } from '../../server/providers/aiapbot.ts';
 import type { CloudTenantCredential } from '../../server/cloud-contracts.ts';
-import { formatKeyHint } from './crypto.ts';
+import type { CloudMasterKeyRing } from '../config.ts';
+import type { PgPool } from '../db.ts';
+import { encryptSubKey, formatKeyHint } from './crypto.ts';
 import {
   KeyPoolError,
   type MaasSubKeyProvisioner,
@@ -10,6 +13,53 @@ import {
 } from './pool.ts';
 
 export const MASTER_POOL_KEY_ID = 'master_pool';
+const MASTER_POOL_ANCHOR_PLAINTEXT = '__master_pool_anchor__';
+
+/**
+ * Deterministic per-workspace maas_sub_keys.id for MasterKeyPoolProvisioner FK anchors.
+ * Keeps maas_sub_keys(id PRIMARY KEY), key_fingerprint UNIQUE, and charge_operations FK 100% intact.
+ */
+export function masterPoolAnchorKeyId(workspaceId: string): string {
+  const hash = createHash('sha256').update(workspaceId, 'utf8').digest('hex').slice(0, 24);
+  return `${MASTER_POOL_KEY_ID}:${hash}`;
+}
+
+/**
+ * Idempotently ensure a per-workspace disabled sentinel row exists in maas_sub_keys
+ * so charge_operations(workspace_id, key_id) FK succeeds in master-key mode without
+ * affecting pooled claim/rotate/recovery queries or idx_maas_keys_active_ws.
+ */
+export async function ensureMasterPoolAnchorRow(
+  pool: PgPool,
+  workspaceId: string,
+  ring?: CloudMasterKeyRing,
+): Promise<string> {
+  const wsId = workspaceId.trim();
+  if (!wsId) {
+    throw new KeyPoolError(400, 'INVALID_WORKSPACE_ID', 'workspaceId is required for master pool anchor');
+  }
+  const anchorId = masterPoolAnchorKeyId(wsId);
+  const fingerprint = `${MASTER_POOL_KEY_ID}:${createHash('sha256').update(wsId, 'utf8').digest('hex')}`;
+  const encrypted = ring ? encryptSubKey(MASTER_POOL_ANCHOR_PLAINTEXT, anchorId, ring) : undefined;
+  await pool.query(
+    `INSERT INTO maas_sub_keys (
+       id, key_fingerprint, key_hint, ciphertext_b64, iv_b64, auth_tag_b64,
+       key_version, status, workspace_id, last_error
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'disabled', $8, 'master_pool_anchor')
+     ON CONFLICT DO NOTHING`,
+    [
+      anchorId,
+      fingerprint,
+      MASTER_POOL_KEY_ID,
+      encrypted?.ciphertextB64 ?? '',
+      encrypted?.ivB64 ?? '',
+      encrypted?.authTagB64 ?? '',
+      encrypted?.keyVersion ?? 1,
+      wsId,
+    ],
+  );
+  return anchorId;
+}
 
 export interface CloudKeyProvisioner extends MaasSubKeyProvisioner {
   readonly mode: 'pooled' | 'master';
