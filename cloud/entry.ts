@@ -496,7 +496,7 @@ export async function createCloudGateway(
     pool, apiPrefix: API, trustedOrigins, reviewLimiter, getClientIp: authDeps.getClientIp,
     s3, mediaSigningSecret: config.otpPepper,
   };
-  const syncAppsDeps = { pool, s3, apiPrefix: API, trustedOrigins };
+  const syncAppsDeps = { pool, s3, apiPrefix: API, trustedOrigins, registry };
 
   outerApp.use('*', async (c, next) => {
     const reqId = sanitizeIncomingRequestId(c.req.raw.headers.get('x-request-id')) ?? randomUUID();

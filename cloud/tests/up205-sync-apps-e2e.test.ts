@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,7 @@ import { assertSchemaCurrent, migrateDatabase, type PgClient } from '../db.ts';
 import { createCloudGateway } from '../entry.ts';
 import { handleSyncAppsCloudRoute } from '../routes/sync-apps-endpoints.ts';
 import { S3Client } from '../storage/s3-client.ts';
+import { PgWorkspaceRegistry } from '../storage/workspace-registry.ts';
 import { createMockS3Server } from './mock-s3-server.ts';
 import { createIsolatedPg } from './pg-fixture.ts';
 
@@ -520,28 +521,83 @@ test('Templates sanitize server-side, isolate private templates, restrict DELETE
     inputs: { prompt: 'Hi', refImg: 'data:image/png;base64,abc' },
   })).status, 400);
 
-  // Valid run ignores forged client chargeMicro, materializes canvas, increments run_count.
+  // Valid run ignores forged client chargeMicro, creates draft project, materializes canvas, increments run_count.
   const runRes = await env.api(bob, 'POST', `/api/cloud/templates/${appBody.template.id}/run`, {
     chargeMicro: '99999999',
     inputs: { prompt: 'Neon skyline chase', refImg: 'https://cdn.example.com/ref.png', ratio: '9:16' },
   });
   assert.equal(runRes.status, 201);
   const runBody = await runRes.json() as {
-    run: { id: string; chargeMicro: string; creatorShareMicro: string; status: string };
+    run: { id: string; projectId: string | null; chargeMicro: string; creatorShareMicro: string; status: string };
     materializedCanvas: { nodes: Array<{ id: string; data: { prompt: string; aspectRatio: string; referenceUrl: string } }> };
+    createdProjectId?: string;
+    canvasId?: string;
   };
   assert.equal(runBody.run.status, 'completed');
   assert.equal(runBody.run.chargeMicro, '0');
   assert.equal(runBody.run.creatorShareMicro, '0');
+  assert.match(runBody.createdProjectId ?? '', /^proj_[0-9a-f]{12}$/);
+  assert.equal(runBody.canvasId, 'canvas-main');
+  assert.equal(runBody.run.projectId, runBody.createdProjectId);
   assert.equal(runBody.materializedCanvas.nodes[0].data.prompt, 'Neon skyline chase');
   assert.equal(runBody.materializedCanvas.nodes[0].data.aspectRatio, '9:16');
   assert.equal(runBody.materializedCanvas.nodes[0].data.referenceUrl, 'https://cdn.example.com/ref.png');
+
+  // Verify draft project persisted in projects_index, project_meta_docs, and filesystem (isolated from Alice).
+  const idxRow = await env.db.bootstrapPool.query<{ workspace_id: string; publication: string; name: string }>(
+    `SELECT workspace_id, publication, name FROM projects_index WHERE project_id = $1`,
+    [runBody.createdProjectId],
+  );
+  assert.deepEqual(idxRow.rows, [{ workspace_id: bob.workspaceId, publication: 'ready', name: 'Shorts Hook Generator' }]);
+  const metaRows = await env.db.bootstrapPool.query<{ doc_kind: string; doc_id: string; doc_json: Record<string, unknown> }>(
+    `SELECT doc_kind, doc_id, doc_json FROM project_meta_docs WHERE workspace_id = $1 AND project_id = $2 ORDER BY doc_kind ASC`,
+    [bob.workspaceId, runBody.createdProjectId],
+  );
+  assert.equal(metaRows.rowCount, 2);
+  assert.equal(metaRows.rows[0].doc_kind, 'canvas');
+  assert.equal(metaRows.rows[0].doc_id, 'canvas-main');
+  assert.equal(metaRows.rows[1].doc_kind, 'project');
+  assert.equal(metaRows.rows[1].doc_id, 'project');
+
+  const projDir = path.join(env.config.projectsDir, 'workspaces', bob.workspaceId, runBody.createdProjectId!);
+  const diskProject = JSON.parse(await readFile(path.join(projDir, 'project.json'), 'utf8')) as {
+    id: string; activeCanvasId: string; canvases: Array<{ id: string; file: string; nodeCount: number }>; sourceTemplateId: string;
+  };
+  const diskCanvas = JSON.parse(await readFile(path.join(projDir, 'canvases', 'canvas-main.json'), 'utf8')) as {
+    id: string; projectId: string; name: string; revision: string;
+    nodes: Array<{ id: string; data: { prompt: string; aspectRatio: string; referenceUrl: string } }>;
+  };
+  assert.equal(diskProject.id, runBody.createdProjectId);
+  assert.equal(diskProject.activeCanvasId, 'canvas-main');
+  assert.equal(diskProject.canvases[0].file, 'canvases/canvas-main.json');
+  assert.equal(diskProject.canvases[0].nodeCount, 1);
+  assert.equal(diskProject.sourceTemplateId, appBody.template.id);
+  assert.equal(diskCanvas.id, 'canvas-main');
+  assert.equal(diskCanvas.projectId, runBody.createdProjectId);
+  assert.equal(diskCanvas.name, 'Main');
+  assert.equal(diskCanvas.revision, 'rev_1');
+  assert.equal(diskCanvas.nodes[0].data.prompt, 'Neon skyline chase');
+  assert.equal(diskCanvas.nodes[0].data.aspectRatio, '9:16');
+  assert.equal(diskCanvas.nodes[0].data.referenceUrl, 'https://cdn.example.com/ref.png');
+  assert.equal((await env.api(alice, 'GET', `/api/cloud/projects/${runBody.createdProjectId}/sync/manifest`)).status, 404);
+  assert.equal((await env.api(bob, 'GET', `/api/cloud/projects/${runBody.createdProjectId}/sync/manifest`)).status, 200);
+
+  // Explicit createProject: false skips draft project creation.
+  const noProjRes = await env.api(bob, 'POST', `/api/cloud/templates/${appBody.template.id}/run`, {
+    createProject: false,
+    inputs: { prompt: 'No draft project' },
+  });
+  assert.equal(noProjRes.status, 201);
+  const noProjBody = await noProjRes.json() as { run: { projectId: string | null }; createdProjectId?: string; canvasId?: string };
+  assert.equal(noProjBody.run.projectId, null);
+  assert.equal(noProjBody.createdProjectId, undefined);
+  assert.equal(noProjBody.canvasId, undefined);
 
   const countRes = await env.db.bootstrapPool.query<{ run_count: string }>(
     `SELECT run_count::text FROM published_templates WHERE id = $1`,
     [appBody.template.id],
   );
-  assert.equal(countRes.rows[0].run_count, '1');
+  assert.equal(countRes.rows[0].run_count, '2');
 
   // Viewer session cannot mutate sync or templates.
   const { Hono } = await import('hono');
@@ -582,4 +638,161 @@ test('Templates sanitize server-side, isolate private templates, restrict DELETE
   // Alice (owner) can soft-archive her template; afterwards it returns 404.
   assert.equal((await env.api(alice, 'DELETE', `/api/cloud/templates/${appBody.template.id}`)).status, 200);
   assert.equal((await env.api(alice, 'GET', `/api/cloud/templates/${appBody.template.id}`)).status, 404);
+});
+
+test('Server-computed app run charge debits caller, credits creator share, rejects 402 atomically, and blocks self-farming', async (t) => {
+  const env = await setupSyncAppsGateway(t);
+  await env.invite('BILL-ALICE-01');
+  await env.invite('BILL-BOB-01');
+  const alice = await env.signup('alice-bill@example.com', 'BILL-ALICE-01');
+  const bob = await env.signup('bob-bill@example.com', 'BILL-BOB-01');
+
+  const pubRes = await env.api(alice, 'POST', '/api/cloud/templates', {
+    title: 'Paid Creator App',
+    summary: '5% creator revenue share',
+    category: 'shorts',
+    visibility: 'public',
+    appMode: true,
+    revenueShareBps: 500,
+    inputSchema: [{ key: 'prompt', label: 'Prompt', type: 'text', required: true, nodeId: 'n1' }],
+    canvas: { nodes: [{ id: 'n1', data: { prompt: 'base' } }] },
+  });
+  assert.equal(pubRes.status, 201);
+  const { template } = await pubRes.json() as { template: { id: string } };
+
+  const registry = new PgWorkspaceRegistry({
+    pool: env.db.appPool,
+    baseProjectsRoot: env.config.projectsDir,
+    s3: env.s3,
+    redirectReadsEnabled: () => false,
+  });
+  const { Hono } = await import('hono');
+  const makeSession = (u: { userId: string; workspaceId: string; csrfToken: string }, email: string) => ({
+    sessionId: `s_${u.userId}`,
+    userId: u.userId,
+    email,
+    displayName: email,
+    workspaceId: u.workspaceId,
+    workspaceName: 'WS',
+    workspaceKind: 'personal' as const,
+    role: 'owner' as const,
+    csrfToken: u.csrfToken,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  let computedCharge = 1_000_000n;
+  const billedApp = new Hono();
+  billedApp.post('/api/cloud/templates/:id/run', (c) => {
+    const actor = c.req.header('x-test-actor') === 'alice' ? makeSession(alice, 'alice-bill@example.com') : makeSession(bob, 'bob-bill@example.com');
+    return handleSyncAppsCloudRoute(
+      c,
+      {
+        pool: env.db.appPool,
+        s3: env.s3,
+        trustedOrigins: new Set([env.config.publicOrigin]),
+        registry,
+        computeAppRunChargeMicro: () => computedCharge,
+      },
+      actor,
+      new URL(c.req.raw.url).pathname,
+    );
+  });
+  const callRun = (actor: 'alice' | 'bob', csrfToken: string, body: unknown) =>
+    billedApp.request(`${env.config.publicOrigin}/api/cloud/templates/${template.id}/run`, {
+      method: 'POST',
+      headers: { Origin: env.config.publicOrigin, 'X-CSRF-Token': csrfToken, 'X-Test-Actor': actor, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const getBalance = async (wsId: string) => BigInt((await env.db.bootstrapPool.query<{ balance_micro: string }>(
+    `SELECT balance_micro::text FROM workspace_quotas WHERE workspace_id = $1`, [wsId],
+  )).rows[0].balance_micro);
+
+  const aliceBefore = await getBalance(alice.workspaceId);
+  const bobBefore = await getBalance(bob.workspaceId);
+
+  // Paid run ignores forged client chargeMicro: 0 and debits/credits exact micro amounts.
+  const paidRes = await callRun('bob', bob.csrfToken, { chargeMicro: '0', inputs: { prompt: 'Paid scene' } });
+  assert.equal(paidRes.status, 201);
+  const paid = await paidRes.json() as {
+    run: { id: string; chargeMicro: string; creatorShareMicro: string; projectId: string };
+    createdProjectId: string;
+    canvasId: string;
+  };
+  assert.equal(paid.run.chargeMicro, '1000000');
+  assert.equal(paid.run.creatorShareMicro, '50000');
+  assert.equal(paid.run.projectId, paid.createdProjectId);
+  assert.equal(paid.canvasId, 'canvas-main');
+  assert.equal(await getBalance(bob.workspaceId), bobBefore - 1_000_000n);
+  assert.equal(await getBalance(alice.workspaceId), aliceBefore + 50_000n);
+
+  const ledgerRows = await env.db.bootstrapPool.query<{
+    workspace_id: string; entry_type: string; delta_balance: string; balance_after: string;
+    idempotency_key: string; meta_json: Record<string, unknown>;
+  }>(
+    `SELECT workspace_id, entry_type, delta_balance::text, balance_after::text, idempotency_key, meta_json
+     FROM quota_ledger WHERE idempotency_key = ANY($1::text[]) ORDER BY idempotency_key ASC`,
+    [[`app-run:${paid.run.id}`, `app-share:${paid.run.id}`]],
+  );
+  assert.equal(ledgerRows.rowCount, 2);
+  assert.deepEqual(ledgerRows.rows[0], {
+    workspace_id: bob.workspaceId,
+    entry_type: 'ADJUST',
+    delta_balance: '-1000000',
+    balance_after: (bobBefore - 1_000_000n).toString(),
+    idempotency_key: `app-run:${paid.run.id}`,
+    meta_json: { source: 'template_app_run', templateId: template.id, runId: paid.run.id, authorWorkspaceId: alice.workspaceId },
+  });
+  assert.deepEqual(ledgerRows.rows[1], {
+    workspace_id: alice.workspaceId,
+    entry_type: 'ADJUST',
+    delta_balance: '50000',
+    balance_after: (aliceBefore + 50_000n).toString(),
+    idempotency_key: `app-share:${paid.run.id}`,
+    meta_json: { source: 'template_app_share', templateId: template.id, runId: paid.run.id, callerWorkspaceId: bob.workspaceId },
+  });
+  const diskProj = JSON.parse(await readFile(path.join(env.config.projectsDir, 'workspaces', bob.workspaceId, paid.createdProjectId, 'project.json'), 'utf8')) as { id: string };
+  assert.equal(diskProj.id, paid.createdProjectId);
+
+  // Insufficient balance rejects with 402 and zero partial ledger/run/project write.
+  await env.db.bootstrapPool.query(`UPDATE workspace_quotas SET balance_micro = 999999 WHERE workspace_id = $1`, [bob.workspaceId]);
+  const countsBefore = (await env.db.bootstrapPool.query<{ ledger: string; runs: string; projects: string; docs: string; run_count: string }>(
+    `SELECT (SELECT count(*) FROM quota_ledger)::text AS ledger,
+            (SELECT count(*) FROM template_app_runs)::text AS runs,
+            (SELECT count(*) FROM projects_index)::text AS projects,
+            (SELECT count(*) FROM project_meta_docs)::text AS docs,
+            (SELECT run_count FROM published_templates WHERE id = $1)::text AS run_count`,
+    [template.id],
+  )).rows[0];
+  const lowRes = await callRun('bob', bob.csrfToken, { inputs: { prompt: 'Too expensive' } });
+  assert.equal(lowRes.status, 402);
+  assert.equal(((await lowRes.json()) as { code: string }).code, 'INSUFFICIENT_BALANCE');
+  assert.equal(await getBalance(bob.workspaceId), 999_999n);
+  assert.equal(await getBalance(alice.workspaceId), aliceBefore + 50_000n);
+  const countsAfter = (await env.db.bootstrapPool.query<{ ledger: string; runs: string; projects: string; docs: string; run_count: string }>(
+    `SELECT (SELECT count(*) FROM quota_ledger)::text AS ledger,
+            (SELECT count(*) FROM template_app_runs)::text AS runs,
+            (SELECT count(*) FROM projects_index)::text AS projects,
+            (SELECT count(*) FROM project_meta_docs)::text AS docs,
+            (SELECT run_count FROM published_templates WHERE id = $1)::text AS run_count`,
+    [template.id],
+  )).rows[0];
+  assert.deepEqual(countsAfter, countsBefore);
+
+  // Negative server-computed charge is rejected with 500.
+  computedCharge = -1n;
+  assert.equal((await callRun('alice', alice.csrfToken, { inputs: { prompt: 'Bad charge' } })).status, 500);
+  computedCharge = 1_000_000n;
+
+  // Self-farming blocked: author running own app pays chargeMicro with creatorShareMicro === '0'.
+  const aliceSelfBefore = await getBalance(alice.workspaceId);
+  const selfRes = await callRun('alice', alice.csrfToken, { inputs: { prompt: 'Self run' } });
+  assert.equal(selfRes.status, 201);
+  const selfBody = await selfRes.json() as { run: { id: string; chargeMicro: string; creatorShareMicro: string } };
+  assert.equal(selfBody.run.chargeMicro, '1000000');
+  assert.equal(selfBody.run.creatorShareMicro, '0');
+  assert.equal(await getBalance(alice.workspaceId), aliceSelfBefore - 1_000_000n);
+  const selfLedger = await env.db.bootstrapPool.query<{ idempotency_key: string }>(
+    `SELECT idempotency_key FROM quota_ledger WHERE idempotency_key = ANY($1::text[])`,
+    [[`app-run:${selfBody.run.id}`, `app-share:${selfBody.run.id}`]],
+  );
+  assert.deepEqual(selfLedger.rows, [{ idempotency_key: `app-run:${selfBody.run.id}` }]);
 });

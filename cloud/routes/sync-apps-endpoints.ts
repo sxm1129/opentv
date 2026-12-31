@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Context } from 'hono';
 import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
@@ -14,6 +15,7 @@ import { verifyCsrfToken, type CloudAuthSession } from '../auth/service.ts';
 import { type PgPool, type Queryable, withTransaction } from '../db.ts';
 import { isTrustedRequestOrigin } from '../gateway-auth.ts';
 import { S3Error, type S3Client } from '../storage/s3-client.ts';
+import type { PgWorkspaceRegistry } from '../storage/workspace-registry.ts';
 import { validateReviewAssetRel } from './studio-endpoints.ts';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
@@ -31,13 +33,23 @@ const ACTIVE_EXTENSIONS: ReadonlySet<string> = new Set([
 const TEMPLATE_SUMMARY_COLS = `id, slug, workspace_id, title, summary, category, visibility, status, app_mode,
   input_schema_json, cover_asset_rel, revenue_share_bps, run_count::text, created_at, updated_at`;
 
-type ErrorStatus = 400 | 403 | 404 | 409 | 413 | 503;
+type ErrorStatus = 400 | 402 | 403 | 404 | 409 | 413 | 500 | 503;
+
+export interface AppRunChargeContext {
+  templateId: string;
+  authorWorkspaceId: string;
+  callerWorkspaceId: string;
+  sanitizedCanvas: Record<string, unknown>;
+  inputs: Record<string, string | number>;
+}
 
 export interface SyncAppsRouteDeps {
   pool: PgPool;
   s3: S3Client;
   apiPrefix?: string;
   trustedOrigins: ReadonlySet<string>;
+  registry?: PgWorkspaceRegistry;
+  computeAppRunChargeMicro?: (ctx: AppRunChargeContext) => bigint | Promise<bigint>;
 }
 
 interface LiveAssetRow { rel: string; sha256: string; size_bytes: string; version_id: string; updated_at: Date; }
@@ -543,6 +555,83 @@ async function handleDeleteTemplate(c: Context, deps: SyncAppsRouteDeps, session
   return updated.rowCount === 1 ? c.json({ ok: true, id: templateId }, 200, NO_STORE) : jsonErr(c, 404, 'template_not_found', 'Template not found');
 }
 
+async function applyAppRunCharges(
+  client: Queryable,
+  p: { runId: string; templateId: string; callerWorkspaceId: string; authorWorkspaceId: string; projectId: string | null; chargeMicro: bigint; creatorShareMicro: bigint },
+): Promise<void> {
+  const creditAuthor = p.creatorShareMicro > 0n && p.authorWorkspaceId !== p.callerWorkspaceId;
+  const lockIds = creditAuthor ? [p.callerWorkspaceId, p.authorWorkspaceId].sort() : [p.callerWorkspaceId];
+  const balances = new Map<string, bigint>();
+  for (const wsId of lockIds) {
+    const qRes = await client.query<{ balance_micro: string }>(`SELECT balance_micro::text FROM workspace_quotas WHERE workspace_id = $1 FOR UPDATE`, [wsId]);
+    if (!qRes.rows[0]) {
+      throw wsId === p.callerWorkspaceId
+        ? new RouteHttpError(402, 'INSUFFICIENT_BALANCE', 'Insufficient workspace balance')
+        : new RouteHttpError(500, 'AUTHOR_QUOTA_MISSING', 'Author workspace quota not found');
+    }
+    balances.set(wsId, BigInt(qRes.rows[0].balance_micro));
+  }
+  const callerBalance = balances.get(p.callerWorkspaceId) ?? 0n;
+  if (callerBalance < p.chargeMicro) throw new RouteHttpError(402, 'INSUFFICIENT_BALANCE', 'Insufficient workspace balance');
+  const nextCaller = callerBalance - p.chargeMicro;
+  await client.query(`UPDATE workspace_quotas SET balance_micro = $2, updated_at = now() WHERE workspace_id = $1`, [p.callerWorkspaceId, nextCaller.toString()]);
+  await client.query(
+    `INSERT INTO quota_ledger (workspace_id, entry_type, delta_balance, delta_reserved, overshoot_micro, balance_after, idempotency_key, project_id, meta_json)
+     VALUES ($1, 'ADJUST', $2, 0, 0, $3, $4, $5, $6::jsonb)`,
+    [p.callerWorkspaceId, (-p.chargeMicro).toString(), nextCaller.toString(), `app-run:${p.runId}`, p.projectId,
+      JSON.stringify({ source: 'template_app_run', templateId: p.templateId, runId: p.runId, authorWorkspaceId: p.authorWorkspaceId })],
+  );
+  if (creditAuthor) {
+    const nextAuthor = (balances.get(p.authorWorkspaceId) ?? 0n) + p.creatorShareMicro;
+    await client.query(`UPDATE workspace_quotas SET balance_micro = $2, updated_at = now() WHERE workspace_id = $1`, [p.authorWorkspaceId, nextAuthor.toString()]);
+    await client.query(
+      `INSERT INTO quota_ledger (workspace_id, entry_type, delta_balance, delta_reserved, overshoot_micro, balance_after, idempotency_key, meta_json)
+       VALUES ($1, 'ADJUST', $2, 0, 0, $3, $4, $5::jsonb)`,
+      [p.authorWorkspaceId, p.creatorShareMicro.toString(), nextAuthor.toString(), `app-share:${p.runId}`,
+        JSON.stringify({ source: 'template_app_share', templateId: p.templateId, runId: p.runId, callerWorkspaceId: p.callerWorkspaceId })],
+    );
+  }
+}
+
+function buildDraftProjectDocs(projectId: string, canvasId: string, templateId: string, title: string, materializedCanvas: Record<string, unknown>) {
+  const nowIso = new Date().toISOString();
+  const nodes = Array.isArray(materializedCanvas.nodes) ? materializedCanvas.nodes : [];
+  const edges = Array.isArray(materializedCanvas.edges) ? materializedCanvas.edges : [];
+  const viewport = isPlainObject(materializedCanvas.viewport) ? materializedCanvas.viewport : { x: 0, y: 0, zoom: 1 };
+  const canvasDoc: Record<string, unknown> = { ...materializedCanvas, schemaVersion: 1, id: canvasId, projectId, name: 'Main', nodes, edges, viewport, revision: 'rev_1', createdAt: nowIso, updatedAt: nowIso };
+  const projectDoc: Record<string, unknown> = {
+    schemaVersion: 1, id: projectId, name: title.trim() || 'AI App Draft', kind: 'custom', rootDir: '', linkedExternal: false, aspectRatio: '16:9', activeCanvasId: canvasId,
+    canvases: [{ id: canvasId, name: 'Main', file: `canvases/${canvasId}.json`, order: 0, nodeCount: nodes.length, updatedAt: nowIso }],
+    totalCostUsd: 0, sourceTemplateId: templateId, createdAt: nowIso, updatedAt: nowIso,
+  };
+  return { projectDoc, canvasDoc };
+}
+
+async function writeDraftProjectFiles(
+  registry: PgWorkspaceRegistry, workspaceId: string, projectId: string, canvasId: string,
+  projectDoc: Record<string, unknown>, canvasDoc: Record<string, unknown>,
+): Promise<void> {
+  const wsRoot = path.resolve(registry.managedProjectsRoot(workspaceId));
+  const projectDir = path.resolve(wsRoot, projectId);
+  const rel = path.relative(wsRoot, projectDir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new RouteHttpError(500, 'INVALID_PROJECT_PATH', 'Invalid draft project directory');
+  const canvasesDir = path.join(projectDir, 'canvases');
+  const tag = randomBytes(4).toString('hex');
+  const projectTmp = path.join(projectDir, `.project.json.tmp-${tag}`);
+  const canvasTmp = path.join(canvasesDir, `.${canvasId}.json.tmp-${tag}`);
+  try {
+    await mkdir(canvasesDir, { recursive: true });
+    await writeFile(projectTmp, JSON.stringify(projectDoc, null, 2), 'utf8');
+    await writeFile(canvasTmp, JSON.stringify(canvasDoc, null, 2), 'utf8');
+    await rename(canvasTmp, path.join(canvasesDir, `${canvasId}.json`));
+    await rename(projectTmp, path.join(projectDir, 'project.json'));
+  } catch (err) {
+    // fail-open: clean up temp files and partial project directory after disk write failure.
+    await rm(projectDir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
 async function handleRunTemplateApp(c: Context, deps: SyncAppsRouteDeps, session: CloudAuthSession, templateId: string): Promise<Response> {
   const guardErr = checkMutationGuards(c, deps, session, 'editor');
   if (guardErr) return guardErr;
@@ -550,20 +639,21 @@ async function handleRunTemplateApp(c: Context, deps: SyncAppsRouteDeps, session
   const parsed = await readJsonBody(c);
   if (!parsed.ok) return parsed.response;
   const body = parsed.body;
-
   let projectId: string | null = null;
   if (body.projectId !== undefined && body.projectId !== null) {
     if (typeof body.projectId !== 'string' || !isSafeIdSegment(body.projectId.trim())) return jsonErr(c, 400, 'invalid_project_id', 'Invalid projectId');
     projectId = body.projectId.trim();
     if (!(await ensureProjectOwned(deps.pool, session.workspaceId, projectId))) return jsonErr(c, 404, 'project_not_found', 'Project not found');
   }
+  if (body.createProject !== undefined && typeof body.createProject !== 'boolean') return jsonErr(c, 400, 'INVALID_CREATE_PROJECT', 'createProject must be a boolean');
   const rawInputs = body.inputs === undefined ? {} : body.inputs;
   if (!isPlainObject(rawInputs)) return jsonErr(c, 400, 'INVALID_APP_INPUTS', 'inputs must be a JSON object');
+  const shouldCreateProject = projectId === null && body.createProject !== false;
 
-  const out = await withTransaction(deps.pool, async (client) => {
-    const tplRes = await client.query<{ id: string; sanitized_canvas_json: Record<string, unknown>; input_schema_json: unknown; revenue_share_bps: number }>(
-      `SELECT id, sanitized_canvas_json, input_schema_json, revenue_share_bps FROM published_templates
-       WHERE id = $1 AND status <> 'archived'
+  const txOut = await withTransaction(deps.pool, async (client) => {
+    const tplRes = await client.query<{ id: string; author_workspace_id: string; title: string; sanitized_canvas_json: Record<string, unknown>; input_schema_json: unknown; revenue_share_bps: number }>(
+      `SELECT id, workspace_id AS author_workspace_id, title, sanitized_canvas_json, input_schema_json, revenue_share_bps
+       FROM published_templates WHERE id = $1 AND status <> 'archived'
          AND (workspace_id = $2 OR (visibility = 'public' AND status IN ('published', 'unlisted'))) FOR UPDATE`,
       [templateId, session.workspaceId],
     );
@@ -571,31 +661,51 @@ async function handleRunTemplateApp(c: Context, deps: SyncAppsRouteDeps, session
     if (!tpl) throw new RouteHttpError(404, 'template_not_found', 'Template not found');
     const schema = Array.isArray(tpl.input_schema_json) ? tpl.input_schema_json as TemplateInputField[] : [];
     const validated = validateAppFormInputs(schema, rawInputs);
-    if (!validated.ok) {
-      throw new RouteHttpError(400, 'INVALID_APP_INPUTS', validated.error, validated.fieldKey ? { fieldKey: validated.fieldKey } : undefined);
-    }
+    if (!validated.ok) throw new RouteHttpError(400, 'INVALID_APP_INPUTS', validated.error, validated.fieldKey ? { fieldKey: validated.fieldKey } : undefined);
     const baseCanvas = isPlainObject(tpl.sanitized_canvas_json) ? tpl.sanitized_canvas_json : {};
     const materializedCanvas = materializeAppCanvas(baseCanvas, schema, validated.values);
     // Server-authoritative: never trust client-supplied chargeMicro.
-    const chargeMicro = 0n;
-    const creatorShareMicro = computeCreatorShareMicro(chargeMicro, tpl.revenue_share_bps);
+    const chargeMicro = deps.computeAppRunChargeMicro
+      ? await deps.computeAppRunChargeMicro({ templateId: tpl.id, authorWorkspaceId: tpl.author_workspace_id, callerWorkspaceId: session.workspaceId, sanitizedCanvas: baseCanvas, inputs: validated.values })
+      : 0n;
+    if (typeof chargeMicro !== 'bigint' || chargeMicro < 0n) throw new RouteHttpError(500, 'INVALID_APP_CHARGE', 'Computed app run charge must be a non-negative bigint');
+    const creatorShareMicro = tpl.author_workspace_id === session.workspaceId ? 0n : computeCreatorShareMicro(chargeMicro, tpl.revenue_share_bps);
     const runId = `run_${randomBytes(8).toString('hex')}`;
+    const createdProjectId = shouldCreateProject ? `proj_${randomBytes(6).toString('hex')}` : null;
+    const canvasId = createdProjectId ? 'canvas-main' : null;
+    const targetProjectId = createdProjectId ?? projectId;
+
+    if (chargeMicro > 0n) {
+      await applyAppRunCharges(client, { runId, templateId: tpl.id, callerWorkspaceId: session.workspaceId, authorWorkspaceId: tpl.author_workspace_id, projectId: targetProjectId, chargeMicro, creatorShareMicro });
+    }
+    const draftDocs = createdProjectId && canvasId ? buildDraftProjectDocs(createdProjectId, canvasId, tpl.id, tpl.title, materializedCanvas) : undefined;
+    if (createdProjectId && canvasId && draftDocs) {
+      await client.query(`INSERT INTO projects_index (project_id, workspace_id, created_by, name, storage_bytes, publication) VALUES ($1, $2, $3, $4, 0, 'ready')`, [createdProjectId, session.workspaceId, session.userId, String(draftDocs.projectDoc.name)]);
+      await client.query(
+        `INSERT INTO project_meta_docs (workspace_id, project_id, doc_kind, doc_id, doc_json, updated_at)
+         VALUES ($1, $2, 'project', 'project', $3::jsonb, now()), ($1, $2, 'canvas', $4, $5::jsonb, now())`,
+        [session.workspaceId, createdProjectId, JSON.stringify(draftDocs.projectDoc), canvasId, JSON.stringify(draftDocs.canvasDoc)],
+      );
+    }
     const inserted = await client.query<{ created_at: Date }>(
       `INSERT INTO template_app_runs (id, template_id, caller_workspace_id, caller_user_id, project_id, inputs_json, status, charge_micro, creator_share_micro)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'completed', $7, $8) RETURNING created_at`,
-      [runId, tpl.id, session.workspaceId, session.userId, projectId, JSON.stringify(validated.values), chargeMicro.toString(), creatorShareMicro.toString()],
+      [runId, tpl.id, session.workspaceId, session.userId, targetProjectId, JSON.stringify(validated.values), chargeMicro.toString(), creatorShareMicro.toString()],
     );
     await client.query(`UPDATE published_templates SET run_count = run_count + 1, updated_at = now() WHERE id = $1`, [tpl.id]);
     return {
-      run: {
-        id: runId, templateId: tpl.id, projectId, status: 'completed' as const,
-        chargeMicro: chargeMicro.toString(), creatorShareMicro: creatorShareMicro.toString(),
-        createdAt: inserted.rows[0].created_at.toISOString(),
+      createdProjectId, canvasId, draftDocs,
+      body: {
+        run: { id: runId, templateId: tpl.id, projectId: targetProjectId, status: 'completed' as const, chargeMicro: chargeMicro.toString(), creatorShareMicro: creatorShareMicro.toString(), createdAt: inserted.rows[0].created_at.toISOString() },
+        materializedCanvas,
+        ...(createdProjectId && canvasId ? { createdProjectId, canvasId } : {}),
       },
-      materializedCanvas,
     };
   });
-  return c.json(out, 201, NO_STORE);
+  if (txOut.createdProjectId && txOut.canvasId && txOut.draftDocs && deps.registry) {
+    await writeDraftProjectFiles(deps.registry, session.workspaceId, txOut.createdProjectId, txOut.canvasId, txOut.draftDocs.projectDoc, txOut.draftDocs.canvasDoc);
+  }
+  return c.json(txOut.body, 201, NO_STORE);
 }
 
 export async function handleSyncAppsCloudRoute(c: Context, deps: SyncAppsRouteDeps, session: CloudAuthSession, pathname: string): Promise<Response> {
