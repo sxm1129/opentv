@@ -295,7 +295,7 @@ export interface AiapbotVideoWire {
   model: string;
   prompt?: string;
   ratio?: string;
-  aigc_watermark?: false;
+  aigc_watermark?: boolean;
   duration?: number;
   resolution?: string;
   /** First frame. The gateway maps image_url to type first_frame. */
@@ -371,6 +371,7 @@ export interface AiapbotVideoDraft {
   duration?: number;
   resolution?: string;
   aspectRatio?: string;
+  aigcWatermark?: boolean;
 }
 
 export function buildAiapbotVideoWire(
@@ -546,7 +547,7 @@ export function buildAiapbotVideoWire(
     model: model.id,
     prompt: draft.prompt,
     ratio,
-    aigc_watermark: false,
+    aigc_watermark: Boolean(draft.aigcWatermark),
     ...(duration !== undefined ? { duration } : {}),
     ...(resolution ? { resolution } : {}),
     ...(draft.imageUrl ? { image_url: draft.imageUrl } : {}),
