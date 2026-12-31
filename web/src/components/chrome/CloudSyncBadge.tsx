@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { use, useCallback, useState } from 'react';
 import RiCheckLine from 'open-design-ui/icons/check-line';
 import RiCloudLine from 'open-design-ui/icons/cloud-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
@@ -15,6 +15,7 @@ import {
 } from '../../api/cloud-sync-apps';
 import { isCloudDomMarker } from '../../api/transport';
 import { getSyncAppsCopy } from '../../i18n/sync-apps';
+import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
 import { useIsCloudViewer } from '../../utils/cloudCapabilities';
 import { LazyStyle } from '../common/LazyStyle';
@@ -109,6 +110,7 @@ export function CloudSyncBadge({
   roleOverride,
 }: CloudSyncBadgeProps = {}) {
   const locale = useAppStore((s) => s.locale);
+  const portalContainer = use(PortalContainer);
   const project = useAppStore((s) => s.getActiveProject());
   const storeIsViewer = useIsCloudViewer();
   const isViewer = roleOverride ? roleOverride === 'viewer' : storeIsViewer;
@@ -211,6 +213,7 @@ export function CloudSyncBadge({
           }
         />
         <PopoverContent
+          container={portalContainer}
           placement="bottom-end"
           arrow={false}
           sideOffset={6}
