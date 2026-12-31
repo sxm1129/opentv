@@ -1,7 +1,9 @@
 import { apiFetch } from './transport';
 import { ApiError } from './job-poll';
 import type { LocalModelEntry } from '../components/settings/OpenSkydiveLocalModelLibrary';
+import type { AccessibilityElement, FreefallMode } from '../components/voice/freefallClient';
 import type { VisionModelOption } from '../components/voice/openSkydivePrefs';
+import type { RecoverResponse, TurnPlanResponse, VoiceAction } from '../components/voice/openSkydiveTypes';
 
 export interface VoiceCompanionStatusResponse {
   amphionLiveReady?: boolean;
@@ -35,6 +37,84 @@ export interface RequestVoiceOsPermissionResult extends VoiceActionResult {
   screenCapture?: boolean;
 }
 
+export interface VoiceSystemActionResult {
+  ok: boolean;
+  summary: string;
+}
+
+export interface VoiceRecoverRequest {
+  goal: string;
+  errorMessage: string;
+  context: Record<string, unknown>;
+}
+
+export interface VoiceDexterClickRequest {
+  jpegBase64: string;
+  task: string;
+  cursorX: number;
+  cursorY: number;
+}
+
+export interface VoiceDexterClickResult {
+  normX: number;
+  normY: number;
+  ms: number;
+}
+
+export interface VoiceTurnRequest {
+  transcript: string;
+  isFinalPause: boolean;
+  localOnly?: boolean;
+  speculative?: boolean;
+  incremental?: boolean;
+  modelSpec?: string;
+  context: Record<string, unknown>;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+}
+
+export interface VoiceEouRequest {
+  text: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+}
+
+export interface VoiceEouResult {
+  probability: number;
+  threshold?: number;
+  complete: boolean;
+  ms: number;
+}
+
+export interface VoiceFreefallStreamRequest {
+  transcript: string;
+  jpegBase64: string;
+  elements: AccessibilityElement[];
+  mode: FreefallMode;
+  modelSpec: string;
+  customLocalUrl?: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  round: number;
+  previousSteps: string[];
+  locale: string;
+}
+
+function parseResponseText(text: string): unknown {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // fail-open: preserve raw non-JSON body for error inspection.
+    return text;
+  }
+}
+
+function toApiError(status: number, parsed: unknown): ApiError {
+  const rawError = typeof parsed === 'object' && parsed !== null && 'error' in parsed
+    ? (parsed as { error?: unknown }).error
+    : undefined;
+  const message = typeof rawError === 'string' && rawError.trim() ? rawError : `HTTP ${status}`;
+  return new ApiError(message, status, parsed);
+}
+
 export async function voiceCompanionRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const hasJsonBody = init?.body !== undefined && !(init.body instanceof FormData);
   const headers = new Headers(init?.headers);
@@ -42,27 +122,13 @@ export async function voiceCompanionRequest<T>(path: string, init?: RequestInit)
     headers.set('Content-Type', 'application/json');
   }
   const res = await apiFetch(path, { ...init, headers });
-  const text = await res.text();
-  let parsed: unknown = undefined;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = text;
-    }
-  }
-  if (!res.ok) {
-    const rawError = typeof parsed === 'object' && parsed !== null && 'error' in parsed
-      ? (parsed as { error?: unknown }).error
-      : undefined;
-    const message = typeof rawError === 'string' && rawError.trim() ? rawError : `HTTP ${res.status}`;
-    throw new ApiError(message, res.status, parsed);
-  }
+  const parsed = parseResponseText(await res.text());
+  if (!res.ok) throw toApiError(res.status, parsed);
   return parsed as T;
 }
 
-function postVoiceCompanionJson<T>(path: string, body: unknown): Promise<T> {
-  return voiceCompanionRequest<T>(path, { method: 'POST', body: JSON.stringify(body) });
+function postVoiceCompanionJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return voiceCompanionRequest<T>(path, { method: 'POST', body: JSON.stringify(body), signal });
 }
 
 export function getVoiceCompanionStatus(
@@ -112,4 +178,46 @@ export function deleteVoiceLocalModel(id: string): Promise<VoiceActionResult> {
   return voiceCompanionRequest<VoiceActionResult>(`/voice-companion/local-models/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
+}
+
+export function voiceCompanionSystemAction(
+  action: VoiceAction | { type: 'os.openApp'; appName: string } | { type: 'os.openUrl'; url: string },
+  signal?: AbortSignal,
+): Promise<VoiceSystemActionResult> {
+  return postVoiceCompanionJson<VoiceSystemActionResult>('/voice-companion/system-action', action, signal);
+}
+
+export function voiceCompanionRecover(body: VoiceRecoverRequest, signal?: AbortSignal): Promise<RecoverResponse> {
+  return postVoiceCompanionJson<RecoverResponse>('/voice-companion/recover', body, signal);
+}
+
+export function voiceCompanionDexterClick(
+  body: VoiceDexterClickRequest,
+  signal?: AbortSignal,
+): Promise<VoiceDexterClickResult> {
+  return postVoiceCompanionJson<VoiceDexterClickResult>('/voice-companion/dexter-click', body, signal);
+}
+
+export function voiceCompanionTurn(body: VoiceTurnRequest, signal?: AbortSignal): Promise<TurnPlanResponse> {
+  return postVoiceCompanionJson<TurnPlanResponse>('/voice-companion/turn', body, signal);
+}
+
+export function voiceCompanionEou(body: VoiceEouRequest, signal?: AbortSignal): Promise<VoiceEouResult> {
+  return postVoiceCompanionJson<VoiceEouResult>('/voice-companion/eou', body, signal);
+}
+
+export async function streamVoiceCompanionFreefall(
+  body: VoiceFreefallStreamRequest,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const res = await apiFetch('/voice-companion/freefall-stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    throw toApiError(res.status, parseResponseText(await res.text()));
+  }
+  return res;
 }

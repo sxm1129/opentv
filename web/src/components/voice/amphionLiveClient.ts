@@ -202,7 +202,12 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
       };
       socket.onerror = () => {
         window.clearTimeout(timer);
-        reject(new Error('AmphionLive WebSocket connection failed'));
+        if (!ready) {
+          reject(new Error('AmphionLive WebSocket connection failed'));
+        } else if (!stopped) {
+          cleanup();
+          opts.onFallback('worker_error');
+        }
       };
       socket.onmessage = ({ data: ev }) => {
         if (stopped) return;
@@ -272,6 +277,10 @@ export async function startAmphionLiveSession(opts: AmphionLiveSessionOptions): 
     }
 
     ctx = new AudioContext();
+    if (ctx.state === 'suspended') {
+      // fail-open: autoplay policy may suspend AudioContext until resumed.
+      void ctx.resume().catch(() => undefined);
+    }
     source = ctx.createMediaStreamSource(stream);
     processor = ctx.createScriptProcessor(2048, 1, 1);
     processor.onaudioprocess = (ev) => {

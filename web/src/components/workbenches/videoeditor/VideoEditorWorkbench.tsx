@@ -224,6 +224,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     const controller = new AbortController();
     sourceCheck.current = controller;
     const { missing, affected } = await checkTimelineSources(activeProjectId, timelineRef.current, controller.signal);
+    if (controller.signal.aborted) return [];
     setMissingSources(missing);
     return affected;
   }, [activeProjectId]);
@@ -360,26 +361,29 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
     [durations, persistTimelineToNode, sourceKey],
   );
 
-  const handleStartTimelineResize = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      const startY = e.clientY;
-      const startHeight = timelineHeight;
-      const onMove = (ev: PointerEvent) => {
-        const delta = startY - ev.clientY;
-        const maxAllowed = Math.min(520, Math.max(260, window.innerHeight - 240));
-        setTimelineHeight(clampNum(Math.round(startHeight + delta), 220, maxAllowed));
-      };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    },
-    [timelineHeight],
-  );
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => resizeCleanupRef.current?.(), []);
+  const handleStartTimelineResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizeCleanupRef.current?.();
+    const startY = e.clientY;
+    const startHeight = timelineHeight;
+    const onMove = (ev: PointerEvent) => {
+      const maxAllowed = Math.min(520, Math.max(260, window.innerHeight - 240));
+      setTimelineHeight(clampNum(Math.round(startHeight + (startY - ev.clientY)), 220, maxAllowed));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (resizeCleanupRef.current === onUp) resizeCleanupRef.current = null;
+    };
+    resizeCleanupRef.current = onUp;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [timelineHeight]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -440,22 +444,14 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        const current = timelineRef.current;
         if (selection?.kind === 'clip') {
           e.preventDefault();
-          handleChangeTimeline(
-            { ...timeline, clips: timeline.clips.filter((c) => c.id !== selection.id) },
-            true,
-          );
+          handleChangeTimeline({ ...current, clips: current.clips.filter((c) => c.id !== selection.id) }, true);
           setSelection(null);
         } else if (selection?.kind === 'subtitle') {
           e.preventDefault();
-          handleChangeTimeline(
-            {
-              ...timeline,
-              subtitles: timeline.subtitles.filter((s) => s.id !== selection.id),
-            },
-            true,
-          );
+          handleChangeTimeline({ ...current, subtitles: current.subtitles.filter((s) => s.id !== selection.id) }, true);
           setSelection(null);
         }
         return;
@@ -475,18 +471,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [
-    editorRoot,
-    requestClose,
-    showRecovery,
-    handleChangeTimeline,
-    handleRedo,
-    handleUndo,
-    playing,
-    playhead,
-    selection,
-    timeline,
-  ]);
+  }, [editorRoot, requestClose, showRecovery, handleChangeTimeline, handleRedo, handleUndo, playing, playhead, selection]);
 
   // Collect canvas media sources (wired first, then all canvas media nodes)
   const canvasMedia = useMemo(() => {
@@ -663,18 +648,10 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
   const handleAddSubtitle = () => {
     setPlaying(false);
     setMediaTarget(null);
+    const current = timelineRef.current;
     const startSec = roundSec(playhead.getState());
-    const created = {
-      id: `sub-${Date.now().toString(36)}`,
-      startSec,
-      endSec: roundSec(startSec + 2.5),
-      text: '',
-    };
-    handleChangeTimeline({
-      ...timeline,
-      burnSubtitles: true,
-      subtitles: [...timeline.subtitles, created],
-    });
+    const created = { id: `sub-${Date.now().toString(36)}`, startSec, endSec: roundSec(startSec + 2.5), text: '' };
+    handleChangeTimeline({ ...current, burnSubtitles: true, subtitles: [...current.subtitles, created] });
     setSelection({ kind: 'subtitle', id: created.id });
   };
 

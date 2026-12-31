@@ -52,11 +52,39 @@ export function useVoiceInput(engine: OpenSkydiveSttEngine, locale: string) {
   return { micNotice, setMicNotice, checkVoiceInput, cancelStart, pendingMic: micStartRef };
 }
 
+function isAllowedStreamingAsrUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password) return false;
+    if (parsed.protocol === 'wss:') return true;
+    if (parsed.protocol !== 'ws:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === '127.0.0.1' || host === 'localhost' || host === '[::1]') return true;
+    if (typeof window !== 'undefined' && window.location?.host) {
+      return window.location.protocol === 'http:' && parsed.host === window.location.host;
+    }
+    return false;
+  } catch {
+    // fail-open: malformed streaming ASR URL must be rejected cleanly.
+    return false;
+  }
+}
+
+function safeCloseSocket(sock?: WebSocket): void {
+  if (!sock) return;
+  if (sock.readyState !== WebSocket.CONNECTING && sock.readyState !== WebSocket.OPEN) return;
+  try {
+    sock.close();
+  } catch {
+    // fail-open: socket may transition to closed between readyState check and close().
+  }
+}
+
 export async function openVoiceCapture(signal: AbortSignal, socket?: WebSocket) {
-  if (signal.aborted) socket?.close();
+  if (signal.aborted) safeCloseSocket(socket);
   signal.throwIfAborted();
   // The browser can leave its permission prompt pending indefinitely.
-  const closePendingSocket = () => socket?.close();
+  const closePendingSocket = () => safeCloseSocket(socket);
   if (socket) signal.addEventListener('abort', closePendingSocket, { once: true });
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -79,20 +107,28 @@ export function connectStreamingAsr(signal: AbortSignal, wsUrl?: string) {
   return new Promise<WebSocket>((resolve, reject) => {
     signal.throwIfAborted();
     if (!wsUrl) throw new Error('Streaming ASR is not configured');
+    if (!isAllowedStreamingAsrUrl(wsUrl)) {
+      throw new Error('Streaming ASR URL must use loopback ws://, same-origin ws://, or wss://');
+    }
     const sock = new WebSocket(wsUrl);
+    let settled = false;
     const cleanup = () => {
       window.clearTimeout(timer);
       signal.removeEventListener('abort', cancel);
       sock.onopen = sock.onerror = sock.onclose = null;
     };
     const cancel = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      sock.close();
+      safeCloseSocket(sock);
       reject(signal.reason ?? new Error('Streaming ASR WebSocket unavailable'));
     };
     const timer = window.setTimeout(cancel, 1800);
     signal.addEventListener('abort', cancel, { once: true });
     sock.onopen = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       resolve(sock);
     };

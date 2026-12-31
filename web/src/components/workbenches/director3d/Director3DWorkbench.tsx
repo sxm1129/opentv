@@ -59,7 +59,7 @@ import type {
 import { api } from '@/api/client';
 import { useWindowInsets } from '@/components/chrome/useWindowInsets';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
-import { useAppStore } from '@/store/useAppStore';
+import { canvasKey, useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
 import {
@@ -255,7 +255,11 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
   const closeModal = useAppStore((s) => s.closeModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const copy = useI18n().stageActors;
+  const i18n = useI18n();
+  const copy = i18n.stageActors;
+  const presetLoadFailedRef = useRef(i18n.agentFeedback.modelsFailed);
+  presetLoadFailedRef.current = i18n.agentFeedback.modelsFailed;
+  const saveFailedText = i18n.editorSave.failed;
   const isZh = locale === 'zh-CN';
   const windowInsets = useWindowInsets();
   const headerInsetStyle: React.CSSProperties | undefined = windowInsets
@@ -302,6 +306,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
 
   // Sculta & Async operation states
   const [presets, setPresets] = useState<ScultaPreset[]>([]);
+  const [presetLoadError, setPresetLoadError] = useState<string | null>(null);
   const [buildingPresetId, setBuildingPresetId] = useState<string | null>(null);
   const [uploadingModel, setUploadingModel] = useState(false);
   const [uploadingBackdrop, setUploadingBackdrop] = useState(false);
@@ -309,10 +314,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
   const [syncingAll, setSyncingAll] = useState(false);
   const [recordingMove, setRecordingMove] = useState(false);
   const [previewingMove, setPreviewingMove] = useState(false);
-  const [meshStats, setMeshStats] = useState<{ meshes: number; triangles: number }>({
-    meshes: 0,
-    triangles: 0,
-  });
+  const [meshStats, setMeshStats] = useState<{ meshes: number; triangles: number }>({ meshes: 0, triangles: 0 });
+  const closingRef = useRef(false);
 
   const viewportRef = useRef<Director3DViewportController | null>(null);
   const modelFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -320,45 +323,52 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
 
   useEffect(() => {
     let cancelled = false;
-    void api
-      .listScultaPresets()
-      .then((list) => {
-        if (!cancelled && list.length > 0) setPresets(list);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    void api.listScultaPresets().then((list) => {
+      if (cancelled) return;
+      setPresetLoadError(null);
+      if (list.length > 0) setPresets(list);
+    }).catch((err: unknown) => {
+      if (cancelled) return;
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
+      const msg = `${presetLoadFailedRef.current}${detail}`;
+      setPresetLoadError(msg);
+      pushToast(msg, 'error');
+    });
+    return () => { cancelled = true; };
+  }, [pushToast]);
 
-  const commitStage = useCallback(
-    (
-      next: Stage3DState,
-      options?: { recordUndo?: boolean; extraData?: Partial<CanvasNodeData> },
-    ) => {
-      if (!effectiveNodeId) return;
-      if (options?.recordUndo !== false) {
-        const prevSnap = lastCommittedRef.current;
-        setUndoStack((prev) => [...prev.slice(-24), prevSnap]);
-        setRedoStack([]);
-      }
-      updateNode(effectiveNodeId, {
-        ...(options?.extraData ?? {}),
-        stage3d: next,
-      });
-    },
-    [effectiveNodeId, updateNode],
-  );
+  const commitStage = useCallback((next: Stage3DState, options?: { recordUndo?: boolean; extraData?: Partial<CanvasNodeData> }) => {
+    if (!effectiveNodeId) return;
+    if (options?.recordUndo !== false) {
+      const prevSnap = lastCommittedRef.current;
+      setUndoStack((prev) => [...prev.slice(-24), prevSnap]);
+      setRedoStack([]);
+    }
+    updateNode(effectiveNodeId, { ...(options?.extraData ?? {}), stage3d: next });
+  }, [effectiveNodeId, updateNode]);
 
-  const patchStage = useCallback(
-    (
-      patch: Partial<Stage3DState>,
-      options?: { recordUndo?: boolean; extraData?: Partial<CanvasNodeData> },
-    ) => {
-      commitStage({ ...lastCommittedRef.current, ...patch }, options);
-    },
-    [commitStage],
-  );
+  const patchStage = useCallback((patch: Partial<Stage3DState>, options?: { recordUndo?: boolean; extraData?: Partial<CanvasNodeData> }) => {
+    commitStage({ ...lastCommittedRef.current, ...patch }, options);
+  }, [commitStage]);
+
+  const handleClose = useCallback(async () => {
+    if (closingRef.current) return;
+    const st = useAppStore.getState();
+    const key = st.activeProjectId && st.activeCanvasId ? canvasKey(st.activeProjectId, st.activeCanvasId) : null;
+    if (!key || !st.canvasSaves.hasUnsavedChanges(key)) { closeModal(); return; }
+    const openModalSnapshot = st.modal;
+    closingRef.current = true;
+    try {
+      await st.canvasSaves.flush(key, { resetFailures: true });
+      if (useAppStore.getState().modal !== openModalSnapshot) return;
+      if (st.canvasSaves.hasUnsavedChanges(key)) { pushToast(saveFailedText, 'error'); return; }
+      closeModal();
+    } catch {
+      if (useAppStore.getState().modal === openModalSnapshot) pushToast(saveFailedText, 'error');
+    } finally {
+      closingRef.current = false;
+    }
+  }, [closeModal, pushToast, saveFailedText]);
 
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0 || !effectiveNodeId) return;
@@ -380,15 +390,11 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const isTyping =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable);
+      const isTyping = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
       if (e.key === 'Escape') {
         if (isTyping || e.defaultPrevented || document.querySelector('[role="menu"], [role="listbox"], [data-slot="select-popup"]')) return;
-        closeModal(); return;
+        void handleClose(); return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         if (isTyping) return;
@@ -405,7 +411,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeModal, handleUndo, handleRedo]);
+  }, [handleClose, handleUndo, handleRedo]);
 
   const resolveAssetUrl = useCallback(
     (relativePath: string): string | null => {
@@ -1228,15 +1234,9 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
         data-window-inset={Boolean(windowInsets?.paddingLeft || windowInsets?.paddingRight) || undefined}
       >
         <div className="otv-d3d-header-left">
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={closeModal}
-            aria-label={isZh ? '关闭 3D 导演台' : 'Close 3D Director'}
-            title={isZh ? '关闭 (Esc)' : 'Close (Esc)'}
-            icon={<RiCloseLine size={16} aria-hidden="true" />}
-          />
+          <IconButton type="button" variant="ghost" size="sm" onClick={() => void handleClose()}
+            aria-label={isZh ? '关闭 3D 导演台' : 'Close 3D Director'} title={isZh ? '关闭 (Esc)' : 'Close (Esc)'}
+            icon={<RiCloseLine size={16} aria-hidden="true" />} />
           <div className="otv-d3d-title-wrap">
             <span className="otv-d3d-brand-dot">
               <DirectorChairIcon size={14} />
@@ -1921,9 +1921,8 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                   </Button>
                 </div>
 
-                <div className="otv-d3d-section-label">
-                  {isZh ? '3D 场景预设' : '3D Set Presets'}
-                </div>
+                <div className="otv-d3d-section-label">{isZh ? '3D 场景预设' : '3D Set Presets'}</div>
+                {presetLoadError && <div className="otv-d3d-muted-note" role="alert" data-testid="d3d-preset-load-error">{presetLoadError}</div>}
                 <div className="otv-d3d-card-list">
                   {presets.map((preset) => {
                     const isBuilding = buildingPresetId === preset.id;

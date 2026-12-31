@@ -1,6 +1,6 @@
 import { BRAND } from '../shared/brand.ts';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink } from 'node:fs/promises';
+import { constants as fsConstants, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -197,6 +197,70 @@ async function copyOutputIfRequested(
   return resolvedOut;
 }
 
+const hasControlChars = (s: string) => [...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+
+async function validateExportOutputPath(cwd: string, raw: string): Promise<string> {
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(raw) || !trimmed.toLowerCase().endsWith('.zip')) {
+    throw new CliError('USAGE_ERROR', 'Export --output must be a non-empty .zip path without control characters.', { exitCode: CLI_EXIT.USAGE });
+  }
+  const destAbs = path.resolve(cwd, trimmed);
+  try {
+    await lstat(destAbs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return destAbs;
+    throw error;
+  }
+  throw new CliError('FILE_EXISTS', `Export target already exists: ${destAbs}`, { exitCode: CLI_EXIT.CONFLICT });
+}
+
+async function relocateExportArchive(result: Record<string, unknown>, destAbs: string): Promise<Record<string, unknown>> {
+  const srcPath = typeof result.outputPath === 'string' ? result.outputPath.trim() : '';
+  if (!srcPath) {
+    const saved = typeof result.relativePath === 'string' && result.relativePath ? ` (${result.relativePath})` : '';
+    throw new CliError('EXPORT_UNAVAILABLE', `Server export did not return a local archive path${saved}; leaving server export intact.`);
+  }
+  let srcInfo;
+  try {
+    srcInfo = await lstat(srcPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new CliError('EXPORT_UNAVAILABLE', `Server saved the export at ${srcPath}, which is not accessible locally; leaving it intact.`);
+    }
+    throw error;
+  }
+  if (!srcInfo.isFile()) {
+    throw new CliError('EXPORT_UNAVAILABLE', `Server export path is not a regular local file: ${srcPath}; leaving it intact.`);
+  }
+  await mkdir(path.dirname(destAbs), { recursive: true });
+  let linked = false;
+  try {
+    await link(srcPath, destAbs);
+    linked = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST') throw new CliError('FILE_EXISTS', `Export target already exists (server export kept at ${srcPath}): ${destAbs}`, { exitCode: CLI_EXIT.CONFLICT });
+    if (!['EXDEV', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EMLINK'].includes(code ?? '')) throw error;
+  }
+  if (!linked) {
+    try {
+      await copyFile(srcPath, destAbs, fsConstants.COPYFILE_EXCL);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') throw new CliError('FILE_EXISTS', `Export target already exists (server export kept at ${srcPath}): ${destAbs}`, { exitCode: CLI_EXIT.CONFLICT });
+      if (code === 'ENOSPC' || code === 'EDQUOT' || code === 'EFBIG' || code === 'EIO') await unlink(destAbs).catch(() => undefined);
+      throw error;
+    }
+  }
+  try {
+    await unlink(srcPath);
+  } catch (error) {
+    throw new CliError('EXPORT_CLEANUP_FAILED', `Export saved to ${destAbs}, but could not remove server copy at ${srcPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return { ...result, outputPath: destAbs };
+}
+
 const MAX_STAGED_LOCAL_MEDIA_BYTES = 500 * 1024 * 1024;
 
 function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
@@ -286,36 +350,24 @@ async function withStagedLocalMedia<T>(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
-      throw new CliError('FILE_NOT_FOUND', `Local media file not found: ${originalPath}`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('FILE_NOT_FOUND', `Local media file not found: ${originalPath}`, { exitCode: CLI_EXIT.USAGE });
     }
     throw error;
   }
   if (info.isSymbolicLink()) {
-    throw new CliError('INVALID_FILE', `Symbolic links are not supported for local media: ${originalPath}`, {
-      exitCode: CLI_EXIT.USAGE,
-    });
+    throw new CliError('INVALID_FILE', `Symbolic links are not supported for local media: ${originalPath}`, { exitCode: CLI_EXIT.USAGE });
   }
   if (!info.isFile()) {
-    throw new CliError('INVALID_FILE', `Path is not a regular file: ${originalPath}`, {
-      exitCode: CLI_EXIT.USAGE,
-    });
+    throw new CliError('INVALID_FILE', `Path is not a regular file: ${originalPath}`, { exitCode: CLI_EXIT.USAGE });
   }
   if (info.size > MAX_STAGED_LOCAL_MEDIA_BYTES) {
-    throw new CliError(
-      'FILE_TOO_LARGE',
-      `File exceeds max import size (${Math.round(MAX_STAGED_LOCAL_MEDIA_BYTES / (1024 * 1024))} MB): ${originalPath}`,
-      { exitCode: CLI_EXIT.USAGE },
-    );
+    throw new CliError('FILE_TOO_LARGE', `File exceeds max import size (${Math.round(MAX_STAGED_LOCAL_MEDIA_BYTES / (1024 * 1024))} MB): ${originalPath}`, { exitCode: CLI_EXIT.USAGE });
   }
 
   const realFile = await realpath(originalPath);
   const deniedRoots = await resolveDeniedMediaRoots(rt.env);
   if (deniedRoots.some((root) => isPathInsideRoot(realFile, root))) {
-    throw new CliError('ACCESS_DENIED', `Access denied for protected directory: ${originalPath}`, {
-      exitCode: CLI_EXIT.USAGE,
-    });
+    throw new CliError('ACCESS_DENIED', `Access denied for protected directory: ${originalPath}`, { exitCode: CLI_EXIT.USAGE });
   }
 
   const allowedRoots = await resolveAllowedMediaRoots(rt.env);
@@ -428,9 +480,7 @@ async function handleQuickGenerate(
   ) => {
     const abs = path.resolve(rt.cwd, rawFilePath);
     if (!existsSync(abs)) {
-      throw new CliError('FILE_NOT_FOUND', `Reference file not found: ${abs}`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('FILE_NOT_FOUND', `Reference file not found: ${abs}`, { exitCode: CLI_EXIT.USAGE });
     }
     await withStagedLocalMedia(abs, rt, async ({ toolPath }) => {
       const imported = await rt.client.callTool<{
@@ -553,9 +603,7 @@ export async function dispatchCommand(
   const [cmd, sub, ...rest] = parsed.positionals;
 
   if (!cmd) {
-    throw new CliError('USAGE_ERROR', 'Missing command. Run `opentv --help` to see available commands.', {
-      exitCode: CLI_EXIT.USAGE,
-    });
+    throw new CliError('USAGE_ERROR', 'Missing command. Run `opentv --help` to see available commands.', { exitCode: CLI_EXIT.USAGE });
   }
 
   // --schema introspection for any mapped command
@@ -565,9 +613,7 @@ export async function dispatchCommand(
         ? rest[0]
         : commandToolMapping(cmd, sub);
     if (!toolName) {
-      throw new CliError('SCHEMA_UNAVAILABLE', `No underlying MCP tool schema for \`opentv ${[cmd, sub].filter(Boolean).join(' ')}\`.`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('SCHEMA_UNAVAILABLE', `No underlying MCP tool schema for \`opentv ${[cmd, sub].filter(Boolean).join(' ')}\`.`, { exitCode: CLI_EXIT.USAGE });
     }
     const found = rt.client.listToolSchemas().find((t) => t.name === toolName);
     if (!found) {
@@ -586,9 +632,7 @@ export async function dispatchCommand(
     // ==================== STATUS / DOCTOR / AUTH / WORKSPACE / UPDATE ====================
     case 'update': {
       if (sub && sub !== 'check') {
-        throw new CliError('USAGE_ERROR', `Unknown update subcommand "${sub}". Use: check`, {
-          exitCode: CLI_EXIT.USAGE,
-        });
+        throw new CliError('USAGE_ERROR', `Unknown update subcommand "${sub}". Use: check`, { exitCode: CLI_EXIT.USAGE });
       }
       const checked = await checkClientUpdate({
         env: rt.env,
@@ -680,16 +724,12 @@ export async function dispatchCommand(
       if (sub === 'use') {
         const workspaceId = rest[0]?.trim();
         if (!workspaceId) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv workspace use <workspaceId>', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv workspace use <workspaceId>', { exitCode: CLI_EXIT.USAGE });
         }
         const account = await rt.client.switchWorkspace(workspaceId);
         return { ok: true, activeWorkspaceId: workspaceId, account };
       }
-      throw new CliError('USAGE_ERROR', `Unknown workspace subcommand "${sub}". Use: list | use`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown workspace subcommand "${sub}". Use: list | use`, { exitCode: CLI_EXIT.USAGE });
     }
 
     // ==================== OPEN STUDIO CANVAS ====================
@@ -730,9 +770,7 @@ export async function dispatchCommand(
       if (sub === 'create') {
         const name = rest.join(' ').trim() || getStringFlag(parsed, 'name');
         if (!name) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv project create <name> [--kind ...] [--aspect 9:16] [--use]', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv project create <name> [--kind ...] [--aspect 9:16] [--use]', { exitCode: CLI_EXIT.USAGE });
         }
         const kind = getStringFlag(parsed, 'kind');
         const aspectRatio = getStringFlag(parsed, 'aspect', 'aspect-ratio');
@@ -766,9 +804,7 @@ export async function dispatchCommand(
       if (sub === 'use') {
         const target = rest[0]?.trim() || getStringFlag(parsed, 'project', 'project-id', 'dir');
         if (!target) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv project use <projectId|folderPath> [--canvas <canvasId>]', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv project use <projectId|folderPath> [--canvas <canvasId>]', { exitCode: CLI_EXIT.USAGE });
         }
         const canvasId = getStringFlag(parsed, 'canvas', 'canvas-id');
         const resolvedDir = path.resolve(rt.cwd, target);
@@ -802,30 +838,20 @@ export async function dispatchCommand(
         return await clearProjectBinding(rt.cwd);
       }
       if (sub === 'export') {
-        const explicitProject = rest[0]?.trim();
-        const ctx = await resolveProjectCanvas(parsed, rt.cwd, {
-          required: true,
-          explicitProjectId: explicitProject,
-          env: rt.env,
-        });
-        const outputPath = getStringFlag(parsed, 'output', 'out');
-        return await rt.client.callTool('opentv_export_project', {
-          projectId: ctx.projectId,
-          ...(outputPath ? { outputPath: path.resolve(rt.cwd, outputPath) } : {}),
-        });
+        const ctx = await resolveProjectCanvas(parsed, rt.cwd, { required: true, explicitProjectId: rest[0]?.trim(), env: rt.env });
+        const requestedOutput = getStringFlag(parsed, 'output', 'out');
+        const destAbs = requestedOutput !== undefined ? await validateExportOutputPath(rt.cwd, requestedOutput) : undefined;
+        const result = await rt.client.callTool<Record<string, unknown>>('opentv_export_project', { projectId: ctx.projectId });
+        return destAbs ? await relocateExportArchive(result, destAbs) : result;
       }
       if (sub === 'import') {
         const zipPath = rest[0]?.trim();
         if (!zipPath) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv project import <archive.opentv.zip> [--name <name>] [--use]', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv project import <archive.opentv.zip> [--name <name>] [--use]', { exitCode: CLI_EXIT.USAGE });
         }
         const resolvedZip = path.resolve(rt.cwd, zipPath);
         if (!existsSync(resolvedZip)) {
-          throw new CliError('FILE_NOT_FOUND', `Archive file not found: ${resolvedZip}`, {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('FILE_NOT_FOUND', `Archive file not found: ${resolvedZip}`, { exitCode: CLI_EXIT.USAGE });
         }
         const name = getStringFlag(parsed, 'name');
         const imported = await rt.client.importProjectArchive(resolvedZip, name);
@@ -841,9 +867,7 @@ export async function dispatchCommand(
         }
         return { ...imported, ...(binding ? { binding } : {}) };
       }
-      throw new CliError('USAGE_ERROR', `Unknown project subcommand "${sub ?? ''}". Use: list | create | use | unuse | export | import`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown project subcommand "${sub ?? ''}". Use: list | create | use | unuse | export | import`, { exitCode: CLI_EXIT.USAGE });
     }
 
     // ==================== CANVAS ====================
@@ -855,9 +879,7 @@ export async function dispatchCommand(
       if (sub === 'create') {
         const name = rest.join(' ').trim() || getStringFlag(parsed, 'name');
         if (!name) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv canvas create <name> [--activate]', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv canvas create <name> [--activate]', { exitCode: CLI_EXIT.USAGE });
         }
         const created = await rt.client.callTool<{ canvas?: { id: string } }>('opentv_create_canvas', {
           projectId: ctx.projectId,
@@ -888,17 +910,13 @@ export async function dispatchCommand(
         }
         return res;
       }
-      throw new CliError('USAGE_ERROR', `Unknown canvas subcommand "${sub}". Use: list | create | get`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown canvas subcommand "${sub}". Use: list | create | get`, { exitCode: CLI_EXIT.USAGE });
     }
 
     // ==================== WORKFLOW ====================
     case 'workflow': {
       if (sub !== 'build') {
-        throw new CliError('USAGE_ERROR', `Unknown workflow subcommand "${sub ?? ''}". Use: build`, {
-          exitCode: CLI_EXIT.USAGE,
-        });
+        throw new CliError('USAGE_ERROR', `Unknown workflow subcommand "${sub ?? ''}". Use: build`, { exitCode: CLI_EXIT.USAGE });
       }
       const payload = (await readJsonInput(parsed, rt.cwd, {
         required: true,
@@ -1134,9 +1152,7 @@ export async function dispatchCommand(
           exitCode: CLI_EXIT.USAGE,
         });
       }
-      throw new CliError('USAGE_ERROR', `Unknown edge subcommand "${sub ?? ''}". Use: connect | disconnect`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown edge subcommand "${sub ?? ''}". Use: connect | disconnect`, { exitCode: CLI_EXIT.USAGE });
     }
 
     // ==================== ENTITY ====================
@@ -1486,9 +1502,7 @@ export async function dispatchCommand(
       if (sub === 'use') {
         const templateId = rest[0]?.trim();
         if (!templateId) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv template use <templateId> [--name <name>] [--into <projectId>] [--use]', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv template use <templateId> [--name <name>] [--into <projectId>] [--use]', { exitCode: CLI_EXIT.USAGE });
         }
         const name = getStringFlag(parsed, 'name');
         const intoProjectId = getStringFlag(parsed, 'into', 'project', 'project-id');
@@ -1512,22 +1526,16 @@ export async function dispatchCommand(
         }
         return { ...res, ...(binding ? { binding } : {}) };
       }
-      throw new CliError('USAGE_ERROR', `Unknown template subcommand "${sub ?? ''}". Use: list | use`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown template subcommand "${sub ?? ''}". Use: list | use`, { exitCode: CLI_EXIT.USAGE });
     }
 
     case 'ref': {
       if (sub !== 'analyze') {
-        throw new CliError('USAGE_ERROR', `Unknown ref subcommand "${sub ?? ''}". Use: analyze`, {
-          exitCode: CLI_EXIT.USAGE,
-        });
+        throw new CliError('USAGE_ERROR', `Unknown ref subcommand "${sub ?? ''}". Use: analyze`, { exitCode: CLI_EXIT.USAGE });
       }
       const target = rest[0]?.trim() || getStringFlag(parsed, 'file');
       if (!target) {
-        throw new CliError('USAGE_ERROR', 'Usage: opentv ref analyze <videoUrl|filePath> [--start N --end N --max-shots N]', {
-          exitCode: CLI_EXIT.USAGE,
-        });
+        throw new CliError('USAGE_ERROR', 'Usage: opentv ref analyze <videoUrl|filePath> [--start N --end N --max-shots N]', { exitCode: CLI_EXIT.USAGE });
       }
       const ctx = await resolveProjectCanvas(parsed, rt.cwd, { required: true, env: rt.env });
       const isUrl = /^https?:\/\//i.test(target);
@@ -1580,26 +1588,19 @@ export async function dispatchCommand(
         }
         const found = rt.client.listToolSchemas().find((t) => t.name === toolName);
         if (!found) {
-          throw new CliError('UNKNOWN_TOOL', `Unknown MCP tool: ${toolName}`, {
-            exitCode: CLI_EXIT.USAGE,
-            hint: 'Run `opentv tool list` to see all available tools.',
-          });
+          throw new CliError('UNKNOWN_TOOL', `Unknown MCP tool: ${toolName}`, { exitCode: CLI_EXIT.USAGE, hint: 'Run `opentv tool list` to see all available tools.' });
         }
         return found;
       }
       if (sub === 'call') {
         const toolName = rest[0]?.trim();
         if (!toolName) {
-          throw new CliError('USAGE_ERROR', 'Usage: opentv tool call <toolName> [--json \'{...}\' | --input <file|->]', {
-            exitCode: CLI_EXIT.USAGE,
-          });
+          throw new CliError('USAGE_ERROR', 'Usage: opentv tool call <toolName> [--json \'{...}\' | --input <file|->]', { exitCode: CLI_EXIT.USAGE });
         }
         const args = (await readJsonInput(parsed, rt.cwd, { stdinReader: rt.stdinReader })) ?? {};
         return await rt.client.callTool(toolName, args);
       }
-      throw new CliError('USAGE_ERROR', `Unknown tool subcommand "${sub ?? ''}". Use: list | schema | call`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown tool subcommand "${sub ?? ''}". Use: list | schema | call`, { exitCode: CLI_EXIT.USAGE });
     }
 
     // ==================== SKILLS & SHIM INSTALLATION ====================
@@ -1639,9 +1640,7 @@ export async function dispatchCommand(
         }
         return { installed: results };
       }
-      throw new CliError('USAGE_ERROR', `Unknown skills subcommand "${sub}". Use: list | install`, {
-        exitCode: CLI_EXIT.USAGE,
-      });
+      throw new CliError('USAGE_ERROR', `Unknown skills subcommand "${sub}". Use: list | install`, { exitCode: CLI_EXIT.USAGE });
     }
 
     case 'install-shim': {
@@ -1665,9 +1664,6 @@ export async function dispatchCommand(
     }
 
     default:
-      throw new CliError('UNKNOWN_COMMAND', `Unknown command "${cmd}".`, {
-        exitCode: CLI_EXIT.USAGE,
-        hint: 'Run `opentv --help` to see all supported commands, or `opentv tool list` for raw MCP tools.',
-      });
+      throw new CliError('UNKNOWN_COMMAND', `Unknown command "${cmd}".`, { exitCode: CLI_EXIT.USAGE, hint: 'Run `opentv --help` to see all supported commands, or `opentv tool list` for raw MCP tools.' });
   }
 }

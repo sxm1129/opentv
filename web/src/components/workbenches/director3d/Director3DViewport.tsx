@@ -256,6 +256,7 @@ export const Director3DViewport = React.forwardRef<
     const containerRef = useRef<HTMLDivElement | null>(null);
     const [viewportSize, setViewportSize] = useState({ width: 960, height: 600 });
     const [webglError, setWebglError] = useState(false);
+    const [contextLost, setContextLost] = useState(false);
 
     // Keep latest callbacks & props in refs so event listeners never read stale closures
     const callbacksRef = useRef({
@@ -300,6 +301,7 @@ export const Director3DViewport = React.forwardRef<
       camera: THREE.PerspectiveCamera;
       renderer: THREE.WebGLRenderer;
       invalidate: () => void;
+      isContextLost: () => boolean;
       renderGate: (aspect: DirectorAspectRatio) => { width: number; height: number };
       orbit: OrbitControls;
       transform: TransformControls;
@@ -420,10 +422,7 @@ export const Director3DViewport = React.forwardRef<
       scene.add(rimLight);
 
       // Subtle shadow-receiving ground plane
-      const shadowFloor = new THREE.Mesh(
-        new THREE.PlaneGeometry(40, 40),
-        new THREE.ShadowMaterial({ opacity: 0.32 }),
-      );
+      const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.32 }));
       shadowFloor.rotation.x = -Math.PI / 2;
       shadowFloor.position.y = -0.001;
       shadowFloor.receiveShadow = true;
@@ -464,7 +463,9 @@ export const Director3DViewport = React.forwardRef<
         };
       };
 
+      let isContextLost = false;
       const renderViewport = () => {
+        if (isContextLost) return;
         const recording = recordingRef.current;
         const aspect = recording?.aspectRatio ?? previewAspectRef.current;
         if (aspect) {
@@ -475,27 +476,19 @@ export const Director3DViewport = React.forwardRef<
         }
       };
 
-      const frames = viewportFrames(renderer.domElement, animate);
+      const frames = viewportFrames(renderer.domElement, animate, {
+        onContextLost: () => { isContextLost = true; engineRef.current?.cancelAnim(); setContextLost(true); },
+        onContextRestored: () => { isContextLost = false; renderer.shadowMap.needsUpdate = true; setContextLost(false); },
+      });
       const engine = {
         invalidate: frames.invalidate,
+        isContextLost: () => isContextLost,
         renderGate,
-        scene,
-        camera,
-        renderer,
-        orbit,
-        transform,
-        hemi,
-        keyLight,
-        fillLight,
-        rimLight,
-        shadowFloor,
+        scene, camera, renderer, orbit, transform,
+        hemi, keyLight, fillLight, rimLight, shadowFloor,
         grid: null as THREE.GridHelper | null,
-        scultaGroup,
-        actorsGroup,
-        propsGroup,
-        camerasGroup,
-        actorRigs,
-        propObjects,
+        scultaGroup, actorsGroup, propsGroup, camerasGroup,
+        actorRigs, propObjects,
         backdropTexture: null as THREE.Texture | null,
         animStartPos: null as THREE.Vector3 | null,
         animStartLook: null as THREE.Vector3 | null,
@@ -758,12 +751,8 @@ export const Director3DViewport = React.forwardRef<
       resizeObserver.observe(container);
 
       function animate() {
-        if (
-          engine.animTargetPos &&
-          engine.animTargetLook &&
-          engine.animStartPos &&
-          engine.animStartLook
-        ) {
+        if (isContextLost) return;
+        if (engine.animTargetPos && engine.animTargetLook && engine.animStartPos && engine.animStartLook) {
           const t = Math.min(
             1,
             (performance.now() - engine.animStartTime) / Math.max(1, engine.animDurationMs),
@@ -823,6 +812,7 @@ export const Director3DViewport = React.forwardRef<
         orbit.dispose();
         if (engine.grid) disposeObject3D(engine.grid);
         if (engine.backdropTexture) engine.backdropTexture.dispose();
+        disposeObject3D(shadowFloor);
         disposeObject3D(scultaGroup);
         disposeObject3D(propsGroup);
         disposeObject3D(actorsGroup);
@@ -1204,7 +1194,7 @@ export const Director3DViewport = React.forwardRef<
       () => ({
         async captureView(options) {
           const engine = engineRef.current;
-          if (!engine) return null;
+          if (!engine || engine.isContextLost()) return null;
 
           const prevPose = engine.getPose();
           const prevCamGroupVisible = engine.camerasGroup.visible;
@@ -1274,7 +1264,7 @@ export const Director3DViewport = React.forwardRef<
         },
         async recordCameraMove(from, to, aspectRatio, durationMs = 2800) {
           const engine = engineRef.current;
-          if (!engine) return null;
+          if (!engine || engine.isContextLost()) return null;
           const canvas = engine.renderer.domElement;
           if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
             return null;
@@ -1476,8 +1466,8 @@ export const Director3DViewport = React.forwardRef<
       <div className="otv-d3d-viewport">
         <div ref={containerRef} className="otv-d3d-canvas-host" />
 
-        {webglError && (
-          <div className="otv-d3d-webgl-error">
+        {(webglError || contextLost) && (
+          <div className="otv-d3d-webgl-error" data-testid={contextLost ? 'd3d-webgl-context-lost' : undefined}>
             {isZh ? '无法打开 3D 预览，请检查浏览器的硬件加速设置' : 'Cannot open 3D preview. Check browser hardware acceleration.'}
           </div>
         )}

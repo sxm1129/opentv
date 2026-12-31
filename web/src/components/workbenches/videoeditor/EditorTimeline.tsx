@@ -50,7 +50,7 @@ import {
   MIN_TIMELINE_PX_PER_SEC,
   type MediaTarget,
   pxPerSecToZoomSlider,
-  rippleCompactVideoTrack,
+  rippleCompactTimeline,
   roundSec,
   splitClipAtTime,
   zoomSliderToPxPerSec,
@@ -132,6 +132,25 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   const pxPerSecRef = useRef(pxPerSec);
   pxPerSecRef.current = pxPerSec;
   const pendingAnchorRef = useRef<{ sec: number; viewportX: number } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+  const bindPointerDrag = (onMove: (ev: PointerEvent) => void, onEnd?: () => void) => {
+    dragCleanupRef.current?.();
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+    };
+    const finish = () => {
+      cleanup();
+      onEnd?.();
+    };
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
   const didInitialFitRef = useRef(false);
 
   const contentDuration = useMemo(() => computeTimelineDuration(timeline), [timeline]);
@@ -425,8 +444,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
   };
 
   const handleRippleCompact = () => {
-    const compacted = rippleCompactVideoTrack(timeline.clips);
-    onChangeTimeline({ ...timeline, clips: compacted }, true);
+    onChangeTimeline(rippleCompactTimeline(timelineRef.current), true);
   };
 
   // Ruler scrubbing
@@ -442,14 +460,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
     e.preventDefault();
     const lane = rulerLaneRef.current ?? e.currentTarget;
     seekFromClientX(e.clientX, lane);
-
-    const onMove = (ev: PointerEvent) => seekFromClientX(ev.clientX, lane);
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    bindPointerDrag((ev) => seekFromClientX(ev.clientX, lane));
   };
 
   const handleTrackLanePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -458,14 +469,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
     onSelect(null);
     const lane = e.currentTarget;
     seekFromClientX(e.clientX, lane);
-
-    const onMove = (ev: PointerEvent) => seekFromClientX(ev.clientX, lane);
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    bindPointerDrag((ev) => seekFromClientX(ev.clientX, lane));
   };
 
   // Clip drag & trim
@@ -569,16 +573,11 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
       onChangeTimeline(latestTimeline, false);
     };
 
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+    bindPointerDrag(onMove, () => {
       if (moved) {
         onCommitSnapshot(snapshot, latestTimeline);
       }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    });
   };
 
   // Subtitle drag & resize
@@ -633,16 +632,11 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
       onChangeTimeline(latestTimeline, false);
     };
 
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+    bindPointerDrag(onMove, () => {
       if (moved) {
         onCommitSnapshot(snapshot, latestTimeline);
       }
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    });
   };
 
   // Track Mute toggles
@@ -951,13 +945,7 @@ export const EditorTimeline: React.FC<EditorTimelineProps> = ({
                   e.preventDefault();
                   const lane = rulerLaneRef.current;
                   seekFromClientX(e.clientX, lane);
-                  const onMove = (ev: PointerEvent) => seekFromClientX(ev.clientX, lane);
-                  const onUp = () => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                  };
-                  window.addEventListener('pointermove', onMove);
-                  window.addEventListener('pointerup', onUp);
+                  bindPointerDrag((ev) => seekFromClientX(ev.clientX, lane));
                 }}
                 title={isZh ? '拖动调整播放头位置' : 'Drag playhead'}
               />

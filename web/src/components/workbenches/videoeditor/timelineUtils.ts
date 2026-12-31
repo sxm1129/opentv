@@ -119,15 +119,12 @@ function resolveAudioTrackKind(
 }
 
 function getNodeVisualAssets(node: CanvasNode): AssetRef[] {
+  const outs = node.data.outputAssets ?? [];
   if (node.type === 'video' || node.type === 'editor') {
-    const outs = (node.data.outputAssets ?? []).filter((a) => a.kind === 'video');
-    if (outs.length > 0) return outs;
-    return (node.data.outputAssets ?? []).filter((a) => a.kind === 'image');
+    const videos = outs.filter((a) => a.kind === 'video');
+    return videos.length > 0 ? videos : outs.filter((a) => a.kind === 'image');
   }
-  if (node.type === 'image' || node.type === 'stage3d') {
-    return (node.data.outputAssets ?? []).filter((a) => a.kind === 'image');
-  }
-  return [];
+  return node.type === 'image' || node.type === 'stage3d' ? outs.filter((a) => a.kind === 'image') : [];
 }
 
 function getNodeAudioAssets(node: CanvasNode): AssetRef[] {
@@ -253,25 +250,9 @@ export function buildInitialTimelineFromCanvas(
     edges.filter((e) => e.target === editorNodeId).map((e) => e.source),
   );
 
-  const wiredNodes = sortNodesLeftToRight(
-    nodes.filter(
-      (n) =>
-        n.id !== editorNodeId &&
-        upstreamIds.has(n.id) &&
-        (getNodeVisualAssets(n).length > 0 || getNodeAudioAssets(n).length > 0),
-    ),
-  );
-
-  const sourceNodes =
-    wiredNodes.length > 0
-      ? wiredNodes
-      : sortNodesLeftToRight(
-          nodes.filter(
-            (n) =>
-              n.id !== editorNodeId &&
-              (getNodeVisualAssets(n).length > 0 || getNodeAudioAssets(n).length > 0),
-          ),
-        );
+  const hasMedia = (n: CanvasNode) => n.id !== editorNodeId && (getNodeVisualAssets(n).length > 0 || getNodeAudioAssets(n).length > 0);
+  const wiredNodes = sortNodesLeftToRight(nodes.filter((n) => upstreamIds.has(n.id) && hasMedia(n)));
+  const sourceNodes = wiredNodes.length > 0 ? wiredNodes : sortNodesLeftToRight(nodes.filter(hasMedia));
 
   const clips: EditorTimelineClip[] = [];
   let videoCursor = 0;
@@ -383,20 +364,14 @@ export function buildInitialTimelineFromCanvas(
   };
 }
 
-export function computeTimelineDuration(
-  timeline: Pick<EditorTimelineState, 'clips' | 'subtitles'>,
-): number {
+export function computeTimelineDuration(timeline: Pick<EditorTimelineState, 'clips' | 'subtitles'>): number {
   let maxEnd = MIN_TIMELINE_DURATION_SEC;
   for (const clip of timeline.clips) {
     const end = clip.startSec + clip.durationSec;
-    if (Number.isFinite(end) && end > maxEnd) {
-      maxEnd = end;
-    }
+    if (Number.isFinite(end) && end > maxEnd) maxEnd = end;
   }
   for (const sub of timeline.subtitles) {
-    if (Number.isFinite(sub.endSec) && sub.endSec > maxEnd) {
-      maxEnd = sub.endSec;
-    }
+    if (Number.isFinite(sub.endSec) && sub.endSec > maxEnd) maxEnd = sub.endSec;
   }
   return roundSec(maxEnd);
 }
@@ -436,9 +411,15 @@ export function splitClipAtTime(
     trimEndSec: splitSourcePoint,
   };
 
+  const existingIds = new Set(clips.map((c) => c.id));
+  const baseId = `${target.id}-s${Math.round(splitSec * 100)}`;
+  let rightId = baseId;
+  for (let suffix = 2; existingIds.has(rightId); suffix += 1) {
+    rightId = `${baseId}-${suffix}`;
+  }
   const rightClip: EditorTimelineClip = {
     ...target,
-    id: `${target.id}-s${Math.round(splitSec * 100)}`,
+    id: rightId,
     startSec: roundSec(splitSec),
     durationSec: rightDuration,
     trimStartSec: splitSourcePoint,
@@ -454,26 +435,53 @@ export function splitClipAtTime(
   ];
 }
 
-export function rippleCompactVideoTrack(
-  clips: EditorTimelineClip[],
-): EditorTimelineClip[] {
+function computeCompactedVideo(clips: EditorTimelineClip[]) {
   const videoWithIndex = clips
     .map((clip, idx) => ({ clip, idx }))
     .filter((item) => item.clip.track === 'video')
     .sort((a, b) => a.clip.startSec - b.clip.startSec || a.idx - b.idx);
-
   const compactedMap = new Map<string, EditorTimelineClip>();
+  const gaps: Array<{ start: number; end: number }> = [];
   let cursor = 0;
+  let origCursor = 0;
   for (const { clip } of videoWithIndex) {
+    const start = Number.isFinite(clip.startSec) ? Math.max(0, clip.startSec) : 0;
     const dur = Math.max(MIN_CLIP_DURATION_SEC, clip.durationSec);
-    compactedMap.set(clip.id, {
-      ...clip,
-      startSec: roundSec(cursor),
-    });
+    if (start > origCursor + 1e-6) gaps.push({ start: origCursor, end: start });
+    compactedMap.set(clip.id, { ...clip, startSec: roundSec(cursor) });
+    origCursor = roundSec(Math.max(origCursor, start + dur));
     cursor = roundSec(cursor + dur);
   }
+  return { compactedMap, gaps };
+}
 
+function remapCompactedTime(t: number, gaps: ReadonlyArray<{ start: number; end: number }>): number {
+  const safeT = Number.isFinite(t) ? Math.max(0, t) : 0;
+  let removed = 0;
+  for (const gap of gaps) {
+    if (safeT <= gap.start) break;
+    removed += Math.min(safeT, gap.end) - gap.start;
+  }
+  return Math.max(0, roundSec(safeT - removed));
+}
+
+export function rippleCompactVideoTrack(clips: EditorTimelineClip[]): EditorTimelineClip[] {
+  const { compactedMap } = computeCompactedVideo(clips);
   return clips.map((clip) => compactedMap.get(clip.id) ?? clip);
+}
+
+export function rippleCompactTimeline<T extends Pick<EditorTimelineState, 'clips' | 'subtitles'>>(timeline: T): T {
+  const { compactedMap, gaps } = computeCompactedVideo(timeline.clips);
+  const shift = (t: number) => remapCompactedTime(t, gaps);
+  const clips = timeline.clips.map((clip) =>
+    compactedMap.get(clip.id) ?? (gaps.length ? { ...clip, startSec: shift(clip.startSec) } : clip),
+  );
+  const subtitles = gaps.length ? timeline.subtitles.flatMap((sub) => {
+    const startSec = shift(sub.startSec);
+    const endSec = shift(sub.endSec);
+    return endSec > startSec ? [{ ...sub, startSec, endSec }] : [];
+  }) : timeline.subtitles;
+  return { ...timeline, clips, subtitles };
 }
 
 type SubtitleState = Pick<EditorTimelineState, 'subtitles' | 'burnSubtitles'>;
@@ -484,14 +492,9 @@ function visibleSubtitles(timeline: SubtitleState): EditorSubtitleItem[] {
 }
 
 export function buildExportTimeline(timeline: EditorTimelineState): EditorTimelineState {
-  const subtitles = visibleSubtitles(timeline);
-  return {
-    ...timeline,
-    clips: rippleCompactVideoTrack(timeline.clips),
-    subtitles,
-    // Avoid falling back to script subtitles when all editor cues are blank.
-    burnSubtitles: subtitles.length > 0,
-  };
+  const compacted = rippleCompactTimeline({ ...timeline, subtitles: visibleSubtitles(timeline) });
+  // Avoid falling back to script subtitles when all editor cues are blank.
+  return { ...compacted, burnSubtitles: compacted.subtitles.length > 0 };
 }
 
 export function findActiveClipsAtTime(
@@ -579,64 +582,25 @@ export function findActiveClipsAtTime(
 }
 
 export function getPreviewCssFilter(
-  clip: Partial<
-    Pick<
-      EditorTimelineClip,
-      'filterPreset' | 'brightness' | 'contrast' | 'saturation'
-    >
-  >,
+  clip: Partial<Pick<EditorTimelineClip, 'filterPreset' | 'brightness' | 'contrast' | 'saturation'>>,
 ): string {
   const parts: string[] = [];
   const preset: EditorFilterPreset = clip.filterPreset ?? 'none';
+  if (preset === 'noir') parts.push('grayscale(1)', 'contrast(1.15)');
+  else if (preset === 'cinema') parts.push('contrast(1.08)', 'saturate(0.92)');
+  else if (preset === 'warm') parts.push('sepia(0.18)', 'saturate(1.14)', 'brightness(1.02)');
+  else if (preset === 'cool') parts.push('contrast(1.04)', 'saturate(1.06)', 'hue-rotate(-12deg)');
+  else if (preset === 'vivid') parts.push('contrast(1.08)', 'saturate(1.28)');
 
-  switch (preset) {
-    case 'noir':
-      parts.push('grayscale(1)', 'contrast(1.15)');
-      break;
-    case 'cinema':
-      parts.push('contrast(1.08)', 'saturate(0.92)');
-      break;
-    case 'warm':
-      parts.push('sepia(0.18)', 'saturate(1.14)', 'brightness(1.02)');
-      break;
-    case 'cool':
-      parts.push('contrast(1.04)', 'saturate(1.06)', 'hue-rotate(-12deg)');
-      break;
-    case 'vivid':
-      parts.push('contrast(1.08)', 'saturate(1.28)');
-      break;
-    case 'none':
-    default:
-      break;
+  if (clip.brightness !== undefined && Number.isFinite(clip.brightness) && clip.brightness !== 0) {
+    parts.push(`brightness(${clampNum(1 + clip.brightness, 0.1, 2).toFixed(3)})`);
   }
-
-  if (
-    clip.brightness !== undefined &&
-    Number.isFinite(clip.brightness) &&
-    clip.brightness !== 0
-  ) {
-    const cssBrightness = clampNum(1 + clip.brightness, 0.1, 2);
-    parts.push(`brightness(${cssBrightness.toFixed(3)})`);
+  if (clip.contrast !== undefined && Number.isFinite(clip.contrast) && clip.contrast !== 1) {
+    parts.push(`contrast(${clampNum(clip.contrast, 0.1, 3).toFixed(3)})`);
   }
-
-  if (
-    clip.contrast !== undefined &&
-    Number.isFinite(clip.contrast) &&
-    clip.contrast !== 1
-  ) {
-    const cssContrast = clampNum(clip.contrast, 0.1, 3);
-    parts.push(`contrast(${cssContrast.toFixed(3)})`);
+  if (clip.saturation !== undefined && Number.isFinite(clip.saturation) && clip.saturation !== 1) {
+    parts.push(`saturate(${clampNum(clip.saturation, 0, 3).toFixed(3)})`);
   }
-
-  if (
-    clip.saturation !== undefined &&
-    Number.isFinite(clip.saturation) &&
-    clip.saturation !== 1
-  ) {
-    const cssSaturation = clampNum(clip.saturation, 0, 3);
-    parts.push(`saturate(${cssSaturation.toFixed(3)})`);
-  }
-
   return parts.length > 0 ? parts.join(' ') : 'none';
 }
 
