@@ -24,6 +24,7 @@ export type RouteDecision =
   | { action: 'deny'; status: 403 | 404; code: string; message: string };
 
 const API = standaloneApiPrefix;
+const UI_PREFERENCE_KEY_SET: ReadonlySet<string> = new Set(UI_PREFERENCE_KEYS);
 
 const BLOCKED_API_PREFIXES: readonly string[] = [
   `${API}/mcp`,
@@ -88,7 +89,12 @@ export function evaluateCloudRoute(
   if (matchesPrefix(pathname, '/mcp')) {
     return { action: 'deny', status: 403, code: 'route_disabled_in_cloud', message: 'MCP endpoint disabled in cloud mode' };
   }
-  if (pathname === `${API}/health` && (upperMethod === 'GET' || upperMethod === 'HEAD')) {
+  if (
+    (pathname === `${API}/health` ||
+      pathname === `${API}/health/live` ||
+      pathname === `${API}/health/ready`) &&
+    (upperMethod === 'GET' || upperMethod === 'HEAD')
+  ) {
     return { action: 'allow', handler: 'health' };
   }
   if (pathname === `${API}/cloud/metrics` && upperMethod === 'GET') {
@@ -110,6 +116,22 @@ export function evaluateCloudRoute(
   }
   if (pathname === `${API}/settings` && (upperMethod === 'GET' || upperMethod === 'PATCH')) {
     return { action: 'allow', handler: 'settings' };
+  }
+  if (
+    (pathname === `${API}/prompt/optimize` ||
+      pathname === `${API}/prompt/translate` ||
+      pathname === `${API}/models/estimate`) &&
+    upperMethod === 'POST'
+  ) {
+    return { action: 'allow', handler: 'core' };
+  }
+  if (
+    (pathname === `${API}/3d/sculta/status` || pathname === `${API}/3d/sculta/presets`) &&
+    (upperMethod === 'GET' || upperMethod === 'HEAD')
+  ) {
+    return capabilities.director3d
+      ? { action: 'allow', handler: 'core' }
+      : { action: 'deny', status: 403, code: 'capability_disabled', message: '3D director is not enabled in this deployment' };
   }
   for (const catalog of READONLY_CATALOG_PREFIXES) {
     if (matchesPrefix(pathname, catalog)) {
@@ -169,13 +191,28 @@ export function evaluateCloudRoute(
 
 export type CloudWorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
 
-export function isRoleAllowedForRoute(role: string, method: string, pathname: string): boolean {
+export function isPersonalSettingsPatchOnly(body: unknown): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+  const keys = Object.keys(body);
+  return keys.length > 0 && keys.every((key) => UI_PREFERENCE_KEY_SET.has(key));
+}
+
+export function isRoleAllowedForRoute(
+  role: string,
+  method: string,
+  pathname: string,
+  options?: { settingsBody?: unknown },
+): boolean {
   const normalized = normalizePath(pathname);
   if (!normalized) return false;
   if (role === 'owner' || role === 'admin' || role === 'editor') return true;
   if (role === 'viewer') {
     const upperMethod = method.toUpperCase();
-    return upperMethod === 'GET' || upperMethod === 'HEAD';
+    if (upperMethod === 'GET' || upperMethod === 'HEAD') return true;
+    if (upperMethod === 'PATCH' && normalized === `${API}/settings`) {
+      return isPersonalSettingsPatchOnly(options?.settingsBody);
+    }
+    return false;
   }
   return false;
 }
@@ -219,6 +256,16 @@ export async function checkPgHealth(
     settled = true;
     if (timer) clearTimeout(timer);
   }
+}
+
+export async function handleCloudReadyRequest(input: {
+  pool: PgPool;
+  logger: CloudLogger;
+  draining: boolean;
+}): Promise<{ body: { ok: boolean }; status: 200 | 503 }> {
+  if (input.draining) return { body: { ok: false }, status: 503 };
+  const ok = await checkPgHealth(input.pool, input.logger);
+  return { body: { ok }, status: ok ? 200 : 503 };
 }
 
 export async function handleCloudHealthRequest(input: {
@@ -302,6 +349,7 @@ export function createPgTenantSettingsAdapter(
   pool: PgPool,
   userId: string,
   workspaceId: string,
+  adapterOptions?: { role?: CloudWorkspaceRole },
 ): CloudTenantSettingsAdapter {
   const loadRows = async () => {
     const [uRes, wRes] = await Promise.all([
@@ -350,15 +398,28 @@ export function createPgTenantSettingsAdapter(
       patch: Partial<UserSettingsConfig> & { usageOnly?: boolean },
       options?: { uiPreferenceSource?: UiPreferenceWriteSource },
     ) {
+      const patchModels = mergeDefaultModels(patch);
+      const hasWorkspacePatch = Object.keys(patchModels).length > 0;
+      if (adapterOptions?.role === 'viewer' && Object.keys(patch).some((key) => !UI_PREFERENCE_KEY_SET.has(key))) {
+        throw Object.assign(new Error('Insufficient workspace role for workspace settings'), {
+          status: 403,
+          code: 'role_forbidden',
+        });
+      }
       return withTransaction(pool, async (client) => {
         const uRes = await client.query<{ settings_json: unknown }>(
           'SELECT settings_json FROM users WHERE id = $1 FOR UPDATE',
           [userId],
         );
-        const wRes = await client.query<{ default_models_json: unknown }>(
-          'SELECT default_models_json FROM workspaces WHERE id = $1 FOR UPDATE',
-          [workspaceId],
-        );
+        const wRes = hasWorkspacePatch
+          ? await client.query<{ default_models_json: unknown }>(
+              'SELECT default_models_json FROM workspaces WHERE id = $1 FOR UPDATE',
+              [workspaceId],
+            )
+          : await client.query<{ default_models_json: unknown }>(
+              'SELECT default_models_json FROM workspaces WHERE id = $1 LIMIT 1',
+              [workspaceId],
+            );
         if (uRes.rowCount === 0 || wRes.rowCount === 0) {
           throw new Error('Tenant settings record not found');
         }
@@ -380,18 +441,20 @@ export function createPgTenantSettingsAdapter(
           [userId, JSON.stringify(nextUserPrefs)],
         );
         const currentModels = mergeDefaultModels(wRes.rows[0]?.default_models_json);
-        const patchModels = mergeDefaultModels(patch);
-        const nextModels: Partial<UserSettingsConfig> = {
-          ...currentModels,
-          ...patchModels,
-          ...((currentModels.defaultModels || patchModels.defaultModels)
-            ? { defaultModels: { ...currentModels.defaultModels, ...patchModels.defaultModels } }
-            : {}),
-        };
-        await client.query(
-          'UPDATE workspaces SET default_models_json = $2::jsonb WHERE id = $1',
-          [workspaceId, JSON.stringify(nextModels)],
-        );
+        let nextModels: Partial<UserSettingsConfig> = currentModels;
+        if (hasWorkspacePatch) {
+          nextModels = {
+            ...currentModels,
+            ...patchModels,
+            ...((currentModels.defaultModels || patchModels.defaultModels)
+              ? { defaultModels: { ...currentModels.defaultModels, ...patchModels.defaultModels } }
+              : {}),
+          };
+          await client.query(
+            'UPDATE workspaces SET default_models_json = $2::jsonb WHERE id = $1',
+            [workspaceId, JSON.stringify(nextModels)],
+          );
+        }
         return toSettings(nextUserPrefs, nextModels);
       });
     },

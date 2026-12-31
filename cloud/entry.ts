@@ -24,7 +24,9 @@ import { createCloudLogger, type CloudLogger } from './logger.ts';
 import { safeNextPath } from './auth/pages.ts';
 import {
   CloudAuthService,
+  pruneAuthTables,
   readSessionTokenFromCookie,
+  verifyCloudSessionActive,
   verifyCsrfToken,
   type CloudAuthSession,
 } from './auth/service.ts';
@@ -52,17 +54,31 @@ import {
   createPgTenantSettingsAdapter,
   evaluateCloudRoute,
   handleCloudHealthRequest,
+  handleCloudReadyRequest,
   isRoleAllowedForRoute,
   rejectsProjectRootDir,
 } from './route-policy.ts';
 import { PooledSubKeyProvisioner } from './keys/pool.ts';
-import { renderCloudMetrics, verifyBearerAdminToken } from './metrics.ts';
+import {
+  normalizeMetricRoute,
+  recordHttpRequest,
+  renderCloudMetrics,
+  requestIdStorage,
+  sanitizeIncomingRequestId,
+  stopEventLoopMonitor,
+  verifyBearerAdminToken,
+} from './metrics.ts';
 import { handleCloudWorkspaceRoute } from './workspaces/service.ts';
 import { isModelPriced } from './billing/quote.ts';
 import { createCloudBillingHook } from './billing/gateway-hook.ts';
 import { QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
-import { createProjectHooksCache, PgWorkspaceRegistry, startProjectDeletionReaper } from './storage/workspace-registry.ts';
+import {
+  createProjectHooksCache,
+  PgWorkspaceRegistry,
+  startPeriodicMaintenanceLoops,
+  startProjectDeletionReaper,
+} from './storage/workspace-registry.ts';
 import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,6 +105,11 @@ export interface CloudGatewayDeps {
   webDistDir?: string;
   orphanRecoveryIntervalMs?: number;
   projectDeletionReapIntervalMs?: number;
+  staleUploadReapIntervalMs?: number;
+  cacheEvictIntervalMs?: number;
+  retiredS3ReapIntervalMs?: number;
+  authPruneIntervalMs?: number;
+  retiredS3RetentionSec?: number;
 }
 
 export interface CloudGatewayHandle {
@@ -273,7 +294,7 @@ export async function createCloudGateway(
       },
       updateUserSettings: async (patch, options) => {
         const ctx = requireTenant();
-        return createPgTenantSettingsAdapter(pool, ctx.userId, ctx.workspaceId).updateUserSettings(patch, options);
+        return createPgTenantSettingsAdapter(pool, ctx.userId, ctx.workspaceId, { role: ctx.session.role }).updateUserSettings(patch, options);
       },
     },
     tenantCredentialHook: async () => {
@@ -319,6 +340,10 @@ export async function createCloudGateway(
     scheduler,
     uploadLimiter: new BoundedUploadLimiter(),
     healthDetails: () => ({}),
+    verifyActiveSession: async (req) => {
+      const ctx = reqContextMap.get(req);
+      return ctx ? verifyCloudSessionActive(pool, ctx.session.sessionId) : false;
+    },
   };
 
   const coreHandle = await createCoreServer({
@@ -422,6 +447,18 @@ export async function createCloudGateway(
   const deletionReaper = await startProjectDeletionReaper(registry, {
     logger, isDraining: () => draining, intervalMs: deps.projectDeletionReapIntervalMs,
   });
+  const maintenanceLoops = startPeriodicMaintenanceLoops({
+    pool, s3, logger, isDraining: () => draining,
+    baseProjectsRoot: config.projectsDir,
+    localCacheMaxBytes: config.localCacheMaxGb * 1024 * 1024 * 1024,
+    evictionEnabled: () => config.cloudEvict,
+    getCachedHooks, pruneAuthTables,
+    staleUploadReapIntervalMs: deps.staleUploadReapIntervalMs,
+    cacheEvictIntervalMs: deps.cacheEvictIntervalMs,
+    retiredS3ReapIntervalMs: deps.retiredS3ReapIntervalMs,
+    authPruneIntervalMs: deps.authPruneIntervalMs,
+    retiredS3RetentionSec: deps.retiredS3RetentionSec,
+  });
 
   const outerApp = new Hono();
   const outerServer = createHttpServer(getRequestListener(outerApp.fetch));
@@ -440,18 +477,19 @@ export async function createCloudGateway(
   };
 
   outerApp.use('*', async (c, next) => {
-    const reqId = randomUUID();
+    const reqId = sanitizeIncomingRequestId(c.req.raw.headers.get('x-request-id')) ?? randomUUID();
     const startedAt = Date.now();
-    await next();
-    const ctx = reqContextMap.get(c.req.raw);
-    logger.info({
-      event: 'HTTP_REQUEST',
-      reqId,
-      wsId: ctx?.workspaceId,
-      userId: ctx?.userId,
-      status: c.res.status,
-      latencyMs: Date.now() - startedAt,
+    await requestIdStorage.run(reqId, async () => {
+      await next();
+      const resHeaders = new Headers(c.res.headers);
+      resHeaders.set('X-Request-Id', reqId);
+      c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers: resHeaders });
     });
+    const latencyMs = Date.now() - startedAt;
+    const ctx = reqContextMap.get(c.req.raw);
+    const routePattern = normalizeMetricRoute(new URL(c.req.raw.url).pathname);
+    recordHttpRequest(routePattern, c.req.method, c.res.status, latencyMs);
+    logger.info({ event: 'HTTP_REQUEST', reqId, wsId: ctx?.workspaceId, userId: ctx?.userId, status: c.res.status, latencyMs });
   });
 
   const handleAuthorizedCore = async (c: Context, session: CloudAuthSession, pathname: string): Promise<Response> => {
@@ -463,7 +501,13 @@ export async function createCloudGateway(
         return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
       }
     }
-    if (!isRoleAllowedForRoute(session.role, c.req.method, pathname)) {
+    if (session.role === 'viewer' && c.req.method.toUpperCase() === 'PATCH' && pathname === `${API}/settings`) {
+      const checked = await readBoundedProjectCreateJson(c.req.raw);
+      if (checked.tooLarge) return c.json({ error: 'Payload too large', code: 'payload_too_large' }, 413, { 'Cache-Control': 'no-store' });
+      if (!isRoleAllowedForRoute(session.role, c.req.method, pathname, { settingsBody: checked.body })) {
+        return c.json({ error: 'Insufficient workspace role for this operation', code: 'role_forbidden' }, 403, { 'Cache-Control': 'no-store' });
+      }
+    } else if (!isRoleAllowedForRoute(session.role, c.req.method, pathname)) {
       return c.json({ error: 'Insufficient workspace role for this operation', code: 'role_forbidden' }, 403, { 'Cache-Control': 'no-store' });
     }
     if (
@@ -530,6 +574,11 @@ export async function createCloudGateway(
       }
       const rawToken = readSessionTokenFromCookie(c.req.raw.headers.get('cookie'), config.publicOrigin);
       if (decision.handler === 'health') {
+        if (pathname === `${API}/health/live`) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+        if (pathname === `${API}/health/ready`) {
+          const ready = await handleCloudReadyRequest({ pool, logger, draining });
+          return c.json(ready.body, ready.status, { 'Cache-Control': 'no-store' });
+        }
         const health = await handleCloudHealthRequest({
           pool, logger, draining, hasCookieToken: Boolean(rawToken),
           resolveAuthenticated: async () => Boolean(await authService.getSessionByToken(rawToken)),
@@ -660,7 +709,8 @@ export async function createCloudGateway(
 
   const close = () => (closePromise ??= (async () => {
     draining = true;
-    const stopLoops = Promise.all([orphanRecovery.stop(), deletionReaper.stop()]);
+    const stopLoops = Promise.all([orphanRecovery.stop(), deletionReaper.stop(), maintenanceLoops.stop()]);
+    stopEventLoopMonitor();
     shutdownAbort.abort();
     for (const set of activeSseBySession.values()) {
       for (const ctrl of Array.from(set)) ctrl.abort();

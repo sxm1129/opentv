@@ -1,11 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { CloudAuthService, hashInviteCode } from './auth/service.ts';
+import { CloudAuthService, hashInviteCode, normalizeEmail } from './auth/service.ts';
 import { decimalCnyToMicroCeil } from './billing/quote.ts';
 import { QuotaLedger } from './billing/ledger.ts';
 import { type CloudEnv, loadCloudConfig, parseMasterKeyRing } from './config.ts';
-import { createPgPool, migrateDatabase, withTransaction } from './db.ts';
+import { createPgPool, migrateDatabase, withTransaction, type Queryable } from './db.ts';
 import { PooledSubKeyProvisioner } from './keys/pool.ts';
+import { getCurrentRequestId } from './metrics.ts';
 import { PgJobScheduler } from './queue/pg-job-scheduler.ts';
 import { S3Client } from './storage/s3-client.ts';
 
@@ -21,12 +22,64 @@ function requireFlag(args: readonly string[], name: string): string {
   return value;
 }
 
+function parseSignedDecimalCnyToMicro(raw: string): bigint {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('Invalid CNY delta');
+  const negative = trimmed.startsWith('-');
+  const unsigned = negative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+  // Use ceil on magnitude so negative adjustments subtract at least the specified amount.
+  const mag = decimalCnyToMicroCeil(unsigned);
+  if (mag === 0n) throw new Error('--delta-cny must be non-zero');
+  return negative ? -mag : mag;
+}
+
+function parsePositiveIntFlag(raw: string, flag: string): number {
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${flag} must be a positive integer`);
+  }
+  return parsed;
+}
+
+function parseNonNegBigIntFlag(raw: string, flag: string): bigint {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) throw new Error(`${flag} must be a non-negative integer`);
+  return BigInt(trimmed);
+}
+
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+const NOTIFY_SESSION_BATCH_SIZE = 200;
+
+async function writeAuditLog(
+  db: Queryable,
+  entry: {
+    operatorId: string;
+    action: string;
+    targetType: string;
+    targetId?: string | null;
+    payload?: Record<string, unknown>;
+    requestId: string;
+  },
+): Promise<void> {
+  await db.query(
+    `INSERT INTO admin_audit_logs (operator_id, action, target_type, target_id, payload_json, request_id)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+    [
+      entry.operatorId,
+      entry.action,
+      entry.targetType,
+      entry.targetId ?? null,
+      JSON.stringify(entry.payload ?? {}),
+      entry.requestId,
+    ],
+  );
 }
 
 export interface CliResult {
@@ -41,6 +94,8 @@ export async function runAdminCli(
 ): Promise<CliResult> {
   const group = args[0];
   const action = args[1];
+  const operatorId = env.OPENTV_ADMIN_OPERATOR?.trim() || 'cli';
+  const requestId = getCurrentRequestId() ?? randomUUID();
   const databaseUrl = env.DATABASE_URL?.trim();
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   const pool = createPgPool(databaseUrl, 4);
@@ -75,14 +130,43 @@ export async function runAdminCli(
         }
         const raw = stdinText ?? (await readStdin());
         const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        return { exitCode: 0, output: JSON.stringify(await keys.importKeys(lines)) };
+        const res = await keys.importKeys(lines);
+        await writeAuditLog(pool, {
+          operatorId, action: 'keys.import', targetType: 'maas_sub_key', targetId: 'batch',
+          payload: { imported: res.imported, skippedDuplicates: res.skippedDuplicates }, requestId,
+        });
+        return { exitCode: 0, output: JSON.stringify(res) };
       }
       if (action === 'stats') {
         return { exitCode: 0, output: JSON.stringify(await keys.stats()) };
       }
       if (action === 'rotate') {
         const wsId = requireFlag(args, '--workspace');
-        return { exitCode: 0, output: JSON.stringify(await keys.rotate(wsId)) };
+        const res = await keys.rotate(wsId);
+        await writeAuditLog(pool, {
+          operatorId, action: 'keys.rotate', targetType: 'workspace', targetId: wsId,
+          payload: { oldKeyId: res.oldKeyId, newKeyId: res.newKey.id }, requestId,
+        });
+        return { exitCode: 0, output: JSON.stringify(res) };
+      }
+      if (action === 'disable') {
+        const keyId = requireFlag(args, '--key-id');
+        const reason = readFlag(args, '--reason')?.trim();
+        const disabled = await keys.disable(keyId, reason);
+        if (!disabled) return { exitCode: 1, output: JSON.stringify({ error: 'Key not found' }) };
+        await writeAuditLog(pool, {
+          operatorId, action: 'keys.disable', targetType: 'maas_sub_key', targetId: keyId,
+          payload: { reason: reason ?? null }, requestId,
+        });
+        return { exitCode: 0, output: JSON.stringify({ keyId, status: 'disabled' }) };
+      }
+      if (action === 'reencrypt') {
+        const reencrypted = await keys.reencryptAll(ring);
+        await writeAuditLog(pool, {
+          operatorId, action: 'keys.reencrypt', targetType: 'maas_sub_key', targetId: 'all',
+          payload: { targetKeyVersion: ring.currentVersion, reencrypted }, requestId,
+        });
+        return { exitCode: 0, output: JSON.stringify({ targetKeyVersion: ring.currentVersion, reencrypted }) };
       }
     }
 
@@ -106,6 +190,10 @@ export async function runAdminCli(
             );
             codes.push(code);
           }
+          await writeAuditLog(client, {
+            operatorId, action: 'invites.create', targetType: 'invite_code', targetId: 'batch',
+            payload: { count, grantMicro: grantMicro.toString(), dailyMicro: dailyMicro.toString(), note }, requestId,
+          });
           return codes;
         });
         return { exitCode: 0, output: JSON.stringify({ created }) };
@@ -134,10 +222,16 @@ export async function runAdminCli(
         if (matches.rows.length > 1) {
           return { exitCode: 1, output: JSON.stringify({ error: 'Ambiguous invite hint prefix', matches: matches.rows.length }) };
         }
-        await pool.query(
-          'UPDATE invite_codes SET revoked_at = now() WHERE code_sha256 = $1 AND revoked_at IS NULL',
-          [matches.rows[0].code_sha256],
-        );
+        await withTransaction(pool, async (client) => {
+          await client.query(
+            'UPDATE invite_codes SET revoked_at = now() WHERE code_sha256 = $1 AND revoked_at IS NULL',
+            [matches.rows[0].code_sha256],
+          );
+          await writeAuditLog(client, {
+            operatorId, action: 'invites.revoke', targetType: 'invite_code', targetId: matches.rows[0].code_hint,
+            payload: { codeId: matches.rows[0].code_sha256.slice(0, 12) }, requestId,
+          });
+        });
         return { exitCode: 0, output: JSON.stringify({ revoked: matches.rows[0].code_hint }) };
       }
     }
@@ -150,6 +244,27 @@ export async function runAdminCli(
         const opId = requireFlag(args, '--op-id');
         const reason = readFlag(args, '--reason') ?? 'admin_grant';
         const res = await ledger.grant({ workspaceId: wsId, amountMicro, idempotencyKey: `admin-grant:${wsId}:${opId}`, reason });
+        await writeAuditLog(pool, {
+          operatorId, action: 'quotas.grant', targetType: 'workspace_quota', targetId: wsId,
+          payload: { opId, amountMicro: amountMicro.toString(), applied: res.applied, balanceAfterMicro: res.balanceAfterMicro, reason },
+          requestId,
+        });
+        return { exitCode: 0, output: JSON.stringify(res) };
+      }
+      if (action === 'adjust') {
+        const wsId = requireFlag(args, '--workspace');
+        const deltaMicro = parseSignedDecimalCnyToMicro(requireFlag(args, '--delta-cny'));
+        const opId = requireFlag(args, '--op-id');
+        const reason = readFlag(args, '--reason') ?? 'admin_adjust';
+        const res = await ledger.grant({
+          workspaceId: wsId, amountMicro: deltaMicro,
+          idempotencyKey: `admin-adjust:${wsId}:${opId}`, entryType: 'ADJUST', reason,
+        });
+        await writeAuditLog(pool, {
+          operatorId, action: 'quotas.adjust', targetType: 'workspace_quota', targetId: wsId,
+          payload: { opId, deltaMicro: deltaMicro.toString(), applied: res.applied, balanceAfterMicro: res.balanceAfterMicro, reason },
+          requestId,
+        });
         return { exitCode: 0, output: JSON.stringify(res) };
       }
       if (action === 'ledger') {
@@ -164,6 +279,152 @@ export async function runAdminCli(
         }
         const ok = reports.every((r) => r.ok);
         return { exitCode: ok ? 0 : 1, output: JSON.stringify({ ok, reports }) };
+      }
+    }
+
+    if (group === 'workspaces') {
+      if (action === 'freeze') {
+        const wsId = requireFlag(args, '--workspace');
+        const reason = readFlag(args, '--reason')?.trim() ?? null;
+        const result = await withTransaction(pool, async (client) => {
+          const upd = await client.query<{ id: string }>(
+            `UPDATE workspaces SET status = 'frozen' WHERE id = $1 RETURNING id`,
+            [wsId],
+          );
+          if (upd.rowCount !== 1) return undefined;
+          const del = await client.query<{ id: string }>(
+            `DELETE FROM sessions WHERE active_ws_id = $1 RETURNING id`,
+            [wsId],
+          );
+          const sessionIds = del.rows.map((r) => r.id);
+          for (let i = 0; i < sessionIds.length; i += NOTIFY_SESSION_BATCH_SIZE) {
+            await client.query(
+              'SELECT pg_notify($1, $2)',
+              ['cloud_session_revoked', JSON.stringify({ workspaceId: wsId, sessionIds: sessionIds.slice(i, i + NOTIFY_SESSION_BATCH_SIZE) })],
+            );
+          }
+          await writeAuditLog(client, {
+            operatorId, action: 'workspaces.freeze', targetType: 'workspace', targetId: wsId,
+            payload: { reason, revokedSessions: sessionIds.length }, requestId,
+          });
+          return { workspaceId: wsId, status: 'frozen', revokedSessions: sessionIds.length };
+        });
+        if (!result) return { exitCode: 1, output: JSON.stringify({ error: 'Workspace not found' }) };
+        return { exitCode: 0, output: JSON.stringify(result) };
+      }
+      if (action === 'unfreeze') {
+        const wsId = requireFlag(args, '--workspace');
+        const reason = readFlag(args, '--reason')?.trim() ?? null;
+        const result = await withTransaction(pool, async (client) => {
+          const upd = await client.query<{ id: string }>(
+            `UPDATE workspaces SET status = 'active' WHERE id = $1 RETURNING id`,
+            [wsId],
+          );
+          if (upd.rowCount !== 1) return undefined;
+          await writeAuditLog(client, {
+            operatorId, action: 'workspaces.unfreeze', targetType: 'workspace', targetId: wsId,
+            payload: { reason }, requestId,
+          });
+          return { workspaceId: wsId, status: 'active' };
+        });
+        if (!result) return { exitCode: 1, output: JSON.stringify({ error: 'Workspace not found' }) };
+        return { exitCode: 0, output: JSON.stringify(result) };
+      }
+      if (action === 'limits') {
+        const wsId = requireFlag(args, '--workspace');
+        const maxConcurrentRaw = readFlag(args, '--max-concurrent');
+        const maxFfmpegRaw = readFlag(args, '--max-ffmpeg-slots');
+        const storageLimitRaw = readFlag(args, '--storage-limit-bytes');
+        const dailyCnyRaw = readFlag(args, '--daily-cny');
+        if (!maxConcurrentRaw && !maxFfmpegRaw && !storageLimitRaw && !dailyCnyRaw) {
+          throw new Error('At least one limit flag is required');
+        }
+        const maxConcurrent = maxConcurrentRaw ? parsePositiveIntFlag(maxConcurrentRaw, '--max-concurrent') : undefined;
+        const maxFfmpegSlots = maxFfmpegRaw ? parsePositiveIntFlag(maxFfmpegRaw, '--max-ffmpeg-slots') : undefined;
+        const storageLimitBytes = storageLimitRaw ? parseNonNegBigIntFlag(storageLimitRaw, '--storage-limit-bytes') : undefined;
+        const dailyLimitMicro = dailyCnyRaw ? decimalCnyToMicroCeil(dailyCnyRaw) : undefined;
+        const updated = await withTransaction(pool, async (client) => {
+          const exists = await client.query<{ id: string }>('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [wsId]);
+          if (exists.rowCount !== 1) return undefined;
+          const sets: string[] = [];
+          const vals: unknown[] = [wsId];
+          const auditPayload: Record<string, unknown> = {};
+          if (maxConcurrent !== undefined) { vals.push(maxConcurrent); sets.push(`max_concurrent = $${vals.length}`); auditPayload.maxConcurrent = maxConcurrent; }
+          if (maxFfmpegSlots !== undefined) { vals.push(maxFfmpegSlots); sets.push(`max_ffmpeg_slots = $${vals.length}`); auditPayload.maxFfmpegSlots = maxFfmpegSlots; }
+          if (storageLimitBytes !== undefined) { vals.push(storageLimitBytes.toString()); sets.push(`storage_limit_bytes = $${vals.length}`); auditPayload.storageLimitBytes = storageLimitBytes.toString(); }
+          if (sets.length > 0) {
+            await client.query(`UPDATE workspaces SET ${sets.join(', ')} WHERE id = $1`, vals);
+          }
+          if (dailyLimitMicro !== undefined) {
+            const qUpd = await client.query(
+              `UPDATE workspace_quotas SET daily_limit_micro = $2, updated_at = now() WHERE workspace_id = $1`,
+              [wsId, dailyLimitMicro.toString()],
+            );
+            if (qUpd.rowCount !== 1) throw new Error('Workspace quota record not found');
+            auditPayload.dailyLimitMicro = dailyLimitMicro.toString();
+          }
+          await writeAuditLog(client, {
+            operatorId, action: 'workspaces.limits', targetType: 'workspace', targetId: wsId,
+            payload: auditPayload, requestId,
+          });
+          return { workspaceId: wsId, ...auditPayload };
+        });
+        if (!updated) return { exitCode: 1, output: JSON.stringify({ error: 'Workspace not found' }) };
+        return { exitCode: 0, output: JSON.stringify(updated) };
+      }
+    }
+
+    if (group === 'storage') {
+      if (action === 'audit') {
+        const wsFilter = readFlag(args, '--workspace')?.trim();
+        const wsParams = wsFilter ? [wsFilter] : [];
+        const wsClause = wsFilter ? 'AND p.workspace_id = $1' : '';
+        const wsClauseOnly = wsFilter ? 'WHERE w.id = $1' : '';
+        const avClause = wsFilter ? 'AND workspace_id = $1' : '';
+        const [projRes, wsRes, retiredRes, staleRes] = await Promise.all([
+          pool.query<{ workspace_id: string; project_id: string; indexed_bytes: string; live_bytes: string }>(
+            `SELECT p.workspace_id, p.project_id, p.storage_bytes::text AS indexed_bytes,
+                    COALESCE(sum(a.size_bytes), 0)::text AS live_bytes
+             FROM projects_index p
+             LEFT JOIN asset_versions a
+               ON a.workspace_id = p.workspace_id AND a.project_id = p.project_id AND a.state = 'live'
+             WHERE p.deleted_at IS NULL ${wsClause}
+             GROUP BY p.workspace_id, p.project_id, p.storage_bytes
+             HAVING p.storage_bytes <> COALESCE(sum(a.size_bytes), 0)`,
+            wsParams,
+          ),
+          pool.query<{ workspace_id: string; reserved_bytes: string; pending_bytes: string }>(
+            `SELECT w.id AS workspace_id, w.storage_reserved_bytes::text AS reserved_bytes,
+                    COALESCE(sum(a.size_bytes), 0)::text AS pending_bytes
+             FROM workspaces w
+             LEFT JOIN asset_versions a
+               ON a.workspace_id = w.id AND a.state IN ('staged', 'uploaded')
+             ${wsClauseOnly}
+             GROUP BY w.id, w.storage_reserved_bytes
+             HAVING w.storage_reserved_bytes <> COALESCE(sum(a.size_bytes), 0)`,
+            wsParams,
+          ),
+          pool.query<{ count: string }>(
+            `SELECT count(*)::text AS count FROM asset_versions WHERE state = 'retired' ${avClause}`,
+            wsParams,
+          ),
+          pool.query<{ count: string }>(
+            `SELECT count(*)::text AS count FROM asset_versions
+             WHERE state IN ('staged', 'uploaded') AND updated_at < now() - interval '1 hour' ${avClause}`,
+            wsParams,
+          ),
+        ]);
+        const ok = projRes.rows.length === 0 && wsRes.rows.length === 0;
+        return {
+          exitCode: ok ? 0 : 1,
+          output: JSON.stringify({
+            ok,
+            projectMismatches: projRes.rows,
+            workspaceReservationMismatches: wsRes.rows,
+            retiredPendingGc: Number(retiredRes.rows[0]?.count ?? '0'),
+            stalePendingUploads: Number(staleRes.rows[0]?.count ?? '0'),
+          }),
+        };
       }
     }
 
@@ -184,6 +445,28 @@ export async function runAdminCli(
           sendEmail: async () => { throw new Error('SMTP not configured in admin CLI'); },
         });
         const res = await auth.suspendUser(email);
+        if (!res) return { exitCode: 1, output: JSON.stringify({ error: 'User not found' }) };
+        await writeAuditLog(pool, {
+          operatorId, action: 'users.suspend', targetType: 'user', targetId: res.userId,
+          payload: { revokedSessions: res.revokedSessions }, requestId,
+        });
+        return { exitCode: 0, output: JSON.stringify(res) };
+      }
+      if (action === 'unsuspend') {
+        const normalized = normalizeEmail(requireFlag(args, '--email'));
+        const res = await withTransaction(pool, async (client) => {
+          const upd = await client.query<{ id: string; status: string }>(
+            `UPDATE users SET status = 'active' WHERE email = $1 RETURNING id, status`,
+            [normalized],
+          );
+          const row = upd.rows[0];
+          if (!row) return undefined;
+          await writeAuditLog(client, {
+            operatorId, action: 'users.unsuspend', targetType: 'user', targetId: row.id,
+            payload: { status: row.status }, requestId,
+          });
+          return { userId: row.id, status: row.status };
+        });
         if (!res) return { exitCode: 1, output: JSON.stringify({ error: 'User not found' }) };
         return { exitCode: 0, output: JSON.stringify(res) };
       }
@@ -253,16 +536,22 @@ export async function runAdminCli(
             [wsId, opId, jobStatus],
           );
         }
+        await writeAuditLog(pool, {
+          operatorId, action: 'jobs.reconcile', targetType: 'charge_operation', targetId: `${wsId}:${opId}`,
+          payload: { outcome, evidence, jobStatus: jobStatus ?? null }, requestId,
+        });
         return { exitCode: 0, output: JSON.stringify(result) };
       }
     }
 
-    const knownGroups = new Set(['migrate', 'smoke-s3-cors', 'keys', 'invites', 'quotas', 'users', 'jobs']);
+    const knownGroups = new Set(['migrate', 'smoke-s3-cors', 'keys', 'invites', 'quotas', 'workspaces', 'storage', 'users', 'jobs']);
     const knownActions: Readonly<Record<string, ReadonlySet<string>>> = {
-      keys: new Set(['import', 'stats', 'rotate']),
+      keys: new Set(['import', 'stats', 'rotate', 'disable', 'reencrypt']),
       invites: new Set(['create', 'list', 'revoke']),
-      quotas: new Set(['grant', 'ledger', 'audit']),
-      users: new Set(['list', 'suspend']),
+      quotas: new Set(['grant', 'adjust', 'ledger', 'audit']),
+      workspaces: new Set(['freeze', 'unfreeze', 'limits']),
+      storage: new Set(['audit']),
+      users: new Set(['list', 'suspend', 'unsuspend']),
       jobs: new Set(['list', 'recover-orphans', 'reconcile']),
     };
     const safeGroup = group && knownGroups.has(group) ? group : undefined;

@@ -744,3 +744,53 @@ export class CloudAuthService {
     });
   }
 }
+
+export async function verifyCloudSessionActive(pool: PgPool, sessionId: string): Promise<boolean> {
+  if (!sessionId) return false;
+  const res = await pool.query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       JOIN workspaces w ON w.id = s.active_ws_id
+       JOIN workspace_members m ON m.workspace_id = s.active_ws_id AND m.user_id = s.user_id
+       WHERE s.id = $1
+         AND s.expires_at > now()
+         AND u.status = 'active'
+         AND w.status = 'active'
+     ) AS ok`,
+    [sessionId],
+  );
+  return Boolean(res.rows[0]?.ok);
+}
+
+export async function pruneAuthTables(
+  pool: PgPool,
+  options: { now?: Date; verificationMaxAgeSec?: number; loginAttemptMaxAgeSec?: number } = {},
+): Promise<{ sessionsDeleted: number; verificationsDeleted: number; loginAttemptsDeleted: number }> {
+  const nowIso = (options.now ?? new Date()).toISOString();
+  // Preserve at least 1h of email_verifications history so OTP IP hourly rate limits stay intact.
+  const verificationMaxAgeSec = Math.max(3600, Math.trunc(options.verificationMaxAgeSec ?? 3600));
+  // Preserve active lockouts and 24h of recent login attempt history.
+  const loginAttemptMaxAgeSec = Math.max(3600, Math.trunc(options.loginAttemptMaxAgeSec ?? 24 * 3600));
+  const [sessionsRes, verifRes, attemptsRes] = await Promise.all([
+    pool.query(`DELETE FROM sessions WHERE expires_at <= $1::timestamptz`, [nowIso]),
+    pool.query(
+      `DELETE FROM email_verifications
+       WHERE expires_at <= $1::timestamptz
+         AND created_at < $1::timestamptz - ($2::int * interval '1 second')`,
+      [nowIso, verificationMaxAgeSec],
+    ),
+    pool.query(
+      `DELETE FROM auth_login_attempts
+       WHERE (locked_until IS NULL OR locked_until <= $1::timestamptz)
+         AND updated_at < $1::timestamptz - ($2::int * interval '1 second')`,
+      [nowIso, loginAttemptMaxAgeSec],
+    ),
+  ]);
+  return {
+    sessionsDeleted: sessionsRes.rowCount ?? 0,
+    verificationsDeleted: verifRes.rowCount ?? 0,
+    loginAttemptsDeleted: attemptsRes.rowCount ?? 0,
+  };
+}

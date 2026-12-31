@@ -549,13 +549,18 @@ export class PgS3AssetStorage implements CloudAssetStorageAdapter {
     return stale.rows.length;
   }
 
-  async evictStaleCache(projectRootDir: string, projectId: string, maxBytes: number): Promise<{ evicted: number; freedBytes: number }> {
-    if (!this.evictionEnabled()) return { evicted: 0, freedBytes: 0 };
+  isAssetPinned(projectId: string, rel: string): boolean {
+    return (this.activeReaders.get(this.pinKey(projectId, rel)) ?? 0) > 0;
+  }
+
+  async collectCacheCandidates(
+    projectRootDir: string,
+    projectId: string,
+  ): Promise<{ totalBytes: number; candidates: Array<{ projectId: string; rel: string; absPath: string; sizeBytes: number; atimeMs: number }> }> {
     const liveList = await this.listLiveAssets(projectId);
     const liveSet = new Set(liveList.map((e) => e.rel));
-    const candidates: Array<{ rel: string; absPath: string; sizeBytes: number; atimeMs: number }> = [];
+    const candidates: Array<{ projectId: string; rel: string; absPath: string; sizeBytes: number; atimeMs: number }> = [];
     let totalBytes = 0;
-
     const walk = async (dir: string, relPrefix: string) => {
       // fail-open: missing cache subdirectory means nothing cached there to evict.
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -570,29 +575,126 @@ export class PgS3AssetStorage implements CloudAssetStorageAdapter {
         }
         if (NEVER_EVICT_FILES.has(entry.name) || entry.name.endsWith('.canvas.json')) continue;
         if (!liveSet.has(rel)) continue;
-        if ((this.activeReaders.get(this.pinKey(projectId, rel)) ?? 0) > 0) continue;
+        if (this.isAssetPinned(projectId, rel)) continue;
         // fail-open: skip files concurrently removed during LRU scan.
         const info = await stat(abs).catch(() => null);
         if (!info || !info.isFile()) continue;
         totalBytes += info.size;
         if (info.size >= REDIRECT_MIN_BYTES) {
-          candidates.push({ rel, absPath: abs, sizeBytes: info.size, atimeMs: info.atimeMs });
+          candidates.push({ projectId, rel, absPath: abs, sizeBytes: info.size, atimeMs: info.atimeMs });
         }
       }
     };
     await walk(path.join(projectRootDir, 'assets'), 'assets');
+    return { totalBytes, candidates };
+  }
+
+  async unlinkCacheCandidateIfUnpinned(projectId: string, rel: string, absPath: string): Promise<boolean> {
+    // Re-check active reader pin synchronously immediately before unlink to close TOCTOU window.
+    if (this.isAssetPinned(projectId, rel)) return false;
+    await rm(absPath, { force: true });
+    return true;
+  }
+
+  async evictStaleCache(projectRootDir: string, projectId: string, maxBytes: number): Promise<{ evicted: number; freedBytes: number }> {
+    if (!this.evictionEnabled()) return { evicted: 0, freedBytes: 0 };
+    const { totalBytes, candidates } = await this.collectCacheCandidates(projectRootDir, projectId);
     if (totalBytes <= maxBytes) return { evicted: 0, freedBytes: 0 };
     candidates.sort((a, b) => a.atimeMs - b.atimeMs);
     let evicted = 0;
     let freedBytes = 0;
     for (const c of candidates) {
       if (totalBytes - freedBytes <= maxBytes) break;
-      // Re-check active reader pin synchronously immediately before unlink to close TOCTOU window.
-      if ((this.activeReaders.get(this.pinKey(projectId, c.rel)) ?? 0) > 0) continue;
-      await rm(c.absPath, { force: true });
-      evicted += 1;
-      freedBytes += c.sizeBytes;
+      if (await this.unlinkCacheCandidateIfUnpinned(projectId, c.rel, c.absPath)) {
+        evicted += 1;
+        freedBytes += c.sizeBytes;
+      }
     }
     return { evicted, freedBytes };
   }
+}
+
+export const DEFAULT_RETIRED_RETENTION_SEC = 24 * 60 * 60;
+
+export async function reapAllStaleUploads(
+  pool: PgPool,
+  s3: S3Client,
+  opts: { maxAgeSec?: number; limit?: number; signal?: AbortSignal } = {},
+): Promise<{ retired: number; purged: number; failed: number }> {
+  const maxAgeSec = Math.max(60, Math.trunc(opts.maxAgeSec ?? 3600));
+  const limit = Math.max(1, Math.min(1000, Math.trunc(opts.limit ?? 200)));
+  const stale = await pool.query<{ workspace_id: string; project_id: string; rel: string; version_id: string; object_key: string }>(
+    `SELECT workspace_id, project_id, rel, version_id, object_key
+     FROM asset_versions
+     WHERE state IN ('staged', 'uploaded')
+       AND updated_at < now() - ($1::int * interval '1 second')
+     ORDER BY updated_at ASC
+     LIMIT $2`,
+    [maxAgeSec, limit],
+  );
+  const retiredKeys: string[] = [];
+  for (const row of stale.rows) {
+    const moved = await withTransaction(pool, async (client) => {
+      await client.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [row.workspace_id]);
+      const upd = await client.query<{ size_bytes: string }>(
+        `UPDATE asset_versions SET state = 'retired', updated_at = now()
+         WHERE workspace_id = $1 AND project_id = $2 AND rel = $3 AND version_id = $4 AND state IN ('staged', 'uploaded')
+         RETURNING size_bytes::text`,
+        [row.workspace_id, row.project_id, row.rel, row.version_id],
+      );
+      if (upd.rowCount === 1 && upd.rows[0]) {
+        await client.query(
+          `UPDATE workspaces SET storage_reserved_bytes = GREATEST(0, storage_reserved_bytes - $2) WHERE id = $1`,
+          [row.workspace_id, upd.rows[0].size_bytes],
+        );
+        return true;
+      }
+      return false;
+    });
+    if (moved) retiredKeys.push(row.object_key);
+  }
+  if (retiredKeys.length === 0) return { retired: 0, purged: 0, failed: 0 };
+  // Best-effort immediate batch delete; any failed keys remain 'retired' for reapRetiredS3Objects().
+  const delRes = await s3.deleteObjects(retiredKeys, opts.signal);
+  const failedKeys = new Set(delRes.errors.map((e) => e.key));
+  const purgedKeys = retiredKeys.filter((k) => !failedKeys.has(k));
+  if (purgedKeys.length > 0) {
+    await pool.query(
+      `UPDATE asset_versions SET state = 'purged', updated_at = now()
+       WHERE state = 'retired' AND object_key = ANY($1::text[])`,
+      [purgedKeys],
+    );
+  }
+  return { retired: retiredKeys.length, purged: purgedKeys.length, failed: failedKeys.size };
+}
+
+export async function reapRetiredS3Objects(
+  pool: PgPool,
+  s3: S3Client,
+  opts: { retentionSec?: number; limit?: number; signal?: AbortSignal } = {},
+): Promise<{ scanned: number; purged: number; failed: number }> {
+  const retentionSec = Math.max(0, Math.trunc(opts.retentionSec ?? DEFAULT_RETIRED_RETENTION_SEC));
+  const limit = Math.max(1, Math.min(1000, Math.trunc(opts.limit ?? 500)));
+  const rows = await pool.query<{ object_key: string }>(
+    `SELECT object_key
+     FROM asset_versions
+     WHERE state = 'retired'
+       AND updated_at < now() - ($1::int * interval '1 second')
+     ORDER BY updated_at ASC
+     LIMIT $2`,
+    [retentionSec, limit],
+  );
+  if (rows.rows.length === 0) return { scanned: 0, purged: 0, failed: 0 };
+  const keys = rows.rows.map((r) => r.object_key);
+  const delRes = await s3.deleteObjects(keys, opts.signal);
+  const failedKeys = new Set(delRes.errors.map((e) => e.key));
+  const purgedKeys = keys.filter((k) => !failedKeys.has(k));
+  if (purgedKeys.length > 0) {
+    await pool.query(
+      `UPDATE asset_versions SET state = 'purged', updated_at = now()
+       WHERE state = 'retired' AND object_key = ANY($1::text[])`,
+      [purgedKeys],
+    );
+  }
+  return { scanned: keys.length, purged: purgedKeys.length, failed: failedKeys.size };
 }

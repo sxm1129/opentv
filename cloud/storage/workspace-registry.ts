@@ -1,12 +1,17 @@
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { CloudProjectHooks } from '../../server/cloud-contracts.ts';
 import type { ProjectMetadata } from '../../shared/types.ts';
 import { type PgPool, withTransaction } from '../db.ts';
 import type { CloudLogger } from '../logger.ts';
-import { PgS3AssetStorage } from './asset-storage.ts';
+import { PgS3AssetStorage, reapAllStaleUploads, reapRetiredS3Objects } from './asset-storage.ts';
 import { S3Error, type S3Client } from './s3-client.ts';
 
 export const DEFAULT_PROJECT_DELETION_REAP_INTERVAL_MS = 60_000;
+export const DEFAULT_STALE_UPLOAD_REAP_INTERVAL_MS = 15 * 60_000;
+export const DEFAULT_CACHE_EVICT_INTERVAL_MS = 15 * 60_000;
+export const DEFAULT_RETIRED_S3_REAP_INTERVAL_MS = 15 * 60_000;
+export const DEFAULT_AUTH_PRUNE_INTERVAL_MS = 60 * 60_000;
 
 function assertSafeWorkspaceId(workspaceId: string): string {
   const clean = workspaceId.trim();
@@ -79,6 +84,19 @@ export class PgWorkspaceRegistry {
     return Boolean(set && set.has(projectId));
   }
 
+  async reserveProject(workspaceId: string, userId: string, projectId: string): Promise<void> {
+    const res = await this.pool.query<{ project_id: string }>(
+      `INSERT INTO projects_index (project_id, workspace_id, created_by, publication)
+       VALUES ($1, $2, $3, 'preparing')
+       ON CONFLICT (project_id) DO NOTHING
+       RETURNING project_id`,
+      [projectId, workspaceId, userId],
+    );
+    if (res.rowCount !== 1) {
+      throw Object.assign(new Error('Project ID already exists'), { code: 'EEXIST' });
+    }
+  }
+
   buildProjectHooks(workspaceId: string, userId: string): CloudProjectHooks {
     const assetStorage = new PgS3AssetStorage({
       pool: this.pool,
@@ -91,18 +109,7 @@ export class PgWorkspaceRegistry {
     return {
       managedProjectsRoot: (wsId) => this.managedProjectsRoot(wsId),
       listReadyProjectIds: () => this.refreshOwnedProjects(workspaceId),
-      onProjectReserved: async (projectId) => {
-        const res = await this.pool.query<{ project_id: string }>(
-          `INSERT INTO projects_index (project_id, workspace_id, created_by, publication)
-           VALUES ($1, $2, $3, 'preparing')
-           ON CONFLICT (project_id) DO NOTHING
-           RETURNING project_id`,
-          [projectId, workspaceId, userId],
-        );
-        if (res.rowCount !== 1) {
-          throw Object.assign(new Error('Project ID already exists'), { code: 'EEXIST' });
-        }
-      },
+      onProjectReserved: async (projectId) => this.reserveProject(workspaceId, userId, projectId),
       commitCreation: async (projectId: string, project: ProjectMetadata) => {
         await withTransaction(this.pool, async (client) => {
           const updated = await client.query(
@@ -230,26 +237,166 @@ export class PgWorkspaceRegistry {
 }
 
 export function createProjectHooksCache(
-  registry: Pick<PgWorkspaceRegistry, 'buildProjectHooks'>,
+  registry: Pick<PgWorkspaceRegistry, 'buildProjectHooks'> & Partial<Pick<PgWorkspaceRegistry, 'reserveProject'>>,
   maxEntries = 256,
 ): (workspaceId: string, userId: string) => CloudProjectHooks {
   const limit = Number.isFinite(maxEntries) && maxEntries > 0 ? Math.trunc(maxEntries) : 256;
   const cache = new Map<string, CloudProjectHooks>();
+  // Key by workspaceId so teammates share PgS3AssetStorage singleflight/pin maps.
   return (workspaceId: string, userId: string): CloudProjectHooks => {
-    const key = `${workspaceId}:${userId}`;
-    const existing = cache.get(key);
-    if (existing) {
-      cache.delete(key);
-      cache.set(key, existing);
-      return existing;
+    let hooks = cache.get(workspaceId);
+    if (hooks) {
+      cache.delete(workspaceId);
+      cache.set(workspaceId, hooks);
+    } else {
+      hooks = registry.buildProjectHooks(workspaceId, userId);
+      cache.set(workspaceId, hooks);
+      if (cache.size > limit) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
     }
-    const hooks = registry.buildProjectHooks(workspaceId, userId);
-    cache.set(key, hooks);
-    if (cache.size > limit) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
+    if (!hooks.onProjectReserved) return hooks;
+    return {
+      ...hooks,
+      onProjectReserved: (projectId: string, rootDir: string) => (
+        registry.reserveProject
+          ? registry.reserveProject(workspaceId, userId, projectId)
+          : registry.buildProjectHooks(workspaceId, userId).onProjectReserved!(projectId, rootDir)
+      ),
+    };
+  };
+}
+
+export async function evictGlobalStaleCache(input: {
+  baseProjectsRoot: string;
+  maxBytes: number;
+  getCachedHooks: (workspaceId: string, userId: string) => CloudProjectHooks;
+}): Promise<{ evicted: number; freedBytes: number }> {
+  const workspacesRoot = path.join(input.baseProjectsRoot, 'workspaces');
+  // fail-open: missing workspaces root means nothing cached on disk yet.
+  const wsEntries = await readdir(workspacesRoot, { withFileTypes: true }).catch(() => []);
+  let totalBytes = 0;
+  const allCandidates: Array<{
+    storage: PgS3AssetStorage;
+    projectId: string;
+    rel: string;
+    absPath: string;
+    sizeBytes: number;
+    atimeMs: number;
+  }> = [];
+  for (const wsEntry of wsEntries) {
+    if (!wsEntry.isDirectory() || wsEntry.name.startsWith('.')) continue;
+    const wsId = wsEntry.name;
+    const wsHooks = input.getCachedHooks(wsId, 'reaper');
+    const storage = wsHooks.assetStorage;
+    if (!(storage instanceof PgS3AssetStorage)) continue;
+    const wsDir = path.join(workspacesRoot, wsId);
+    // fail-open: skip workspace directory removed concurrently during scan.
+    const projEntries = await readdir(wsDir, { withFileTypes: true }).catch(() => []);
+    for (const projEntry of projEntries) {
+      if (!projEntry.isDirectory() || projEntry.name.startsWith('.')) continue;
+      const stats = await storage.collectCacheCandidates(path.join(wsDir, projEntry.name), projEntry.name);
+      totalBytes += stats.totalBytes;
+      for (const c of stats.candidates) {
+        allCandidates.push({ storage, ...c });
+      }
     }
-    return hooks;
+  }
+  if (totalBytes <= input.maxBytes) return { evicted: 0, freedBytes: 0 };
+  allCandidates.sort((a, b) => a.atimeMs - b.atimeMs);
+  let evicted = 0;
+  let freedBytes = 0;
+  for (const c of allCandidates) {
+    if (totalBytes - freedBytes <= input.maxBytes) break;
+    if (await c.storage.unlinkCacheCandidateIfUnpinned(c.projectId, c.rel, c.absPath)) {
+      evicted += 1;
+      freedBytes += c.sizeBytes;
+    }
+  }
+  return { evicted, freedBytes };
+}
+
+export function startPeriodicMaintenanceLoops(input: {
+  pool: PgPool;
+  s3: S3Client;
+  logger: CloudLogger;
+  isDraining: () => boolean;
+  baseProjectsRoot: string;
+  localCacheMaxBytes: number;
+  evictionEnabled: () => boolean;
+  getCachedHooks: (workspaceId: string, userId: string) => CloudProjectHooks;
+  pruneAuthTables: (pool: PgPool) => Promise<unknown>;
+  staleUploadReapIntervalMs?: number;
+  cacheEvictIntervalMs?: number;
+  retiredS3ReapIntervalMs?: number;
+  authPruneIntervalMs?: number;
+  retiredS3RetentionSec?: number;
+}): { stop: () => Promise<void> } {
+  let stopped = false;
+  const active = new Set<Promise<void>>();
+  const timers: ReturnType<typeof setInterval>[] = [];
+
+  const schedule = (event: string, intervalMs: number, task: () => Promise<unknown>) => {
+    let running: Promise<void> | undefined;
+    const run = () => {
+      if (stopped || input.isDraining() || running) return;
+      const p = Promise.resolve()
+        .then(task)
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          const errorCategory = error instanceof S3Error
+            ? `s3_${error.status}`
+            : error instanceof Error ? error.name : 'maintenance_failed';
+          input.logger.warn({ event, errorCategory });
+        })
+        .finally(() => {
+          active.delete(p);
+          running = undefined;
+        });
+      running = p;
+      active.add(p);
+    };
+    const timer = setInterval(run, Math.max(20, intervalMs));
+    timer.unref();
+    timers.push(timer);
+  };
+
+  schedule(
+    'STALE_UPLOAD_REAP_FAILED',
+    input.staleUploadReapIntervalMs ?? DEFAULT_STALE_UPLOAD_REAP_INTERVAL_MS,
+    () => reapAllStaleUploads(input.pool, input.s3),
+  );
+  schedule(
+    'CACHE_EVICT_FAILED',
+    input.cacheEvictIntervalMs ?? DEFAULT_CACHE_EVICT_INTERVAL_MS,
+    async () => {
+      if (!input.evictionEnabled()) return;
+      await evictGlobalStaleCache({
+        baseProjectsRoot: input.baseProjectsRoot,
+        maxBytes: input.localCacheMaxBytes,
+        getCachedHooks: input.getCachedHooks,
+      });
+    },
+  );
+  schedule(
+    'RETIRED_S3_REAP_FAILED',
+    input.retiredS3ReapIntervalMs ?? DEFAULT_RETIRED_S3_REAP_INTERVAL_MS,
+    () => reapRetiredS3Objects(input.pool, input.s3, { retentionSec: input.retiredS3RetentionSec }),
+  );
+  schedule(
+    'AUTH_PRUNE_FAILED',
+    input.authPruneIntervalMs ?? DEFAULT_AUTH_PRUNE_INTERVAL_MS,
+    () => input.pruneAuthTables(input.pool),
+  );
+
+  return {
+    stop: async () => {
+      stopped = true;
+      for (const timer of timers) clearInterval(timer);
+      timers.length = 0;
+      if (active.size > 0) await Promise.all(active);
+    },
   };
 }
 

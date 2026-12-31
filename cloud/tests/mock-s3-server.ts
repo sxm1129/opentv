@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type test from 'node:test';
 
@@ -19,8 +20,10 @@ export interface MockS3Server {
   objects: Map<string, MockS3Object>;
   getCount: Map<string, number>;
   putCount: Map<string, number>;
-  requests: Array<{ method: string; host: string; pathname: string }>;
+  requests: Array<{ method: string; host: string; pathname: string; search: string }>;
   setFailNextPut(status: number | null): void;
+  setFailNextDeleteObjects(status: number | null): void;
+  setFailDeleteKeys(keys: Iterable<string>): void;
   setGetDelayMs(ms: number): void;
   setCorsEnabled(enabled: boolean): void;
   close(): Promise<void>;
@@ -28,6 +31,21 @@ export interface MockS3Server {
 
 function escapeXml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (_match, entity: string) => {
+    switch (entity) {
+      case 'amp': return '&';
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'quot': return '"';
+      case 'apos': return "'";
+      default:
+        if (entity.startsWith('#x')) return String.fromCodePoint(Number.parseInt(entity.slice(2), 16));
+        return String.fromCodePoint(Number.parseInt(entity.slice(1), 10));
+    }
+  });
 }
 
 export async function createMockS3Server(
@@ -39,8 +57,10 @@ export async function createMockS3Server(
   const objects = options.objects ?? new Map<string, MockS3Object>();
   const getCount = new Map<string, number>();
   const putCount = new Map<string, number>();
-  const requests: Array<{ method: string; host: string; pathname: string }> = [];
+  const requests: Array<{ method: string; host: string; pathname: string; search: string }> = [];
   let failNextPut: number | null = null;
+  let failNextDeleteObjects: number | null = null;
+  let failDeleteKeys = new Set<string>();
   let getDelayMs = 0;
   let corsEnabled = true;
 
@@ -48,7 +68,7 @@ export async function createMockS3Server(
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const hostHeader = (req.headers.host ?? '').toLowerCase();
     const hostOnly = hostHeader.replace(/:\d+$/, '');
-    requests.push({ method: req.method ?? 'GET', host: hostHeader, pathname: reqUrl.pathname });
+    requests.push({ method: req.method ?? 'GET', host: hostHeader, pathname: reqUrl.pathname, search: reqUrl.search });
     const auth = req.headers.authorization;
     const presigned = reqUrl.searchParams.has('X-Amz-Signature');
     if (!auth?.startsWith('AWS4-HMAC-SHA256 ') && !presigned) {
@@ -174,6 +194,39 @@ export async function createMockS3Server(
       return;
     }
 
+    if (req.method === 'POST' && !key && reqUrl.searchParams.has('delete')) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const payload = Buffer.concat(chunks);
+      const expectedMd5 = createHash('md5').update(payload).digest('base64');
+      if (req.headers['content-md5'] !== expectedMd5) {
+        res.writeHead(400, { 'Content-Type': 'application/xml' }).end('<Error><Code>BadDigest</Code></Error>');
+        return;
+      }
+      if (failNextDeleteObjects !== null) {
+        const status = failNextDeleteObjects;
+        failNextDeleteObjects = null;
+        res.writeHead(status, { 'Content-Type': 'application/xml' }).end('<Error><Code>ServiceUnavailable</Code></Error>');
+        return;
+      }
+      const xml = payload.toString('utf8');
+      const quiet = /<Quiet>true<\/Quiet>/.test(xml);
+      const deletedXml: string[] = [];
+      const errorXml: string[] = [];
+      for (const match of xml.matchAll(/<Object>\s*<Key>([^<]*)<\/Key>\s*<\/Object>/g)) {
+        const objKey = decodeXmlEntities(match[1]);
+        if (failDeleteKeys.has(objKey)) {
+          errorXml.push(`<Error><Key>${escapeXml(objKey)}</Key><Code>InternalError</Code><Message>Injected delete failure</Message></Error>`);
+        } else {
+          objects.delete(objKey);
+          if (!quiet) deletedXml.push(`<Deleted><Key>${escapeXml(objKey)}</Key></Deleted>`);
+        }
+      }
+      const body = `<?xml version="1.0" encoding="UTF-8"?><DeleteResult>${deletedXml.join('')}${errorXml.join('')}</DeleteResult>`;
+      res.writeHead(200, { 'Content-Type': 'application/xml' }).end(body);
+      return;
+    }
+
     if (req.method === 'DELETE') {
       objects.delete(key);
       res.writeHead(204).end();
@@ -197,6 +250,8 @@ export async function createMockS3Server(
     putCount,
     requests,
     setFailNextPut: (status) => { failNextPut = status; },
+    setFailNextDeleteObjects: (status) => { failNextDeleteObjects = status; },
+    setFailDeleteKeys: (keys) => { failDeleteKeys = new Set(keys); },
     setGetDelayMs: (ms) => { getDelayMs = ms; },
     setCorsEnabled: (enabled) => { corsEnabled = enabled; },
     close,

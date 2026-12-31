@@ -218,6 +218,8 @@ test('gateway enforces /api/health PG checks, viewer read-only RBAC, and startup
   assert.equal(isRoleAllowedForRoute('viewer', 'POST', `${API}/projects`), false);
   assert.equal(isRoleAllowedForRoute('viewer', 'DELETE', `${API}/projects/p1`), false);
   assert.equal(isRoleAllowedForRoute('viewer', 'PATCH', `${API}/settings`), false);
+  assert.equal(isRoleAllowedForRoute('viewer', 'PATCH', `${API}/settings`, { settingsBody: { theme: 'dark' } }), true);
+  assert.equal(isRoleAllowedForRoute('viewer', 'PATCH', `${API}/settings`, { settingsBody: { defaultModels: { video: 'lf/minimax-h3' } } }), false);
   assert.equal(isRoleAllowedForRoute('viewer', 'PUT', `${API}/projects/p1/canvas`), false);
   assert.equal(isRoleAllowedForRoute('editor', 'POST', `${API}/projects`), true);
   assert.equal(isRoleAllowedForRoute('admin', 'DELETE', `${API}/projects/p1`), true);
@@ -452,11 +454,24 @@ test('gateway enforces /api/health PG checks, viewer read-only RBAC, and startup
   });
   assert.equal(viewerSettings.status, 200);
 
+  // Viewer can update personal UI preferences, while workspace settings remain blocked with 403 role_forbidden.
+  const viewerPersonalPatch = await gateway.app.request(`${config.publicOrigin}${API}/settings`, {
+    method: 'PATCH',
+    headers: {
+      Cookie: member.cookie,
+      Origin: config.publicOrigin,
+      'X-CSRF-Token': viewerTeamCsrf,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ theme: 'dark' }),
+  });
+  assert.equal(viewerPersonalPatch.status, 200);
+
   // Viewer mutations are blocked with 403 role_forbidden even with valid Origin + CSRF.
   for (const mut of [
     { method: 'POST', path: `${API}/projects`, body: JSON.stringify({ name: 'Blocked' }) },
     { method: 'DELETE', path: `${API}/projects/${encodeURIComponent(projectId)}`, body: undefined },
-    { method: 'PATCH', path: `${API}/settings`, body: JSON.stringify({ theme: 'dark' }) },
+    { method: 'PATCH', path: `${API}/settings`, body: JSON.stringify({ defaultModels: { video: 'lf/minimax-h3' } }) },
   ]) {
     const res = await gateway.app.request(`${config.publicOrigin}${mut.path}`, {
       method: mut.method,

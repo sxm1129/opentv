@@ -22,36 +22,36 @@ function makeStubRegistry() {
   };
 }
 
-test('createProjectHooksCache isolates workspaceId:userId keys and evicts LRU entries', () => {
+test('createProjectHooksCache shares entries per workspaceId across users and evicts LRU entries', () => {
   const { calls, registry } = makeStubRegistry();
   const getHooks = createProjectHooksCache(registry, 2);
 
   const a1 = getHooks('ws_1', 'usr_a');
-  const a1Again = getHooks('ws_1', 'usr_a');
-  assert.equal(a1Again, a1, 'same workspaceId:userId must hit cache');
+  const b1 = getHooks('ws_1', 'usr_b');
+  assert.equal(b1, a1, 'different users in same workspace must share cached hooks');
   assert.equal(calls.length, 1);
 
-  const b1 = getHooks('ws_1', 'usr_b');
-  assert.notEqual(b1, a1, 'different userId in same workspace must not collide');
+  const w2 = getHooks('ws_2', 'usr_a');
+  assert.notEqual(w2, a1, 'different workspaceId must stay isolated');
   assert.equal(calls.length, 2);
 
-  // Touch ws_1:usr_a so ws_1:usr_b becomes least-recently-used.
-  assert.equal(getHooks('ws_1', 'usr_a'), a1);
+  // Touch ws_1 so ws_2 becomes least-recently-used.
+  assert.equal(getHooks('ws_1', 'usr_c'), a1);
 
-  // Adding ws_2:usr_a must evict ws_1:usr_b while retaining ws_1:usr_a.
-  const a2 = getHooks('ws_2', 'usr_a');
-  assert.notEqual(a2, a1);
+  // Adding ws_3 must evict ws_2 while retaining ws_1.
+  const w3 = getHooks('ws_3', 'usr_a');
+  assert.notEqual(w3, a1);
   assert.equal(getHooks('ws_1', 'usr_a'), a1, 'recently touched entry must stay cached');
   assert.equal(calls.length, 3);
 
-  const b1Rebuilt = getHooks('ws_1', 'usr_b');
-  assert.notEqual(b1Rebuilt, b1, 'evicted entry must be rebuilt on next lookup');
+  const w2Rebuilt = getHooks('ws_2', 'usr_a');
+  assert.notEqual(w2Rebuilt, w2, 'evicted workspace entry must be rebuilt on next lookup');
   assert.equal(calls.length, 4);
 
   // Non-positive or invalid maxEntries falls back cleanly to 256.
   const defaultCache = createProjectHooksCache(registry, 0);
   const first = defaultCache('ws_def', 'usr_1');
-  assert.equal(defaultCache('ws_def', 'usr_1'), first);
+  assert.equal(defaultCache('ws_def', 'usr_2'), first);
 });
 
 interface MockUserRow {

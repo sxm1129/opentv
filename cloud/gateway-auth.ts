@@ -423,7 +423,7 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     if (!deps.loginLimiter.allow(`rst1m:${ip}`, 10, 60_000) || !deps.loginLimiter.allow(`rst15m:${ip}`, 30, 900_000)) {
       return jsonMode
         ? c.json({ error: 'Too many reset attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT', prefillEmail: fields.email }), 429, csrfCookie);
+        : htmlResponse(renderResetPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED', prefillEmail: fields.email }), 429, csrfCookie);
     }
     try {
       const result = await deps.authService.resetPassword({
@@ -500,7 +500,7 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     if (!deps.signupLimiter.allow(`su1m:${ip}`, 10, 60_000) || !deps.signupLimiter.allow(`su1h:${ip}`, 40, 3_600_000)) {
       return jsonMode
         ? c.json({ error: 'Too many signup attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT' }), 429, csrfCookie);
+        : htmlResponse(renderSignupPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED' }), 429, csrfCookie);
     }
     try {
       const result = await deps.authService.signupWithInvite({
@@ -547,7 +547,7 @@ export async function handleAuthRoute(c: Context, deps: AuthRouteDeps): Promise<
     if (!deps.loginLimiter.allow(`li1m:${ip}`, 15, 60_000) || !deps.loginLimiter.allow(`li15m:${ip}`, 60, 900_000)) {
       return jsonMode
         ? c.json({ error: 'Too many login attempts', code: 'RATE_LIMITED' }, 429, { 'Cache-Control': 'no-store' })
-        : htmlResponse(renderLoginPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'OTP_RATE_LIMIT' }), 429, csrfCookie);
+        : htmlResponse(renderLoginPage({ locale, csrfToken, nextPath: targetNext, errorCode: 'RATE_LIMITED' }), 429, csrfCookie);
     }
     try {
       const result = await deps.authService.login({

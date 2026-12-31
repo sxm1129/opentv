@@ -228,7 +228,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
-          key: &npm-cache-key npm-linux-v1-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json') }}
+          key: &npm-cache-key npm-linux-v1-${{ hashFiles('package-lock.json', 'desktop/package-lock.json', 'packages/opentv/package-lock.json', 'cloud/package-lock.json') }}
           restore-keys: |
             npm-linux-v1-
       # ---- Gates on the pristine checkout (before any PR code runs) ----
@@ -667,11 +667,34 @@ jobs:
           fi
           docker compose -f docker/docker-compose.cloud.yml config -q
 
+  docker-cloud-smoke:
+    name: Docker cloud image smoke
+    needs: scope
+    if: needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_cloud != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build cloud Docker image
+        run: docker build -f docker/Dockerfile -t opentv-cloud:smoke .
+      - name: Verify Noto CJK font is installed
+        run: |
+          docker run --rm --entrypoint sh opentv-cloud:smoke -ceu '
+            fonts="$(fc-list :lang=zh file)"
+            test -n "$fonts"
+            printf "%s\n" "$fonts" | grep -iq "noto"
+            first="$(printf "%s\n" "$fonts" | head -n 1 | cut -d: -f1)"
+            test -s "$first"
+          '
+
   checks:
     name: OpenTV checks
     permissions:
       actions: read
-    needs: [scope, core, browser, cloud]
+    needs: [scope, core, browser, cloud, docker-cloud-smoke]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -682,6 +705,7 @@ jobs:
           CORE: ${{ needs.core.result }}
           BROWSER: ${{ needs.browser.result }}
           CLOUD: ${{ needs.cloud.result }}
+          DOCKER_CLOUD_SMOKE: ${{ needs.docker-cloud-smoke.result }}
           EXPECT_BROWSER: ${{ needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_browser != 'false' }}
           EXPECT_CLOUD: ${{ needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_cloud != 'false' }}
         run: |
@@ -692,9 +716,9 @@ jobs:
             [[ "$BROWSER" == skipped ]]
           fi
           if [[ "$EXPECT_CLOUD" == true ]]; then
-            [[ "$CLOUD" == success ]]
+            [[ "$CLOUD" == success && "$DOCKER_CLOUD_SMOKE" == success ]]
           else
-            [[ "$CLOUD" == skipped ]]
+            [[ "$CLOUD" == skipped && "$DOCKER_CLOUD_SMOKE" == skipped ]]
           fi
       - name: Show recent CI durations
         if: ${{ !cancelled() }}

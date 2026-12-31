@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { request } from 'undici';
 
 export interface S3ClientConfig {
@@ -13,7 +14,26 @@ export interface S3ClientConfig {
   publicOrigin: string;
   forcePathStyle?: boolean;
   publicOriginIncludesBucket?: 'auto' | '1' | '0';
+  requestTimeoutMs?: number;
+  maxRetries?: number;
+  retryBaseMs?: number;
 }
+
+export interface S3DeleteObjectsError {
+  key: string;
+  code: string;
+  message?: string;
+}
+
+export interface S3DeleteObjectsResult {
+  deleted: number;
+  errors: S3DeleteObjectsError[];
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_BASE_MS = 150;
+const DELETE_OBJECTS_BATCH_SIZE = 1_000;
 
 export interface S3HeadResult {
   exists: boolean;
@@ -65,6 +85,15 @@ function canonicalQuery(params: ReadonlyArray<readonly [string, string]>): strin
     .join('&');
 }
 
+function escapeXml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
 function decodeXmlEntities(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (_match, entity: string) => {
     switch (entity) {
@@ -86,6 +115,15 @@ function headerString(value: string | string[] | undefined): string | undefined 
   return undefined;
 }
 
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function combineTimeoutSignal(timeoutMs: number, callerSignal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+}
+
 export class S3Error extends Error {
   readonly status: number;
 
@@ -102,6 +140,9 @@ export class S3Client {
   private readonly publicUrl: URL;
   private readonly forcePathStyle: boolean;
   private readonly publicOriginIncludesBucket: 'auto' | '1' | '0';
+  private readonly requestTimeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseMs: number;
 
   constructor(config: S3ClientConfig) {
     this.config = config;
@@ -112,6 +153,34 @@ export class S3Client {
     }
     this.forcePathStyle = config.forcePathStyle ?? true;
     this.publicOriginIncludesBucket = config.publicOriginIncludesBucket ?? 'auto';
+    this.requestTimeoutMs = Number.isFinite(config.requestTimeoutMs) && (config.requestTimeoutMs ?? 0) > 0
+      ? Math.trunc(config.requestTimeoutMs!)
+      : DEFAULT_REQUEST_TIMEOUT_MS;
+    this.maxRetries = Number.isInteger(config.maxRetries) && (config.maxRetries ?? 0) >= 0
+      ? config.maxRetries!
+      : DEFAULT_MAX_RETRIES;
+    this.retryBaseMs = Number.isFinite(config.retryBaseMs) && (config.retryBaseMs ?? 0) >= 0
+      ? config.retryBaseMs!
+      : DEFAULT_RETRY_BASE_MS;
+  }
+
+  private async withRetry<T>(callerSignal: AbortSignal | undefined, fn: (attempt: number) => Promise<T>): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      callerSignal?.throwIfAborted();
+      try {
+        return await fn(attempt);
+      } catch (error) {
+        lastError = error;
+        if (callerSignal?.aborted) throw error;
+        const retryable = error instanceof S3Error ? isRetryableStatus(error.status) : true;
+        if (!retryable || attempt >= this.maxRetries) throw error;
+        const expDelay = this.retryBaseMs * (2 ** attempt);
+        const jitter = this.retryBaseMs > 0 ? Math.floor(Math.random() * this.retryBaseMs) : 0;
+        await delay(expDelay + jitter, undefined, callerSignal ? { signal: callerSignal } : undefined);
+      }
+    }
+    throw lastError;
   }
 
   private buildTarget(
@@ -222,7 +291,14 @@ export class S3Client {
       },
       payloadHash,
     });
-    const res = await request(target.url, { method: 'PUT', headers, body, signal });
+    const res = await request(target.url, {
+      method: 'PUT',
+      headers,
+      body,
+      signal,
+      headersTimeout: this.requestTimeoutMs,
+      bodyTimeout: this.requestTimeoutMs,
+    });
     await res.body.dump();
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw new S3Error(res.statusCode, `S3 PUT failed with status ${res.statusCode}`);
@@ -237,78 +313,164 @@ export class S3Client {
     const target = this.buildTarget(this.endpointUrl, key);
     const extraHeaders: Record<string, string> = {};
     if (options.range) extraHeaders.range = options.range;
-    const headers = this.signHeaders({
-      method: 'GET',
-      canonicalUri: target.canonicalUri,
-      query: [],
-      host: target.host,
-      headers: extraHeaders,
-      payloadHash: 'UNSIGNED-PAYLOAD',
-    });
-    const res = await request(target.url, { method: 'GET', headers, signal: options.signal });
-    if (res.statusCode !== 200 && res.statusCode !== 206) {
-      await res.body.dump();
-      throw new S3Error(res.statusCode, `S3 GET failed with status ${res.statusCode}`);
-    }
-    const lenRaw = headerString(res.headers['content-length']);
-    const len = lenRaw !== undefined ? Number(lenRaw) : undefined;
-    return {
-      statusCode: res.statusCode,
-      stream: res.body,
-      contentType: headerString(res.headers['content-type']),
-      contentLength: len !== undefined && Number.isFinite(len) ? len : undefined,
-      contentRange: headerString(res.headers['content-range']),
-      etag: headerString(res.headers.etag),
-    };
-  }
-
-  async headObject(key: string, signal?: AbortSignal): Promise<S3HeadResult> {
-    const target = this.buildTarget(this.endpointUrl, key);
-    const headers = this.signHeaders({
-      method: 'HEAD',
-      canonicalUri: target.canonicalUri,
-      query: [],
-      host: target.host,
-      headers: {},
-      payloadHash: 'UNSIGNED-PAYLOAD',
-    });
-    try {
-      const res = await request(target.url, { method: 'HEAD', headers, signal });
-      await res.body.dump();
-      if (res.statusCode === 404) return { exists: false };
-      if (res.statusCode >= 500) return { exists: false, unavailable: true };
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw new S3Error(res.statusCode, `S3 HEAD failed with status ${res.statusCode}`);
+    return this.withRetry(options.signal, async () => {
+      const headers = this.signHeaders({
+        method: 'GET',
+        canonicalUri: target.canonicalUri,
+        query: [],
+        host: target.host,
+        headers: extraHeaders,
+        payloadHash: 'UNSIGNED-PAYLOAD',
+      });
+      const res = await request(target.url, {
+        method: 'GET',
+        headers,
+        signal: options.signal,
+        headersTimeout: this.requestTimeoutMs,
+        bodyTimeout: this.requestTimeoutMs,
+      });
+      if (res.statusCode !== 200 && res.statusCode !== 206) {
+        await res.body.dump();
+        throw new S3Error(res.statusCode, `S3 GET failed with status ${res.statusCode}`);
       }
       const lenRaw = headerString(res.headers['content-length']);
       const len = lenRaw !== undefined ? Number(lenRaw) : undefined;
       return {
-        exists: true,
-        sizeBytes: len !== undefined && Number.isFinite(len) ? len : undefined,
+        statusCode: res.statusCode,
+        stream: res.body,
         contentType: headerString(res.headers['content-type']),
+        contentLength: len !== undefined && Number.isFinite(len) ? len : undefined,
+        contentRange: headerString(res.headers['content-range']),
         etag: headerString(res.headers.etag),
       };
+    });
+  }
+
+  async headObject(key: string, signal?: AbortSignal): Promise<S3HeadResult> {
+    const target = this.buildTarget(this.endpointUrl, key);
+    try {
+      return await this.withRetry(signal, async () => {
+        const headers = this.signHeaders({
+          method: 'HEAD',
+          canonicalUri: target.canonicalUri,
+          query: [],
+          host: target.host,
+          headers: {},
+          payloadHash: 'UNSIGNED-PAYLOAD',
+        });
+        const res = await request(target.url, {
+          method: 'HEAD',
+          headers,
+          signal: combineTimeoutSignal(this.requestTimeoutMs, signal),
+          headersTimeout: this.requestTimeoutMs,
+          bodyTimeout: this.requestTimeoutMs,
+        });
+        await res.body.dump();
+        if (res.statusCode === 404) return { exists: false };
+        if (res.statusCode === 429 || res.statusCode >= 500) {
+          throw new S3Error(res.statusCode, `S3 HEAD transient status ${res.statusCode}`);
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw new S3Error(res.statusCode, `S3 HEAD failed with status ${res.statusCode}`);
+        }
+        const lenRaw = headerString(res.headers['content-length']);
+        const len = lenRaw !== undefined ? Number(lenRaw) : undefined;
+        return {
+          exists: true,
+          sizeBytes: len !== undefined && Number.isFinite(len) ? len : undefined,
+          contentType: headerString(res.headers['content-type']),
+          etag: headerString(res.headers.etag),
+        };
+      });
     } catch (error) {
-      if (error instanceof S3Error) throw error;
+      if (error instanceof S3Error && !isRetryableStatus(error.status)) throw error;
       return { exists: false, unavailable: true };
     }
   }
 
   async deleteObject(key: string, signal?: AbortSignal): Promise<void> {
     const target = this.buildTarget(this.endpointUrl, key);
-    const headers = this.signHeaders({
-      method: 'DELETE',
-      canonicalUri: target.canonicalUri,
-      query: [],
-      host: target.host,
-      headers: {},
-      payloadHash: 'UNSIGNED-PAYLOAD',
+    await this.withRetry(signal, async () => {
+      const headers = this.signHeaders({
+        method: 'DELETE',
+        canonicalUri: target.canonicalUri,
+        query: [],
+        host: target.host,
+        headers: {},
+        payloadHash: 'UNSIGNED-PAYLOAD',
+      });
+      const res = await request(target.url, {
+        method: 'DELETE',
+        headers,
+        signal: combineTimeoutSignal(this.requestTimeoutMs, signal),
+        headersTimeout: this.requestTimeoutMs,
+        bodyTimeout: this.requestTimeoutMs,
+      });
+      await res.body.dump();
+      if (res.statusCode !== 404 && (res.statusCode < 200 || res.statusCode >= 300)) {
+        throw new S3Error(res.statusCode, `S3 DELETE failed with status ${res.statusCode}`);
+      }
     });
-    const res = await request(target.url, { method: 'DELETE', headers, signal });
-    await res.body.dump();
-    if (res.statusCode !== 404 && (res.statusCode < 200 || res.statusCode >= 300)) {
-      throw new S3Error(res.statusCode, `S3 DELETE failed with status ${res.statusCode}`);
+  }
+
+  async deleteObjects(keys: readonly string[], signal?: AbortSignal): Promise<S3DeleteObjectsResult> {
+    if (keys.length === 0) return { deleted: 0, errors: [] };
+    let deleted = 0;
+    const errors: S3DeleteObjectsError[] = [];
+    for (let offset = 0; offset < keys.length; offset += DELETE_OBJECTS_BATCH_SIZE) {
+      const batch = keys.slice(offset, offset + DELETE_OBJECTS_BATCH_SIZE);
+      const xmlBody = `<?xml version="1.0" encoding="UTF-8"?><Delete><Quiet>true</Quiet>${
+        batch.map((k) => `<Object><Key>${escapeXml(k)}</Key></Object>`).join('')
+      }</Delete>`;
+      const payload = Buffer.from(xmlBody, 'utf8');
+      const contentMd5 = createHash('md5').update(payload).digest('base64');
+      const payloadHash = sha256Hex(payload);
+      const query: ReadonlyArray<readonly [string, string]> = [['delete', '']];
+      const target = this.buildTarget(this.endpointUrl, '', query);
+      const xml = await this.withRetry(signal, async () => {
+        const headers = this.signHeaders({
+          method: 'POST',
+          canonicalUri: target.canonicalUri,
+          query,
+          host: target.host,
+          headers: {
+            'content-type': 'application/xml',
+            'content-length': String(payload.length),
+            'content-md5': contentMd5,
+          },
+          payloadHash,
+        });
+        const res = await request(target.url, {
+          method: 'POST',
+          headers,
+          body: payload,
+          signal: combineTimeoutSignal(this.requestTimeoutMs, signal),
+          headersTimeout: this.requestTimeoutMs,
+          bodyTimeout: this.requestTimeoutMs,
+        });
+        const text = await res.body.text();
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw new S3Error(res.statusCode, `S3 DeleteObjects failed with status ${res.statusCode}`);
+        }
+        return text;
+      });
+      const batchErrors: S3DeleteObjectsError[] = [];
+      for (const errBlock of xml.matchAll(/<Error>([\s\S]*?)<\/Error>/g)) {
+        const inner = errBlock[1];
+        const keyMatch = /<Key>([^<]*)<\/Key>/.exec(inner);
+        const codeMatch = /<Code>([^<]*)<\/Code>/.exec(inner);
+        const msgMatch = /<Message>([^<]*)<\/Message>/.exec(inner);
+        const rawKey = keyMatch ? decodeXmlEntities(keyMatch[1]) : '';
+        batchErrors.push({
+          key: rawKey.trim() ? rawKey : 'unknown',
+          code: codeMatch ? decodeXmlEntities(codeMatch[1]) : 'DeleteError',
+          ...(msgMatch ? { message: decodeXmlEntities(msgMatch[1]) } : {}),
+        });
+      }
+      deleted += Math.max(0, batch.length - batchErrors.length);
+      errors.push(...batchErrors);
     }
+    return { deleted, errors };
   }
 
   async listKeys(prefix: string, signal?: AbortSignal): Promise<string[]> {
@@ -322,19 +484,28 @@ export class S3Client {
       ];
       if (continuationToken) query.push(['continuation-token', continuationToken]);
       const target = this.buildTarget(this.endpointUrl, '', query);
-      const headers = this.signHeaders({
-        method: 'GET',
-        canonicalUri: target.canonicalUri,
-        query,
-        host: target.host,
-        headers: {},
-        payloadHash: 'UNSIGNED-PAYLOAD',
+      const xml = await this.withRetry(signal, async () => {
+        const headers = this.signHeaders({
+          method: 'GET',
+          canonicalUri: target.canonicalUri,
+          query,
+          host: target.host,
+          headers: {},
+          payloadHash: 'UNSIGNED-PAYLOAD',
+        });
+        const res = await request(target.url, {
+          method: 'GET',
+          headers,
+          signal: combineTimeoutSignal(this.requestTimeoutMs, signal),
+          headersTimeout: this.requestTimeoutMs,
+          bodyTimeout: this.requestTimeoutMs,
+        });
+        const text = await res.body.text();
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw new S3Error(res.statusCode, `S3 ListObjectsV2 failed with status ${res.statusCode}`);
+        }
+        return text;
       });
-      const res = await request(target.url, { method: 'GET', headers, signal });
-      const xml = await res.body.text();
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw new S3Error(res.statusCode, `S3 ListObjectsV2 failed with status ${res.statusCode}`);
-      }
       for (const match of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
         keys.push(decodeXmlEntities(match[1]));
       }
@@ -350,12 +521,12 @@ export class S3Client {
 
   async deletePrefix(prefix: string, signal?: AbortSignal): Promise<number> {
     const keys = await this.listKeys(prefix, signal);
-    let deleted = 0;
-    for (const key of keys) {
-      await this.deleteObject(key, signal);
-      deleted += 1;
+    if (keys.length === 0) return 0;
+    const result = await this.deleteObjects(keys, signal);
+    if (result.errors.length > 0) {
+      throw new S3Error(502, `S3 DeleteObjects reported ${result.errors.length} error(s)`);
     }
-    return deleted;
+    return result.deleted;
   }
 
   presignUrl(
