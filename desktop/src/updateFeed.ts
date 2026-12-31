@@ -21,7 +21,8 @@ export function trustedUpdateUrl(value: string, channel: UpdateChannel) {
   const parts = url.pathname.split('/');
   if (parts.includes('..')) return false;
   if (r2Origins.has(url.origin)) {
-    return parts.includes(channel) && !parts.includes(channel === 'stable' ? 'test' : 'stable');
+    const channelPrefix = '/' + BRAND.internal.updateFeedPrefix + '/' + channel + '/';
+    return url.pathname.startsWith(channelPrefix) && !parts.includes(channel === 'stable' ? 'test' : 'stable');
   }
   if (channel !== 'stable') return false;
   if (githubAssetOrigins.has(url.origin)) return url.pathname.length > 1;

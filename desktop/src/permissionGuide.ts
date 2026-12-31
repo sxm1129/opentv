@@ -136,10 +136,11 @@ export async function openMacPrivacySettings(
       : 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
   try {
     // Reliably brings System Settings to front and switches privacy panes even when already open on another pane.
-    await new Promise<void>((resolve) => {
-      execFile('open', ['-a', 'System Settings', url], { timeout: 3000 }, () => resolve());
+    await new Promise<void>((resolve, reject) => {
+      execFile('open', ['-a', 'System Settings', url], { timeout: 3000 }, (err) => (err ? reject(err) : resolve()));
     });
   } catch {
+    // fail-open: fall back to URL scheme on macOS versions without System Settings (e.g. macOS 12).
     await shell.openExternal(url).catch(() => { /* fail-open: System Settings fallback is best-effort */ });
   }
 }
@@ -164,8 +165,7 @@ const scriptJson = (value: unknown) => JSON.stringify(value)
 function buildGuideHtml(iconDataUrl: string, rawPane: PermissionPane, rawLocale?: unknown): string {
   const initialPane = normalizePane(rawPane);
   const locale = normalizeGuideLocale(rawLocale);
-  const isZh = locale === 'zh-CN';
-  const copy = permissionGuideStrings[isZh ? 'zh-CN' : 'en-US'];
+  const copy = permissionGuideStrings[locale];
   const html = `<!DOCTYPE html>
 <html lang="${copy.lang}">
 <head>
@@ -722,10 +722,23 @@ export function answerMediaPermission(permission: 'media' | 'display-capture', c
   callback(true);
 }
 
-export function pickDisplaySource(callback: (streams: { video?: unknown }) => void) {
+export function pickDisplaySource(
+  callback: (streams: { video?: unknown }) => void,
+  expectedSourceId?: string,
+) {
+  // Ignore a Promise executor's `reject` callback when callers pass `new Promise(pickDisplaySource)`.
+  const hasExpectedId = expectedSourceId !== undefined && typeof (expectedSourceId as unknown) !== 'function';
   desktopCapturer.getSources({ types: ['window', 'screen'] }).then(sources => {
-    const names = [BRAND.displayName, ...BRAND.legacy.displayNames];
-    const chosen = sources.find(s => names.some(name => s.name.toLowerCase().includes(name.toLowerCase()))) || sources[0];
+    const chosen = hasExpectedId
+      ? sources.find(s => typeof expectedSourceId === 'string' && expectedSourceId.length > 0 && s.id === expectedSourceId)
+      : (() => {
+        const names = [...new Set([BRAND.displayName, ...BRAND.legacy.displayNames])].map(name => name.toLowerCase());
+        return sources.find(s =>
+          (!s.id || s.id.startsWith('window:')) &&
+          typeof s.name === 'string' &&
+          names.some(name => s.name.toLowerCase().includes(name)),
+        );
+      })();
     callback(chosen ? { video: chosen } : {});
   }, () => callback({}));
 }

@@ -269,7 +269,7 @@ test('permission guide normalizes the locale and cannot be broken out of its inl
   assert.match(html, /const currentLocale = "en-US";/);
   guide.closePermissionGuideWindow();
   for (const [locale, lang, current] of [[undefined, 'zh-CN', 'zh-CN'], ['zh-TW', 'zh-CN', 'zh-CN'], ['zh_CN', 'zh-CN', 'zh-CN'],
-    ['ja-JP', 'en', 'ja-JP'], [42, 'zh-CN', 'zh-CN']]) {
+    ['ja-JP', 'ja', 'ja-JP'], ['ko-KR', 'ko', 'ko-KR'], [42, 'zh-CN', 'zh-CN']]) {
     await guide.open({ locale });
     const page = guideHtml(guide.windows.at(-1));
     assert.match(page, new RegExp(`<html lang="${lang}">`), String(locale));

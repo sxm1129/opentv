@@ -18,15 +18,16 @@ concurrency:
   group: opentv-publish-template-catalog
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   publish-bundles:
     if: github.repository_id == '1501536807' && github.ref == 'refs/heads/main' && vars.OPENTV_TEMPLATE_ENVIRONMENT != ''
     runs-on: ubuntu-latest
     environment: ${{ vars.OPENTV_TEMPLATE_ENVIRONMENT }}
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,12 +67,14 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.OPENTV_R2_SECRET_ACCESS_KEY }}
           OPENTV_R2_ENDPOINT: ${{ vars.OPENTV_R2_ENDPOINT }}
           OPENTV_R2_BUCKET: ${{ vars.OPENTV_R2_BUCKET }}
+          DO_CLEANUP: ${{ github.event_name == 'push' || inputs.cleanup == true }}
+          STAGE_DIR: ${{ runner.temp }}/opentv-r2-stage
         run: |
           CLEANUP_FLAG=""
-          if [ "${{ github.event_name == 'push' || inputs.cleanup == true }}" = "true" ]; then
+          if [ "$DO_CLEANUP" = "true" ]; then
             CLEANUP_FLAG="--cleanup"
           fi
-          node --experimental-strip-types scripts/template-publication.ts --publish "${{ runner.temp }}/opentv-r2-stage" $CLEANUP_FLAG
+          node --experimental-strip-types scripts/template-publication.ts --publish "$STAGE_DIR" $CLEANUP_FLAG
 
       - name: Open cleanup PR if local bundle/ directories were offloaded to R2
         if: steps.check-r2.outputs.configured == 'true'
@@ -89,9 +92,13 @@ jobs:
           git add templates/
           git commit -m "chore(templates): offload verified template bundles to R2"
           git -c credential.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push -u origin "$BRANCH" --force-with-lease
+          OPEN_PRS="$(gh pr list --head "$BRANCH" --state open --json number --jq 'length')"
+          if [ "$OPEN_PRS" -gt 0 ]; then
+            echo "Open cleanup PR already exists for $BRANCH; skipping creation."
+            exit 0
+          fi
           gh pr create \
             --base main \
             --head "$BRANCH" \
             --title "chore(templates): offload verified template bundles to R2" \
-            --body "Automated post-upload cleanup: deterministic \`.opentv.zip\` template bundles have been uploaded to Cloudflare R2 (\`releases.open-design.ai/open-tv/templates/objects/\`), verified via public SHA-256 readback, and locked in \`templates/workflow-downloads.json\`." \
-            || true
+            --body "Automated post-upload cleanup: deterministic \`.opentv.zip\` template bundles have been uploaded to Cloudflare R2 (\`releases.open-design.ai/open-tv/templates/objects/\`), verified via public SHA-256 readback, and locked in \`templates/workflow-downloads.json\`."

@@ -2468,8 +2468,8 @@ test('only development sidecars mirror stdout and stderr, and restarts retain th
 test('redirects stay on the selected HTTPS channel, with flexible product names and strict payloads', () => {
   assert.equal(feedUrl('test'), r2Test);
   assert.equal(trustedUpdateUrl(stable + 'latest.yml', 'test'), false);
-  assert.equal(trustedUpdateUrl('https://releases-cn.open-design.ai/new/test/latest.yml', 'test'), true);
-  for (const url of ['blob:https://releases.open-design.ai/test/', 'http://releases.open-design.ai/test/', 'https://releases.open-design.ai.invalid/test/',
+  assert.equal(trustedUpdateUrl('https://releases-cn.open-design.ai/opentv/desktop/test/latest.yml', 'test'), true);
+  for (const url of ['https://releases-cn.open-design.ai/new/test/latest.yml', 'blob:https://releases.open-design.ai/test/', 'http://releases.open-design.ai/test/', 'https://releases.open-design.ai.invalid/test/',
     'https://evil@releases.open-design.ai/test/', 'https://releases.open-design.ai/test/../stable/',
     'https://releases.open-design.ai/test/%2fstable', 'https://releases.open-design.ai:8080/test/']) {
     assert.equal(trustedUpdateUrl(url, 'test'), false);

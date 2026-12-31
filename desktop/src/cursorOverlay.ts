@@ -45,6 +45,7 @@ function buildCursorOverlayHtml(): string {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
@@ -466,6 +467,8 @@ async function ensureOverlayWindow(
       sandbox: true,
     },
   });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
 
   try {
     win.setIgnoreMouseEvents(true, { forward: true });

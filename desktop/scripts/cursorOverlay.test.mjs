@@ -116,7 +116,7 @@ test('system cursor overlay preserves macOS Foreground activation policy (skipTr
       this.destroyed = false;
       this.visible = false;
       this.workspaceCalls = [];
-      this.webContents = { executeJavaScript: async () => true };
+      this.webContents = { on() {}, setWindowOpenHandler() {}, executeJavaScript: async () => true };
       created.push(this);
     }
     setIgnoreMouseEvents() {}

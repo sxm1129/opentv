@@ -1,7 +1,16 @@
 services:
   postgres:
+    # EXTERNAL_OP: pin postgres:16-alpine to an immutable @sha256:<digest> when online.
     image: postgres:16-alpine
     restart: unless-stopped
+    mem_limit: 2g
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     environment:
       POSTGRES_USER: opentv_bootstrap
       POSTGRES_PASSWORD: ${POSTGRES_BOOTSTRAP_PASSWORD:?required}
@@ -33,6 +42,18 @@ services:
       PGDATABASE: opentv_cloud
       DATABASE_URL: postgresql://opentv_bootstrap@postgres:5432/opentv_cloud
     command: ["node", "--experimental-strip-types", "cloud/admin-cli.ts", "migrate"]
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   opentv-cloud:
     image: opentv-cloud:local
@@ -54,6 +75,18 @@ services:
     mem_limit: 4g
     stop_grace_period: 60s
     init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:41730/api/health?media=0').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s

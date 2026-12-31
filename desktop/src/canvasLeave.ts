@@ -49,8 +49,14 @@ export function guardCanvasLeave(
     return pendingQuit?.();
   }
   let checking = false;
+  let activeAction: 'close' | 'reload' | 'quit' | undefined;
   let closing = false;
   let reloading = false;
+  let queuedQuit: {
+    proceed: () => void | Promise<void | false>;
+    resolve: () => void;
+    reject: (err: unknown) => void;
+  } | undefined;
 
   async function evaluate(script: string, timeout: number) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -68,8 +74,18 @@ export function guardCanvasLeave(
   }
 
   async function afterCanvasSave(action: 'close' | 'reload' | 'quit', proceed: () => void | Promise<void | false>) {
-    if (checking || closing || shuttingDown() || win.isDestroyed()) return;
+    if (closing || shuttingDown() || win.isDestroyed()) return;
+    if (checking) {
+      if (action === 'quit' && activeAction !== 'quit') {
+        queuedQuit?.resolve();
+        await new Promise<void>((resolve, reject) => {
+          queuedQuit = { proceed, resolve, reject };
+        });
+      }
+      return;
+    }
     checking = true;
+    activeAction = action;
     try {
       // There is nothing to flush before the first load or after a renderer crash.
       const saved = !canFlush() || await evaluate('window.flushCanvasSaves?.() ?? true', 7500);
@@ -115,6 +131,16 @@ export function guardCanvasLeave(
       }
     } finally {
       checking = false;
+      activeAction = undefined;
+      if (queuedQuit) {
+        const nextQuit = queuedQuit;
+        queuedQuit = undefined;
+        if (!closing && !shuttingDown() && !win.isDestroyed()) {
+          void afterCanvasSave('quit', nextQuit.proceed).then(nextQuit.resolve, nextQuit.reject);
+        } else {
+          nextQuit.resolve();
+        }
+      }
     }
   }
 

@@ -64,14 +64,26 @@ EOF
 fi
 
 echo "Signing with stable local identity: $SHA1"
-OLD_KCS="$(security list-keychains -d user | tr -d ' "')"
+OLD_KCS_RAW="$(security list-keychains -d user)"
+OLD_KCS=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line#"${line%%[! $'\t\r']*}"}"
+  line="${line%"${line##*[! $'\t\r']}"}"
+  if [[ "$line" == \"*\" && ${#line} -ge 2 ]]; then
+    line="${line#\"}"
+    line="${line%\"}"
+  fi
+  if [[ -n "$line" ]]; then
+    OLD_KCS+=("$line")
+  fi
+done <<< "$OLD_KCS_RAW"
 restore_kcs() {
-  # shellcheck disable=SC2086
-  security list-keychains -d user -s $OLD_KCS >/dev/null 2>&1 || true
+  if [[ ${#OLD_KCS[@]} -gt 0 ]]; then
+    security list-keychains -d user -s ${OLD_KCS[@]+"${OLD_KCS[@]}"} >/dev/null 2>&1 || true
+  fi
 }
 trap restore_kcs EXIT
 # Temporarily add custom keychain to search list so codesign locates the identity.
-# shellcheck disable=SC2086
-security list-keychains -d user -s $OLD_KCS "$KC"
+security list-keychains -d user -s ${OLD_KCS[@]+"${OLD_KCS[@]}"} "$KC"
 codesign --force --deep --keychain "$KC" --timestamp=none --sign "$SHA1" --entitlements "$ENTITLEMENTS" "$APP_PATH"
 codesign -dr - "$APP_PATH" 2>&1 | head -n 4
