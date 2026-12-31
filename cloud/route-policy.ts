@@ -36,6 +36,8 @@ export type RouteDecision =
         | 'cloud-public'
         | 'cloud-sync'
         | 'cloud-apps'
+        | 'cloud-ops'
+        | 'cloud-v1'
         | 'mcp'
         | 'settings'
         | 'core';
@@ -186,6 +188,17 @@ export function evaluateCloudRoute(
     )
   ) {
     return { action: 'allow', handler: 'cloud-apps' };
+  }
+  if (pathname === `${API}/cloud/ops/overview` && upperMethod === 'GET') {
+    return { action: 'allow', handler: 'cloud-ops' };
+  }
+  if (
+    (pathname === `${API}/v1/pricing` && upperMethod === 'GET') ||
+    (pathname.startsWith(`${API}/`) &&
+      /^\/v1\/workflows\/[^/]+\/run$/.test(pathname.slice(API.length)) &&
+      upperMethod === 'POST')
+  ) {
+    return { action: 'allow', handler: 'cloud-v1' };
   }
   if (matchesPrefix(pathname, `${API}/cloud/admin`)) {
     return { action: 'deny', status: 403, code: 'admin_api_disabled', message: 'Use admin CLI in Phase 1' };

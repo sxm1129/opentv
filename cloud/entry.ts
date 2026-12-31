@@ -89,6 +89,7 @@ import {
 } from './routes/billing-endpoints.ts';
 import { handlePublicReviewRoute, handleStudioCloudRoute } from './routes/studio-endpoints.ts';
 import { handleSyncAppsCloudRoute } from './routes/sync-apps-endpoints.ts';
+import { handleCloudOpsRoute, handleCloudV1Route } from './routes/enterprise-endpoints.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const API = standaloneApiPrefix;
@@ -597,7 +598,9 @@ export async function createCloudGateway(
       if (decision.handler === 'mcp') return handleRemoteMcpRequest(c, phase2Deps);
       if (decision.handler === 'cloud-webhook') return handleStripeWebhookRoute(c, billingDeps);
       if (decision.handler === 'cloud-public') return handlePublicReviewRoute(c, studioDeps, pathname);
+      if (decision.handler === 'cloud-ops') return handleCloudOpsRoute(c, { pool, adminToken: config.adminToken, apiPrefix: API }, pathname);
       const rawToken = readSessionTokenFromCookie(c.req.raw.headers.get('cookie'), config.publicOrigin);
+      if (decision.handler === 'cloud-v1') return handleCloudV1Route(c, { pool, apiPrefix: API, trustedOrigins, publicOrigin: config.publicOrigin, logger, syncAppsDeps, resolveSession: () => authService.getSessionByToken(rawToken) }, pathname);
       if (decision.handler === 'health') {
         if (pathname === `${API}/health/live`) return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
         if (pathname === `${API}/health/ready`) {
