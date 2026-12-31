@@ -65,7 +65,7 @@ async function seedWorkspace(
 
 test('migration 005 creates Phase 2 tables idempotently and enforces append-only content_moderation_logs for opentv', async (t) => {
   const db = await createIsolatedPg(t);
-  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '006_phase2_integration_and_phase3_studio.sql');
+  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '007_phase2_sync_and_apps.sql');
 
   const rerun = await migrateDatabase(db.bootstrapPool);
   assert.deepEqual(rerun.applied, []);

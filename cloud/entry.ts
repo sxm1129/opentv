@@ -88,6 +88,7 @@ import {
   handleStripeWebhookRoute,
 } from './routes/billing-endpoints.ts';
 import { handlePublicReviewRoute, handleStudioCloudRoute } from './routes/studio-endpoints.ts';
+import { handleSyncAppsCloudRoute } from './routes/sync-apps-endpoints.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const API = standaloneApiPrefix;
@@ -495,6 +496,7 @@ export async function createCloudGateway(
     pool, apiPrefix: API, trustedOrigins, reviewLimiter, getClientIp: authDeps.getClientIp,
     s3, mediaSigningSecret: config.otpPepper,
   };
+  const syncAppsDeps = { pool, s3, apiPrefix: API, trustedOrigins };
 
   outerApp.use('*', async (c, next) => {
     const reqId = sanitizeIncomingRequestId(c.req.raw.headers.get('x-request-id')) ?? randomUUID();
@@ -622,6 +624,7 @@ export async function createCloudGateway(
       if (decision.handler === 'cloud-phase2') return handlePhase2CloudRoute(c, phase2Deps, session, pathname);
       if (decision.handler === 'cloud-billing') return handleBillingCloudRoute(c, billingDeps, session, pathname);
       if (decision.handler === 'cloud-studio') return handleStudioCloudRoute(c, studioDeps, session, pathname);
+      if (decision.handler === 'cloud-sync' || decision.handler === 'cloud-apps') return handleSyncAppsCloudRoute(c, syncAppsDeps, session, pathname);
       if (decision.handler === 'cloud-session') {
         if (pathname.startsWith(`${API}/cloud/workspaces`)) {
           if (c.req.method.toUpperCase() !== 'GET') {

@@ -34,6 +34,8 @@ export type RouteDecision =
         | 'cloud-webhook'
         | 'cloud-studio'
         | 'cloud-public'
+        | 'cloud-sync'
+        | 'cloud-apps'
         | 'mcp'
         | 'settings'
         | 'core';
@@ -165,6 +167,25 @@ export function evaluateCloudRoute(
     )
   ) {
     return { action: 'allow', handler: 'cloud-studio' };
+  }
+  if (
+    pathname.startsWith(`${API}/`) &&
+    (
+      (/^\/cloud\/projects\/[^/]+\/sync\/manifest$/.test(pathname.slice(API.length)) && upperMethod === 'GET') ||
+      (/^\/cloud\/projects\/[^/]+\/sync\/(?:diff|dedup|ack)$/.test(pathname.slice(API.length)) && upperMethod === 'POST')
+    )
+  ) {
+    return { action: 'allow', handler: 'cloud-sync' };
+  }
+  if (
+    pathname.startsWith(`${API}/`) &&
+    (
+      (pathname === `${API}/cloud/templates` && (upperMethod === 'GET' || upperMethod === 'POST')) ||
+      (/^\/cloud\/templates\/[^/]+$/.test(pathname.slice(API.length)) && (upperMethod === 'GET' || upperMethod === 'DELETE')) ||
+      (/^\/cloud\/templates\/[^/]+\/run$/.test(pathname.slice(API.length)) && upperMethod === 'POST')
+    )
+  ) {
+    return { action: 'allow', handler: 'cloud-apps' };
   }
   if (matchesPrefix(pathname, `${API}/cloud/admin`)) {
     return { action: 'deny', status: 403, code: 'admin_api_disabled', message: 'Use admin CLI in Phase 1' };
