@@ -1209,8 +1209,8 @@ export async function alignSequentialAudioTracks(
       if (probe.durationSec > 0) {
         audioDur = probe.durationSec;
       }
-    } catch {
-      // Keep default duration fallback
+    } catch (err) {
+      console.warn('[ffmpeg] voiceover probe failed, using 3s fallback:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'error'));
     }
     nextVoiceoverSec = startSec + Math.max(0.5, audioDur);
     voiceoverIdx =

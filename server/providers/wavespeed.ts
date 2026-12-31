@@ -128,7 +128,7 @@ export async function generateWaveSpeedMedia(opts: {
     body: JSON.stringify(payload),
     signal: withTimeout(opts.signal, 90_000),
   });
-  const submitJson = (await submitRes.json().catch(() => null)) as { code?: number; data?: any; message?: string } | null;
+  const submitJson = (await submitRes.json().catch(() => null)) as { code?: number; data?: any; message?: string } | null; // fail-open: non-JSON submit response falls back to HTTP status error
   if (!submitRes.ok || (submitJson?.code !== undefined && String(submitJson.code) !== '200')) {
     const bodyCode = Number(submitJson?.code);
     const status = !submitRes.ok ? submitRes.status : (bodyCode === 401 || bodyCode === 402 || bodyCode === 403 ? bodyCode : submitRes.status);

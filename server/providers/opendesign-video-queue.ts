@@ -332,8 +332,8 @@ export class OpenDesignVideoQueue {
           activeCount: bucket.activeCount,
           position: i + 1,
         });
-      } catch {
-        // Listener errors must never corrupt queue state.
+      } catch (err) { // fail-open: listener errors must never corrupt queue state
+        console.warn('[video-queue] onWaiting listener failed:', err instanceof Error ? err.name : 'unknown');
       }
     }
   }

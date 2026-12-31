@@ -29,12 +29,12 @@ export async function removeAssetThumbnails(root: string, relativePath: string) 
     const dir = await cacheDirectory(root, false);
     await deleteCachedFrames(dir, relativePath);
   } catch {
-    // Missing or read-only derived files must not block deletion of the original.
+    // fail-open: missing or read-only derived files must not block deletion of the original.
   }
 }
 
 async function cachedFrame(file: string, source: string, relative: string, version: string, size: number, signal: AbortSignal) {
-  const info = await lstat(file).catch(() => null);
+  const info = await lstat(file).catch(() => null); // fail-open: cache miss or unreadable thumbnail triggers regeneration
   if (info?.isFile() && info.size > 0 && info.size < 4 * 1024 * 1024) return readFile(file);
   if (info && !info.isFile()) throw new Error('Invalid cache entry');
   const key = source + ':' + version;
@@ -61,7 +61,7 @@ async function cachedFrame(file: string, source: string, relative: string, versi
           if (await revision(source) !== version) throw new Error('Source changed');
           await renameWithRetry(temporary, file);
           // Deletion or replacement can race with Windows sharing retries.
-          if (await revision(source).catch(() => null) !== version) {
+          if (await revision(source).catch(() => null) !== version) { // fail-open: missing or unreadable source after publish counts as changed
             await rm(file, { force: true });
             throw new Error('Source changed');
           }

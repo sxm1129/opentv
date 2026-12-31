@@ -206,7 +206,7 @@ async function resolveBinaryOnPath(name: string, env?: NodeJS.ProcessEnv): Promi
     const { stdout } = await execFileAsync(locator, [name], { timeout: 4000, ...(env ? { env } : {}) });
     const first = stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     return first && existsSync(first) ? first : undefined;
-  } catch { return undefined; }
+  } catch { return undefined; } // fail-open: binary not found on PATH
 }
 
 async function findNativeScultaBinary(env: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -229,7 +229,7 @@ async function findNpxCommand(env?: NodeJS.ProcessEnv): Promise<string | undefin
   try {
     await execFileAsync(npxName, ['--version'], { timeout: 4000, ...(env ? { env } : {}) });
     return npxName;
-  } catch { return undefined; }
+  } catch { return undefined; } // fail-open: npx is unavailable or failed version probe
 }
 
 async function resolveScultaCommand(env?: NodeJS.ProcessEnv): Promise<ScultaCommandSpec | null> {
@@ -342,6 +342,7 @@ function tryParseEvalJson(stdout: string): ScultaEvalJson | null {
       try {
         return JSON.parse(trimmed.slice(start, end + 1)) as ScultaEvalJson;
       } catch {
+        // fail-open: non-JSON stdout falls back to plain-text lint summary
         return null;
       }
     }

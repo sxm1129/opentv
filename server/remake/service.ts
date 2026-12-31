@@ -84,7 +84,7 @@ export class RemakeService {
         (['atlascloud', 'wavespeed', 'fal', 'aiapbot'].includes(p.kind) && !p.hasApiKey)).map(p => p.id));
       return models.filter(m => m.available !== false && !unavailable.has(m.providerId) && (!m.modality || m.modality === modality) &&
         (modality !== 'audio' || !/music|sfx|sound.effects|transcri|speech.to.text/i.test([m.id, ...(m.categories ?? [])].join(' '))));
-    } catch { return []; }
+    } catch (err) { console.warn('[remake] listModels failed:', err instanceof Error ? err.name : 'unknown'); return []; } // fail-open: provider catalog failure degrades capabilities list to empty
   }
 
   private async modelDefaults() {
@@ -126,7 +126,7 @@ export class RemakeService {
     if (!portraitPattern.test(id)) throw noItem();
     const root = await this.libraryRoot();
     const file = path.join(root, id + '.png');
-    if (await realpath(file).catch(() => '') !== file || !(await stat(file)).isFile()) throw noItem();
+    if (await realpath(file).catch(() => '') !== file || !(await stat(file)).isFile()) throw noItem(); // fail-open: missing or unresolvable portrait returns 404
     return file;
   }
 
@@ -145,7 +145,7 @@ export class RemakeService {
         const { name, prompt, materialId } = JSON.parse(await readFile(path.join(entry.parentPath, entry.name), 'utf8'));
         if (materialId) linked.add(materialId);
         items.push({ id, name, prompt, materialId, kind: 'character', source: 'user', imageUrl: portraitUrl(id) });
-      } catch { /* Skip incomplete entries. */ }
+      } catch { /* fail-open: skip incomplete or corrupted library entry */ }
     }
     for (const a of assets) {
       const base = path.basename(a.name).toLowerCase();
@@ -222,7 +222,7 @@ export class RemakeService {
     const saving = this.materials.then(() => this.store.createUserMaterial({
       name, nameEn: name, description, promptSnippet: description, category: 'character', tags: ['remake', id],
       characterSheet: { appearance: description, wardrobe: styleHint || '' },
-    })).catch(() => null);
+    })).catch((err) => { console.warn('[remake] material index save failed:', err instanceof Error ? err.name : 'unknown'); return null; }); // fail-open: material index write failure does not block saved portrait
     this.materials = saving;
     const material = await saving;
     if (material) item.materialId = material.id;

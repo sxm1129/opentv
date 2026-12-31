@@ -219,7 +219,7 @@ export function startLocalH3(providers: ProviderService, options: H3Options = {}
   const log = (line: string) => {
     status.lines.push(line);
     if (!writable) return;
-    try { appendFileSync(status.logPath, line + '\n', { mode: 0o600 }); } catch { /* Keep live status available. */ }
+    try { appendFileSync(status.logPath, line + '\n', { mode: 0o600 }); } catch { /* fail-open: keep live install status available when log append fails */ }
   };
   // Shared data may also be used from an independent stdio MCP process.
   void lockfile.lock(installDir(), {

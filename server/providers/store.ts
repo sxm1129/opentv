@@ -708,7 +708,7 @@ export class ProviderService {
       this.clearModelCatalogCache();
       return next;
     }));
-    this.writeQueue = run.then(() => undefined, () => undefined);
+    this.writeQueue = run.then(() => undefined, () => undefined); // fail-open: caller receives run rejection while queue continues
     return run;
   }
 
@@ -1368,7 +1368,7 @@ export class ProviderService {
       this.lastOpenDesignCacheEpoch = odEpoch;
     }
     const cacheKey = cloudCatalogCacheKey('||', this.cloudHooks); const cached = cacheKey ? this.modelCatalogCache.get(cacheKey) : undefined;
-    if (cached) { if (cached.retries.some(d => Date.now() >= d()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) void this.listModelsWithWarnings({}).catch(() => {}); return cached.result.models; }
+    if (cached) { if (cached.retries.some(d => Date.now() >= d()) || Date.now() - cached.fetchedAt >= MODEL_CATALOG_CACHE_TTL_MS) void this.listModelsWithWarnings({}).catch((err) => { console.warn('[providers] background catalog refresh failed:', err instanceof Error ? err.name : 'error'); }); return cached.result.models; }
     const fallback = this.maasOnly ? [] : (this.cloudHooks?.isModelAllowed ? CURATED_MODELS.filter(this.cloudHooks.isModelAllowed) : CURATED_MODELS);
     const fetchPromise = this.listModels({}).catch(() => fallback);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2395,7 +2395,7 @@ export class ProviderService {
       );
       if (readyByok.length > 0) {
         const resolvedAlias = resolveModelAlias(rawModel);
-        const byokModels = await this.collectModels(readyByok, { modality }).catch(() => []);
+        const byokModels = await this.collectModels(readyByok, { modality }).catch(() => []); // fail-open: BYOK lookup miss falls through to default resolution
         const matchedByok = byokModels.find(
           (m) =>
             isModelAvailable(m) &&
@@ -2418,7 +2418,7 @@ export class ProviderService {
     }
 
     const scope = await this.getOpenDesignScopeOptions();
-    const odStatus = await getOpenDesignAccountStatus(false, scope).catch(() => null);
+    const odStatus = await getOpenDesignAccountStatus(false, scope).catch(() => null); // fail-open: treat account probe failure as signed out during auto-select
     if (!odStatus?.signedIn) {
       return {
         ...(rawModel ? { model: rawModel } : {}),
@@ -2428,7 +2428,7 @@ export class ProviderService {
 
     const odCatalog =
       modality === 'text'
-        ? await listOpenDesignTextModels(false, undefined, scope).catch(() => [])
+        ? await listOpenDesignTextModels(false, undefined, scope).catch(() => []) // fail-open: catalog miss keeps existing model binding
         : (await listOpenDesignModelsWithWarnings(false, modality, scope).catch(() => ({ models: [] }))).models.filter(
             (m) => m.modality === modality,
           );
@@ -3421,7 +3421,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
           mode: node.data.mode,
         });
         return provider.kind === 'opendesign-account';
-      } catch {
+      } catch { // fail-open: model resolution failure means video cannot be confirmed as OpenDesign
         return false;
       }
     },

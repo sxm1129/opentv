@@ -282,7 +282,7 @@ async function readJsonSafe<T>(filePath: string): Promise<T | null> {
     const raw = await readFile(filePath, 'utf8');
     if (!raw.trim()) return null;
     return JSON.parse(raw) as T;
-  } catch {
+  } catch { // fail-open: unreadable or malformed JSON file is treated as absent
     return null;
   }
 }
@@ -478,10 +478,10 @@ export class SkillStore {
   private mutationQueue: Promise<unknown> = Promise.resolve();
 
   private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.mutationQueue.catch(() => undefined).then(fn);
+    const run = this.mutationQueue.catch(() => undefined).then(fn); // fail-open: prior mutation failure must not block queued skill mutations
     this.mutationQueue = run.then(
       () => undefined,
-      () => undefined,
+      () => undefined, // fail-open: error is surfaced via returned run promise while keeping queue alive
     );
     return run;
   }
@@ -725,7 +725,7 @@ export class SkillStore {
   }
 
   private async loadHostedCatalog(refresh: boolean): Promise<LoadedCatalogBundle> {
-    const bundled = this.packagedDesktop ? await this.readRepositoryManifest().catch(() => null) : null;
+    const bundled = this.packagedDesktop ? await this.readRepositoryManifest().catch(() => null) : null; // fail-open: missing bundled manifest skips offline baseline comparison
     const catalogUrl = this.getHostedCatalogUrl();
     let normalizedCatalogUrl: string | undefined;
     let cacheManifestPath: string | undefined;
@@ -1041,8 +1041,7 @@ export class SkillStore {
         if (sha256Hex(cachedBytes) === fileEntry.sha256) {
           return { skill, file: fileEntry, bytes: cachedBytes };
         }
-      } catch {
-        // Fall through to remote fetch if cache object is corrupted.
+      } catch (err) { console.warn('[skills] cache object read failed:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'unknown')); // fail-open: corrupted cache object falls through to remote fetch
       }
     }
 
@@ -1051,7 +1050,7 @@ export class SkillStore {
     }
     const remoteUrl = this.resolveHostedObjectUrl(bundle, skill, fileEntry);
     const readBundled = async () => {
-      const local = await readSafeFileWithin(path.join(this.repoSkillsDir, skill.id), relPath).catch(() => null);
+      const local = await readSafeFileWithin(path.join(this.repoSkillsDir, skill.id), relPath).catch(() => null); // fail-open: missing bundled skill file falls through to remote fetch
       return local && sha256Hex(local) === fileEntry.sha256 ? local : null;
     };
     // The bundled files are already a local object cache. In particular, do not wait

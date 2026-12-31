@@ -34,10 +34,10 @@ async function scan(dir: string) {
   const sources = new Set<string>();
   // Fail closed on an incomplete walk. An unreadable subtree is not evidence
   // that an original has been deleted.
-  const complete = !names.length || await collectSources(path.dirname(dir), 'assets', sources).then(() => true, () => false);
+  const complete = !names.length || await collectSources(path.dirname(dir), 'assets', sources).then(() => true, () => false); // fail-open: incomplete walk returns false so pruning fails closed
   for (const name of names) {
     const file = path.join(dir, name);
-    const info = await lstat(file).catch(() => null);
+    const info = await lstat(file).catch(() => null); // fail-open: entry may disappear or be unreadable during scan
     if (!info?.isFile()) continue;
     if (complete && !sources.has(derived.exec(name)![1])) {
       await rm(file, { force: true });
@@ -67,7 +67,7 @@ export function deleteCachedFrames(dir: string, relative: string) {
 // Serialize publication and pruning per project, without holding a lock during
 // FFmpeg. Rebuild the bounded index on first use and hourly while in use.
 function serialize(dir: string, run: () => Promise<void>) {
-  const result = (writes.get(dir) ?? Promise.resolve()).catch(() => {}).then(async () => {
+  const result = (writes.get(dir) ?? Promise.resolve()).catch(() => {}).then(async () => { // fail-open: prior queued task already rejected its own caller
     if (!(await lstat(dir)).isDirectory()) throw new Error('Invalid cache directory');
     await run();
   });

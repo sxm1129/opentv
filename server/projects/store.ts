@@ -487,14 +487,14 @@ export class ProjectStore {
     const scope = this.canvasWrites.getStore();
     if (!scope?.active || scope.id !== projectId) return this.withProjectLock(projectId, fn);
     const next = scope.tail.then(fn);
-    scope.tail = next.then(() => undefined, () => undefined);
+    scope.tail = next.then(() => undefined, () => undefined); // fail-open: error is surfaced via returned next promise while keeping write queue alive
     return next;
   }
 
   private async withQueuedLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.projectLocks.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(fn);
-    const tracked = next.then(() => undefined, () => undefined);
+    const next = prev.catch(() => undefined).then(fn); // fail-open: prior lock failure must not block subsequent queued writes
+    const tracked = next.then(() => undefined, () => undefined); // fail-open: error is surfaced via returned next promise while keeping lock queue alive
     this.projectLocks.set(key, tracked);
     try { return await next; } finally {
       if (this.projectLocks.get(key) === tracked) this.projectLocks.delete(key);
@@ -537,7 +537,7 @@ export class ProjectStore {
     try {
       const records = await readJsonFile<LinkedProjectRecord[]>(this.linkedRegistryPath);
       return Array.isArray(records) ? records : [];
-    } catch {
+    } catch { // fail-open: missing or unreadable linked registry is treated as empty
       return [];
     }
   }
@@ -1552,7 +1552,7 @@ export class ProjectStore {
 
     const projectJsonPath = path.join(project.rootDir, 'project.json');
     if (existsSync(projectJsonPath)) {
-      const info = await stat(projectJsonPath).catch(() => null);
+      const info = await stat(projectJsonPath).catch(() => null); // fail-open: missing file metadata omits sizeBytes
       seen.add('project.json');
       results.push({
         relativePath: 'project.json',
@@ -1567,7 +1567,7 @@ export class ProjectStore {
       const rel = c.file;
       if (!rel || seen.has(rel)) continue;
       const abs = path.join(project.rootDir, rel);
-      const info = await stat(abs).catch(() => null);
+      const info = await stat(abs).catch(() => null); // fail-open: missing or unreadable canvas file is skipped from listing
       if (!info?.isFile()) continue;
       seen.add(rel);
       results.push({
@@ -1723,7 +1723,7 @@ export class ProjectStore {
         await this.updateProject(latest.id, { coverAssetPath: posterRel });
       }
     } catch {
-      // Best-effort cover generation must never fail asset saving.
+      // fail-open: best-effort cover generation must never fail asset saving.
     }
   }
 

@@ -71,7 +71,7 @@ export async function submitImageWithRecovery(
   };
   const res = await send();
   if (res.status !== 503 || !headers['Idempotency-Key'] || res.headers.has('Retry-After')) return res;
-  const refusal = await res.clone().json().catch(() => null);
+  const refusal = await res.clone().json().catch(() => null); // fail-open: non-JSON 503 refusal body skips retry and returns original response
   if (refusal?.error !== 'service_unavailable' || refusal.task_id ||
       !/membership entitlement is temporarily unavailable/i.test(String(refusal.message))) return res;
   await res.body?.cancel().catch(() => {});

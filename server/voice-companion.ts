@@ -142,7 +142,7 @@ export function resolveVoiceAmrConfig(env: NodeJS.ProcessEnv = process.env, maas
   try {
     const url = new URL(endpoint);
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null;
-  } catch {
+  } catch { // fail-open: malformed endpoint URL disables optional direct AMR config
     return null;
   }
   return { endpoint, apiKey };
@@ -719,8 +719,7 @@ function createVisionPlanNdjsonStream(input: {
             const parsed = JSON.parse(cleaned) as Record<string, unknown>;
             if (parsed.type === 'done') sawDone = true;
             emit(parsed);
-          } catch {
-            // Ignore malformed fragment lines.
+          } catch { // fail-open: ignore malformed NDJSON fragment lines in stream
           }
         };
 
@@ -748,8 +747,7 @@ function createVisionPlanNdjsonStream(input: {
                 contentLineBuffer = contentLineBuffer.slice(cNl + 1);
                 flushContentLine(fullLine);
               }
-            } catch {
-              // Ignore partial SSE JSON.
+            } catch { // fail-open: ignore partial or malformed SSE JSON chunks
             }
           }
         }
@@ -1037,7 +1035,7 @@ async function resolvePlannerProviderTarget(
 
     const odProvider = providerList.find((p) => p.kind === 'opendesign-account' && isUsable(p));
     if (odProvider) {
-      const catalog = await providers.listModels({ modality: 'text', providerId: odProvider.id }).catch(() => []);
+      const catalog = await providers.listModels({ modality: 'text', providerId: odProvider.id }).catch(() => []); // fail-open: model catalog lookup failure falls back to provider default model
       const odModels = catalog.filter((m) => m.providerId === odProvider.id);
       const preferred =
         odModels.find((m) => m.id === `opendesign:${AMR_MODEL}` || m.id === AMR_MODEL) ||
@@ -1050,14 +1048,14 @@ async function resolvePlannerProviderTarget(
     }
 
     for (const byok of providerList.filter((p) => p.kind !== 'opendesign-account' && isUsable(p))) {
-      const catalog = await providers.listModels({ modality: 'text', providerId: byok.id }).catch(() => []);
+      const catalog = await providers.listModels({ modality: 'text', providerId: byok.id }).catch(() => []); // fail-open: model catalog lookup failure skips provider or uses defaultTextModel
       const usable = catalog.filter((m) => m.providerId === byok.id && m.available !== false);
       const preferred = byok.kind === 'aiapbot' ? defaultAiapbotTextModel(usable, () => true) : usable[0];
       const verifiedDefault = byok.kind === 'aiapbot' ? usable.find((m) => m.id === byok.defaultTextModel)?.id : byok.defaultTextModel;
       const model = verifiedDefault || preferred?.id;
       if (model) return { providerId: byok.id, model };
     }
-  } catch {
+  } catch { // fail-open: provider discovery failure returns null vision model
     return null;
   }
   return null;
@@ -1190,7 +1188,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
   // Freefall-aligned streaming command endpoint:
   // Instant Commands (1ms) -> Pluggable VLM (cloud AMR or local Ollama/MLX-VLM) -> Plain-text LineParser -> Safety Gate.
   routes.post('/freefall-stream', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to missing-field 400 validation
       transcript?: string;
       jpegBase64?: string;
       elements?: AccessibilityElement[];
@@ -1246,7 +1244,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
 
   // Direct LiveKit multilingual EOU probability endpoint (~6ms, zero prompt hacking).
   routes.post('/eou', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to empty transcript response
       text?: string;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     };
@@ -1259,7 +1257,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
 
   // Freefall-style NDJSON streaming vision planner: frontend starts executing Step 1 the instant Line 2 lands!
   routes.post('/vision-plan-stream', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to missing-field 400 validation
       transcript?: string;
       jpegBase64?: string;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -1289,7 +1287,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
 
   // Pure Vision Brain planning endpoint: inspects 1280x720 screenshot -> Dexter visual click + type steps.
   routes.post('/vision-plan', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to missing-field 400 validation
       transcript?: string;
       jpegBase64?: string;
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -1326,7 +1324,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
 
   // Local Dexter-1-0.8B MLX visual grounding proxy (~245ms/click on M5 Pro).
   routes.post('/dexter-click', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to empty predict payload
       jpegBase64?: string;
       task?: string;
       cursorX?: number;
@@ -1408,7 +1406,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
 
   routes.post('/turn', async (c) => {
     const t0 = performance.now();
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to empty transcript response
       transcript?: string;
       isFinalPause?: boolean;
       localOnly?: boolean;
@@ -1633,12 +1631,12 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
   });
 
   routes.post('/system-action', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as VoiceAction;
+    const body = (await c.req.json().catch(() => ({}))) as VoiceAction; // fail-open: malformed JSON body fails action validation
     const result = await executeMacOsAction(body);
     return c.json(result, result.ok ? 200 : 400);
   });
 
-  const localModelBody = (c: Context) => c.req.json<{ id?: string }>().catch((): { id?: string } => ({}));
+  const localModelBody = (c: Context) => c.req.json<{ id?: string }>().catch((): { id?: string } => ({})); // fail-open: malformed JSON body falls back to missing-id 400 validation
   // Local model inventory, background download, cancel, and safe cleanup endpoints.
   routes.get('/local-models', async (c) => {
     const data = await listLocalModels(c.req.query('locale'));
@@ -1706,7 +1704,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
   // Trigger native macOS system permission prompt directly (AXIsProcessTrustedWithOptions / CGRequestScreenCaptureAccess),
   // and open the matching System Settings pane when needed.
   routes.post('/request-os-permission', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { kind?: 'accessibility' | 'screen' | 'both' };
+    const body = (await c.req.json().catch(() => ({}))) as { kind?: 'accessibility' | 'screen' | 'both' }; // fail-open: malformed JSON body defaults permission request kind to both
     const kind = body.kind || 'both';
     if (process.platform !== 'darwin') {
       return c.json({ ok: false, error: 'only supported on macOS' }, 400);
@@ -1785,7 +1783,7 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
   // an execution error (toast, workflowErrors, or node error) right after a voice action.
   routes.post('/recover', async (c) => {
     const t0 = performance.now();
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: malformed JSON body falls back to empty recovery input
       goal?: string;
       errorMessage?: string;
       context?: Record<string, unknown>;

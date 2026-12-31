@@ -276,7 +276,7 @@ export async function testLocalVideoConnection(
           latencyMs: Date.now() - startedAt,
         };
       }
-      const json = (await res.json().catch(() => null)) as { data?: unknown[] } | null;
+      const json = (await res.json().catch(() => null)) as { data?: unknown[] } | null; // fail-open: model count is optional health-check metadata
       const remoteCount = Array.isArray(json?.data) ? json.data.length : undefined;
       return {
         ok: true,
@@ -302,7 +302,7 @@ export async function testLocalVideoConnection(
         latencyMs: Date.now() - startedAt,
       };
     }
-    const stats = (await res.json().catch(() => null)) as {
+    const stats = (await res.json().catch(() => null)) as { // fail-open: system stats are optional health-check metadata
       system?: { comfyui_version?: string };
       devices?: Array<{ name?: string }>;
     } | null;
@@ -416,10 +416,10 @@ async function uploadComfyImage(
     signal: withTimeout(signal, 60_000),
   });
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
+    const errText = await res.text().catch(() => ''); // fail-open: fallback to empty detail when upload error body is unreadable
     throw localResponseError(res.status, `ComfyUI /upload/image failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
   }
-  const json = (await res.json().catch(() => null)) as { name?: string; subfolder?: string } | null;
+  const json = (await res.json().catch(() => null)) as { name?: string; subfolder?: string } | null; // fail-open: null triggers missing-filename error below
   if (!json?.name) {
     throw new Error('ComfyUI /upload/image returned no filename');
   }
@@ -482,13 +482,13 @@ async function buildComfyVideoWorkflow(opts: {
       signal: withTimeout(opts.signal, 3_000),
     });
     if (infoRes.ok) {
-      const infoJson = (await infoRes.json().catch(() => null)) as Record<string, unknown> | null;
+      const infoJson = (await infoRes.json().catch(() => null)) as Record<string, unknown> | null; // fail-open: optional /object_info falls back to default graph
       if (infoJson && typeof infoJson === 'object') {
         objectInfoKeys = Object.keys(infoJson);
       }
     }
   } catch {
-    /* fail soft and use default workflow graph */
+    // fail-open: optional /object_info probe falls back to default workflow graph
   }
 
   const freeVideoNode = objectInfoKeys.find((k) =>
@@ -649,7 +649,7 @@ async function runComfyPromptAndDownload(opts: {
     signal: withTimeout(opts.signal, 30_000),
   });
   if (!promptRes.ok) {
-    const errText = await promptRes.text().catch(() => '');
+    const errText = await promptRes.text().catch(() => ''); // fail-open: fallback to empty detail when prompt error body is unreadable
     throw localResponseError(promptRes.status, `Local ComfyUI/FreeVideo /prompt failed (HTTP ${promptRes.status}): ${errText.slice(0, 400)}`);
   }
 
@@ -684,7 +684,7 @@ async function runComfyPromptAndDownload(opts: {
     });
 
     if (histRes.ok) {
-      const histJson = (await histRes.json().catch(() => null)) as Record<string, Record<string, unknown>> | null;
+      const histJson = (await histRes.json().catch(() => null)) as Record<string, Record<string, unknown>> | null; // fail-open: ignore transient non-JSON poll body and retry
       const entry = histJson?.[promptId];
       if (entry && typeof entry === 'object') {
         const statusObj = entry.status as { status_str?: string; completed?: boolean; messages?: unknown[] } | undefined;
@@ -792,7 +792,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     signal: withTimeout(opts.signal, 60_000),
   });
   if (!createRes.ok) {
-    const errText = await createRes.text().catch(() => '');
+    const errText = await createRes.text().catch(() => ''); // fail-open: fallback to empty detail when create error body is unreadable
     throw localResponseError(createRes.status, `SGLang /v1/videos failed (HTTP ${createRes.status}): ${errText.slice(0, 400)}`);
   }
 
@@ -1133,7 +1133,7 @@ export async function generateLocalImage(
       signal: withTimeout(opts.signal, 120_000),
     });
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
+      const errText = await res.text().catch(() => ''); // fail-open: fallback to empty detail when image error body is unreadable
       throw localResponseError(res.status, `Local /v1/images/generations failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
     }
     const json = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
@@ -1247,7 +1247,7 @@ export async function verifyLocalH3Engine(report: LocalH3DoctorReport, targetEng
       cwd: path.dirname(service.binaryPath), timeout: 10_000,
     });
     return true;
-  } catch {
+  } catch (err) { console.warn('[local-video] H3 engine verification failed:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'error'));
     return false;
   }
 }

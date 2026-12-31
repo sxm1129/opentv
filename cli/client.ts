@@ -48,7 +48,7 @@ export async function probeOriginHealth(origin: string, timeoutMs = 1_500): Prom
       signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok && res.headers.get('X-OpenTV-Auth') !== 'required';
-  } catch {
+  } catch { // fail-open: unreachable or timed-out Studio origin reports unhealthy
     return false;
   }
 }
@@ -58,7 +58,7 @@ export async function detectLiveRuntime(
 ): Promise<HealthProbeResult | null> {
   const env = options.env ?? process.env;
   const explicitUrl = options.serverUrl?.trim() || env.OPENTV_SERVER_URL?.trim();
-  const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null);
+  const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null); // fail-open: missing or unreadable runtime state falls back to explicit URL or local mode
 
   const origin = (explicitUrl || runtime?.origin)?.replace(/\/+$/, '');
   if (!origin) return null;
@@ -202,7 +202,7 @@ export class CliClient {
         }),
       });
       if (!res.ok) {
-        const bodyText = await res.text().catch(() => '');
+        const bodyText = await res.text().catch(() => ''); // fail-open: omit unreadable error body from HTTP error message
         throw new CliError(
           'HTTP_MCP_ERROR',
           `MCP tool "${name}" failed with HTTP ${res.status}${bodyText ? `: ${bodyText.slice(0, 300)}` : ''}`,
@@ -282,7 +282,7 @@ export class CliClient {
       }
     }
     const deps = this.getLocalDeps();
-    return await deps.providers.getAccountBalanceUsd().catch(() => null);
+    return await deps.providers.getAccountBalanceUsd().catch(() => null); // fail-open: unavailable account balance reports null
   }
 
   async logoutAccount(): Promise<Record<string, unknown>> {
@@ -305,7 +305,7 @@ export class CliClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspaceId }),
       });
-      const payload = (await res.json().catch(() => ({}))) as { account?: Record<string, unknown>; error?: string };
+      const payload = (await res.json().catch(() => ({}))) as { account?: Record<string, unknown>; error?: string }; // fail-open: non-JSON response falls back to HTTP status error
       if (!res.ok) {
         throw new CliError('WORKSPACE_SWITCH_FAILED', payload.error || `Failed to switch workspace (HTTP ${res.status}).`);
       }
@@ -330,7 +330,7 @@ export class CliClient {
           body: JSON.stringify({ ...scope, expectedRevision: revision }),
         },
       );
-      const payload = (await res.json().catch(() => ({}))) as RunReview & { error?: string; code?: string };
+      const payload = (await res.json().catch(() => ({}))) as RunReview & { error?: string; code?: string }; // fail-open: non-JSON response falls back to HTTP status error
       if (!res.ok) {
         throw new CliError(
           payload.code || 'RUN_REVIEW_FAILED',
@@ -360,7 +360,7 @@ export class CliClient {
         headers: { 'Content-Type': 'application/zip' },
         body: new Uint8Array(bytes),
       });
-      const payload = (await res.json().catch(() => ({}))) as {
+      const payload = (await res.json().catch(() => ({}))) as { // fail-open: non-JSON response falls back to HTTP status error
         project?: ProjectMetadata;
         canvas?: CanvasDocument;
         missingAssets?: unknown[];
@@ -382,9 +382,9 @@ export class CliClient {
 
   async resolveProjectRootDir(projectId: string): Promise<string | undefined> {
     if (this.mode === 'http' && this.origin) {
-      const res = await this.request(`${this.origin}/api/projects/${encodeURIComponent(projectId)}`).catch(() => null);
+      const res = await this.request(`${this.origin}/api/projects/${encodeURIComponent(projectId)}`).catch(() => null); // fail-open: HTTP lookup failure falls back to opentv_list_projects
       if (res?.ok) {
-        const data = (await res.json().catch(() => null)) as { project?: { rootDir?: string } } | null;
+        const data = (await res.json().catch(() => null)) as { project?: { rootDir?: string } } | null; // fail-open: non-JSON project payload falls back to opentv_list_projects
         if (typeof data?.project?.rootDir === 'string' && data.project.rootDir) {
           return data.project.rootDir;
         }
@@ -443,14 +443,14 @@ export class CliClient {
         method: 'DELETE',
         headers: { 'Mcp-Session-Id': this.mcpSessionId },
         signal: AbortSignal.timeout(1_000),
-      }).catch(() => undefined);
+      }).catch(() => undefined); // fail-open: best-effort HTTP MCP session teardown
       this.mcpSessionId = null;
     }
     if (this.localDeps) {
       cancelPendingLogin();
     }
     if (this.tracker) {
-      await this.tracker.shutdown(1_500).catch(() => undefined);
+      await this.tracker.shutdown(1_500).catch(() => undefined); // fail-open: best-effort telemetry flush on CLI shutdown
       this.tracker = null;
     }
   }

@@ -113,7 +113,7 @@ function readCatalog(key: string, opts: CatalogRequest): CatalogFlight | undefin
   let success = false;
   const controller = new AbortController();
   const request = requestCompatibleApi({ ...opts, signal: controller.signal }, '/models').then(async res => {
-    const json = res.ok ? await res.json().catch(() => null) : null;
+    const json = res.ok ? await res.json().catch(() => null) : null; // fail-open: malformed /models body reports unavailable catalog
     const data = Array.isArray(json?.data) ? json.data : undefined;
     controller.signal.throwIfAborted();
     success = !!data;
@@ -426,7 +426,7 @@ export async function generateCompatibleText(opts: CompatibleTextOptions, reques
   currentGeneration()?.textResponse(response.status);
   if (!response.ok) {
     if (opts.httpError) throw opts.httpError(response.status, await readErrorBody(response));
-    const safe = redactProviderDetail(await response.text().catch(() => ''), opts.apiKey);
+    const safe = redactProviderDetail(await response.text().catch(() => ''), opts.apiKey); // fail-open: fallback to empty detail if error body is unreadable
     throw providerHttpError({ status: response.status, message: `Compatible chat failed (HTTP ${response.status}): ${safe}`, providerId: 'openai-compatible', providerKind: 'openai-compatible', safeDetail: safe });
   }
 
@@ -609,7 +609,7 @@ export async function generateCompatibleImage(opts: ImageGenerationRequest & {
     signal: withTimeout(opts.signal, 180_000),
   });
   if (!res.ok) {
-    const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => '');
+    const body = res.headers.get('content-type')?.includes('json') ? await readErrorBody(res) : await res.text().catch(() => ''); // fail-open: fallback to empty detail if error body is unreadable
     const safe = compatibleErrorDetail(body, opts.apiKey);
     throw providerHttpError({ status: res.status, message: `Compatible image failed (HTTP ${res.status}): ${safe}`, providerId: opts.descriptor?.providerId || opts.providerId || 'openai-compatible', providerKind: 'openai-compatible', safeDetail: safe });
   }

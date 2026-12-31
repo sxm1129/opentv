@@ -70,7 +70,7 @@ export class VelaLoginProgress {
           case 'invalid_state': this.failure = frame.error_kind; break;
           default: this.failure = 'runtime';
         }
-      } catch { /* Ignore malformed frames. */ }
+      } catch { /* fail-open: ignore malformed auth stage frames */ }
       return;
     }
     // Older CLIs and the npm launcher share exit 1. Match only known diagnostics.

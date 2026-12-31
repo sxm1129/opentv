@@ -647,7 +647,7 @@ export async function fetchOpenDesignJson(url: string, token: string, options: A
 }> {
   try {
     const res = await requestOpenDesign({ kind: 'account', url, token, ...options });
-    const parsed = await res.json().catch(() => undefined);
+    const parsed = await res.json().catch(() => undefined); // fail-open: non-JSON account response returns status without errorData
     if (!res.ok) return { ok: false, status: res.status, ...(parsed !== undefined ? { errorData: parsed } : {}) };
     return { ok: true, status: res.status, data: parsed };
   } catch {
@@ -1038,7 +1038,7 @@ async function readAvailableBalance(account: AccountStatus): Promise<number | nu
     if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
     const amount = Number(value);
     return Number.isFinite(amount) && amount >= 0 ? amount : null;
-  } catch {
+  } catch (err) { console.warn('[opendesign] balance fetch failed:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'error'));
     return null;
   }
 }
@@ -1077,7 +1077,7 @@ async function readVelaVersion(bin: string): Promise<string | undefined> {
       windowsHide: true,
     });
     return stdout.trim() || undefined;
-  } catch {
+  } catch { // fail-open: optional CLI version probe returns undefined when unavailable
     return undefined;
   }
 }
@@ -1375,7 +1375,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
         ...(error !== undefined ? { error } : {}),
       });
     } catch {
-      // Never affect login flow on telemetry callback error.
+      // fail-open: never affect login flow on telemetry callback error.
     }
   };
 
@@ -1411,7 +1411,7 @@ async function beginLogin(options?: StartLoginOptions): Promise<AccountStatus> {
   }
   lastLoginError = undefined;
   const bin = await resolveVelaBinary();
-  const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null);
+  const command = bin && await velaInvocation(bin, ['login'], buildVelaEnv()).catch(() => null); // fail-open: failed invocation falls through to missing-command handling
   if (generation !== loginGeneration) {
     finishOnce('cancelled', 'cancelled', 'cancel');
     return current;
@@ -1560,7 +1560,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
     await desktopAccount.save(null);
     if (bin && profile?.controlKey) {
       // Preserve Vela's server-side revocation without signing the shared CLI out locally.
-      const handoff = await desktopAccount.handoff().catch(() => null);
+      const handoff = await desktopAccount.handoff().catch(() => null); // fail-open: local sign-out proceeds if handoff dir cannot be created
       if (!handoff) {
         clearOpenDesignCaches();
         return getAccountStatus(true);
@@ -1570,7 +1570,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
         await writePrivateConfig(path.join(handoff, 'config.json'), JSON.stringify({ profiles }));
         await execVela(bin, ['logout'], {
           env: buildVelaEnv(handoff), timeout: 10_000, windowsHide: true,
-        }).catch(() => {});
+        }).catch((err) => { console.warn('[opendesign] detached logout failed:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'error')); });
       } finally {
         await desktopAccount.cleanup(handoff);
       }
@@ -1581,7 +1581,7 @@ export async function logoutOpenDesign(): Promise<AccountStatus> {
       env: buildVelaEnv(amrHome),
       timeout: 10_000,
       windowsHide: true,
-    }).catch(() => {});
+    }).catch((err) => { console.warn('[opendesign] cli logout failed:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'error')); });
   }
   clearOpenDesignCaches();
   return getAccountStatus(true);
@@ -2283,7 +2283,7 @@ export async function fetchExactMediaUsd(
     const raw = await response.json();
     if (expectedScope && cachedStatus?.status.accountScope !== expectedScope) return;
     return confirmedMediaQuote(raw, auth.workspaceId, spec.model, Date.now(), CREDITS_PER_USD, requireExact);
-  } catch {
+  } catch (err) { console.warn('[opendesign] pricing estimate failed:', (err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : 'error'));
     return;
   }
 }
@@ -2295,7 +2295,7 @@ async function loadSpeechModel(
     headers: { Authorization: `Bearer ${auth.token}`, ...buildOpenDesignWorkspaceHeaders(auth.workspaceId) },
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
   });
-  const schema = response.ok ? await response.json().catch(() => null) : null;
+  const schema = response.ok ? await response.json().catch(() => null) : null; // fail-open: null triggers voice schema unavailable error below
   if (!schema?.properties?.voice) {
     throw new Error(`OpenDesign ${modelId}: voice schema unavailable (HTTP ${response.status}).`);
   }
@@ -2486,7 +2486,7 @@ async function uploadOpenDesignReference(
   });
   if (!createRes.ok) {
     if (createRes.status === 401 || createRes.status === 402 || createRes.status === 403 || createRes.status === 429) {
-      const errText = await createRes.text().catch(() => '');
+      const errText = await createRes.text().catch(() => ''); // fail-open: fallback to empty detail if upload init error body is unreadable
       throw new OpenDesignMediaError(modality, createRes.status, errText);
     }
     throw new Error(`OpenDesign upload init failed (HTTP ${createRes.status})`);
@@ -2515,7 +2515,7 @@ async function uploadOpenDesignReference(
   });
   if (!commitRes.ok) {
     if (commitRes.status === 401 || commitRes.status === 402 || commitRes.status === 403 || commitRes.status === 429) {
-      const errText = await commitRes.text().catch(() => '');
+      const errText = await commitRes.text().catch(() => ''); // fail-open: fallback to empty detail if upload commit error body is unreadable
       throw new OpenDesignMediaError(modality, commitRes.status, errText);
     }
     throw new Error(`OpenDesign upload commit failed (HTTP ${commitRes.status})`);
@@ -2530,7 +2530,7 @@ function mediaLimitCode(body: string): MediaLimit {
     if (code === 'video_concurrency_limit_exceeded' || code === 'tier_limit_exceeded') {
       return code;
     }
-  } catch { /* A proxy may send HTML instead. */ }
+  } catch { /* fail-open: proxy may send HTML instead of JSON */ }
   return 'rate_limited';
 }
 
@@ -2540,7 +2540,7 @@ export function parseUnknownRequestState(errText: string): { isUnknownState: boo
     const json = JSON.parse(errText);
     if (json && typeof json === 'object') parsed = json as Record<string, any>;
   } catch {
-    // plain text error body
+    // fail-open: plain text error body has no JSON code field
   }
   const code = String(parsed?.code ?? parsed?.error?.code ?? '').trim().toLowerCase();
   const isUnknownState = code === 'request_state_unknown' || /\brequest_state_unknown\b/i.test(errText);
@@ -2743,11 +2743,11 @@ async function pollOpenDesignTask(
         continue;
       }
       if (res.status === 401 || res.status === 402 || res.status === 403) {
-        const errText = await res.text().catch(() => '');
+        const errText = await res.text().catch(() => ''); // fail-open: fallback to empty detail if poll error body is unreadable
         throw new OpenDesignMediaError(modality, res.status, errText);
       }
       if (res.status === 409) {
-        const bodyText = await res.text().catch(() => '');
+        const bodyText = await res.text().catch(() => ''); // fail-open: fallback to empty body when checking 409 unknown state
         if (parseUnknownRequestState(bodyText).isUnknownState) {
           const elapsedMs = Date.now() - startedAt;
           onProgress?.(Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))), `云端正在确认任务状态（已等待 ${formatElapsedZh(elapsedMs)}）`);
@@ -2902,7 +2902,7 @@ export async function generateOpenDesignImage(opts: {
     : [];
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch((err) => { console.warn('[opendesign] media catalog fetch failed:', err instanceof Error ? err.name : 'error'); return []; });
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   const payload = buildOpenDesignImagePayload(
     {
@@ -2927,7 +2927,7 @@ export async function generateOpenDesignImage(opts: {
   );
   let imageTaskId: string | undefined;
   if (!submitRes.ok) {
-    const errText = await submitRes.text().catch(() => '');
+    const errText = await submitRes.text().catch(() => ''); // fail-open: fallback to empty detail if submit error body is unreadable
     const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
     if (parsed409?.isUnknownState && parsed409.taskId) {
       imageTaskId = parsed409.taskId;
@@ -3150,7 +3150,7 @@ export async function recoverOpenDesignVideo(
     });
     if (!res.ok) {
       if (res.status === 409) {
-        const bodyText = await res.text().catch(() => '');
+        const bodyText = await res.text().catch(() => ''); // fail-open: fallback to empty body when checking 409 unknown state
         if (parseUnknownRequestState(bodyText).isUnknownState) return;
       } else await res.body?.cancel().catch(() => undefined); // fail-open: release unread poll error body
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
@@ -3205,7 +3205,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
       : undefined;
   const initialAuth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!initialAuth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch((err) => { console.warn('[opendesign] media catalog fetch failed:', err instanceof Error ? err.name : 'error'); return []; });
   const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
   if (isExtension && (!modelDesc || !openDesignModelSupportsRequest(modelDesc, 'video', { mode: opts.mode }))) {
     throw new Error(`Cannot confirm video-extend support for "${modelId}" in the OpenDesign catalog.`);
@@ -3263,7 +3263,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
             queueReason: 'video_slot',
             reason: attempt > 0 ? 'rate_limited_requeue' : 'slot_wait',
           }),
-        ).catch(() => undefined);
+        ).catch(() => undefined); // fail-open: queue wait UI callback must not abort video generation
       },
     });
     currentGeneration()?.move('prepare');
@@ -3395,7 +3395,7 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
 
       currentGeneration()?.response(submitRes.status);
       if (!submitRes.ok) {
-        const errText = await submitRes.text().catch(() => '');
+        const errText = await submitRes.text().catch(() => ''); // fail-open: fallback to empty detail if video submit error body is unreadable
         const retryAfterMs = parseRetryAfterMs(submitRes.headers.get('retry-after'));
         const parsed409 = submitRes.status === 409 ? parseUnknownRequestState(errText) : undefined;
         if (parsed409?.isUnknownState) {
@@ -3626,7 +3626,7 @@ export async function generateOpenDesignAudio(opts: {
   });
   currentGeneration()?.response(submitRes.status);
   if (!submitRes.ok) {
-    const errText = await submitRes.text().catch(() => '');
+    const errText = await submitRes.text().catch(() => ''); // fail-open: fallback to empty detail if submit error body is unreadable
     const detail = !isSfx && !isMusic && submitRes.status === 400 && !errText.includes('"issues"')
       ? `${modelId}: check voice and parameters.text. ${errText}` : errText;
     throw new OpenDesignMediaError('audio', submitRes.status, detail, auth.workspaceId);
