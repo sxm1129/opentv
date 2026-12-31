@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { aiapbotAccountHash } from '../../server/providers/aiapbot.ts';
 import type { CloudTenantCredential } from '../../server/cloud-contracts.ts';
 import type { CloudMasterKeyRing } from '../config.ts';
-import type { PgPool } from '../db.ts';
+import type { Queryable } from '../db.ts';
 import { encryptSubKey, formatKeyHint } from './crypto.ts';
 import {
   KeyPoolError,
@@ -30,7 +30,7 @@ export function masterPoolAnchorKeyId(workspaceId: string): string {
  * affecting pooled claim/rotate/recovery queries or idx_maas_keys_active_ws.
  */
 export async function ensureMasterPoolAnchorRow(
-  pool: PgPool,
+  pool: Queryable,
   workspaceId: string,
   ring?: CloudMasterKeyRing,
 ): Promise<string> {

@@ -42,6 +42,7 @@ async function setupGateway(t: test.TestContext, opts: {
   masterKeyApiKey?: string;
   enableAgent?: boolean;
   enableRemoteMcp?: boolean;
+  enableTeams?: boolean;
 }) {
   const db = await createIsolatedPg(t);
   const s3Mock = await createMockS3Server(t, 'opentv-p2i');
@@ -86,6 +87,7 @@ async function setupGateway(t: test.TestContext, opts: {
     ...(opts.stripeWebhookSecret ? { stripeWebhookSecret: opts.stripeWebhookSecret } : {}),
     enableAgent: Boolean(opts.enableAgent),
     enableRemoteMcp: Boolean(opts.enableRemoteMcp),
+    enableTeams: Boolean(opts.enableTeams),
     capabilities: {
       remake: false,
       interactive: false,
@@ -94,16 +96,17 @@ async function setupGateway(t: test.TestContext, opts: {
       remoteMcp: Boolean(opts.enableRemoteMcp),
     },
   };
+  const s3 = new S3Client({
+    endpoint: s3Mock.endpoint,
+    region: 'us-east-1',
+    bucket: 'opentv-p2i',
+    accessKeyId: 'AK',
+    secretAccessKey: 'SK',
+    publicOrigin: s3Mock.endpoint,
+  });
   const gateway = await createCloudGateway(config, {
     pool: db.appPool,
-    s3: new S3Client({
-      endpoint: s3Mock.endpoint,
-      region: 'us-east-1',
-      bucket: 'opentv-p2i',
-      accessKeyId: 'AK',
-      secretAccessKey: 'SK',
-      publicOrigin: s3Mock.endpoint,
-    }),
+    s3,
     webDistDir: webDist,
     enableListener: false,
     sendEmail: async (msg) => {
@@ -134,7 +137,7 @@ async function setupGateway(t: test.TestContext, opts: {
     return { cookie: `opentv_sid=${extractCookies(res.headers.getSetCookie()).get('opentv_sid')}`, ...body.session };
   };
 
-  return { db, config, gateway, ring, signup };
+  return { db, config, gateway, ring, s3, signup };
 }
 
 test('Migration 006 is idempotent and loadCloudConfig parses stripeWebhookSecret, masterKeyApiKey, and OPENTV_KEY_PROVISIONER', async (t) => {
@@ -384,7 +387,7 @@ test('MasterKeyPoolProvisioner + ensureMasterPoolAnchorRow satisfies charge_oper
 });
 
 test('Agent sessions, PAT -> /mcp, cross-tenant series-entities CRUD, and Frame.io review links work E2E', async (t) => {
-  const { db, config, gateway, ring, signup } = await setupGateway(t, {
+  const { db, config, gateway, ring, s3, signup } = await setupGateway(t, {
     enableAgent: true,
     enableRemoteMcp: true,
   });
@@ -536,7 +539,17 @@ test('Agent sessions, PAT -> /mcp, cross-tenant series-entities CRUD, and Frame.
     headers: { 'X-Review-Password': 'wrong' },
   })).status, 401);
 
-  // Right password -> 200 with zero workspace/path leak
+  // Seed a live MP4 object in S3 + asset_versions to verify signed Range media proxy
+  const mp4Key = `ws/${alice.workspace.id}/p/${projectId}/assets/ep1_cut.mp4`;
+  const mp4Bytes = Buffer.from('0123456789ABCDEF');
+  await s3.putObjectStream(mp4Key, mp4Bytes, mp4Bytes.length, 'video/mp4');
+  await db.appPool.query(
+    `INSERT INTO asset_versions (workspace_id, project_id, rel, version_id, object_key, size_bytes, sha256, item_json, state)
+     VALUES ($1, $2, 'exports/ep1_cut.mp4', 'v_rev_1', $3, $4, $5, $6::jsonb, 'live')`,
+    [alice.workspace.id, projectId, mp4Key, mp4Bytes.length, sha256Hex(mp4Bytes.toString('utf8')), JSON.stringify({ mimeType: 'video/mp4' })],
+  );
+
+  // Right password -> 200 with signed media URL and zero workspace/path/password leak
   const pubGet = await gateway.app.request(`${config.publicOrigin}/api/cloud/public/reviews/${rev.token}`, {
     headers: { 'X-Review-Password': 'cut-review-pw' },
   });
@@ -544,7 +557,30 @@ test('Agent sessions, PAT -> /mcp, cross-tenant series-entities CRUD, and Frame.
   const pubText = await pubGet.text();
   assert.equal(pubText.includes(alice.workspace.id), false);
   assert.equal(pubText.includes('exports/ep1_cut.mp4'), false);
+  assert.equal(pubText.includes('cut-review-pw'), false);
   assert.equal(pubGet.headers.get('cache-control'), 'no-store');
+  const pubBody = JSON.parse(pubText) as { videoUrl?: string; review: { videoUrl?: string } };
+  assert.ok(pubBody.videoUrl?.startsWith(`/api/cloud/public/reviews/${encodeURIComponent(rev.token)}/media?exp=`));
+  assert.equal(pubBody.review.videoUrl, pubBody.videoUrl);
+
+  // Unsigned / tampered /media -> 401; download=1 when allowDownload=false -> 403
+  assert.equal((await gateway.app.request(`${config.publicOrigin}/api/cloud/public/reviews/${rev.token}/media`)).status, 401);
+  assert.equal((await gateway.app.request(`${config.publicOrigin}${pubBody.videoUrl!.replace(/sig=[^&]+/, 'sig=0000000000000000000000000000000000000000000')}`)).status, 401);
+  assert.equal((await gateway.app.request(`${config.publicOrigin}${pubBody.videoUrl}&download=1`)).status, 403);
+
+  // Signed Range GET -> 206 + nosniff; HEAD -> 200
+  const rangeRes = await gateway.app.request(`${config.publicOrigin}${pubBody.videoUrl}`, {
+    headers: { Range: 'bytes=0-3' },
+  });
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get('content-range'), 'bytes 0-3/16');
+  assert.equal(rangeRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(await rangeRes.text(), '0123');
+
+  const headRes = await gateway.app.request(`${config.publicOrigin}${pubBody.videoUrl}`, { method: 'HEAD' });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+  assert.equal(headRes.headers.get('content-length'), '16');
 
   // Timecode comment + status approve
   const cmtRes = await gateway.app.request(`${config.publicOrigin}/api/cloud/public/reviews/${rev.token}/comments`, {
@@ -562,7 +598,7 @@ test('Agent sessions, PAT -> /mcp, cross-tenant series-entities CRUD, and Frame.
   assert.equal(stRes.status, 200);
   assert.equal(((await stRes.json()) as { status: string }).status, 'approved');
 
-  // Revoke -> public GET returns 404
+  // Revoke -> public GET and previously signed media URL immediately return 404
   assert.equal((await gateway.app.request(`${config.publicOrigin}/api/cloud/projects/${projectId}/reviews/${rev.review.id}`, {
     method: 'DELETE',
     headers: { Cookie: alice.cookie, Origin: config.publicOrigin, 'X-CSRF-Token': alice.csrfToken },
@@ -570,4 +606,42 @@ test('Agent sessions, PAT -> /mcp, cross-tenant series-entities CRUD, and Frame.
   assert.equal((await gateway.app.request(`${config.publicOrigin}/api/cloud/public/reviews/${rev.token}`, {
     headers: { 'X-Review-Password': 'cut-review-pw' },
   })).status, 404);
+  assert.equal((await gateway.app.request(`${config.publicOrigin}${pubBody.videoUrl}`)).status, 404);
+});
+
+test('MasterKey gateway supports invite signup and team creation with zero maas_sub_keys pool rows', async (t) => {
+  const { db, config, gateway, signup } = await setupGateway(t, {
+    keyProvisioner: 'master',
+    masterKeyApiKey: 'sk-master-signup-test',
+    enableTeams: true,
+  });
+  await db.bootstrapPool.query(
+    `INSERT INTO invite_codes (code_sha256, code_hint, grant_micro, daily_limit_micro, max_uses, used_count)
+     VALUES ($1, 'INV-MST', 50000000, 20000000, 1, 0)`,
+    [hashInviteCode('INV-MST')],
+  );
+
+  // Zero pooled sub-keys imported, yet invite signup and team creation succeed!
+  const owner = await signup('master-owner@example.com', 'INV-MST');
+  const teamRes = await gateway.app.request(`${config.publicOrigin}/api/cloud/workspaces`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: owner.cookie, Origin: config.publicOrigin, 'X-CSRF-Token': owner.csrfToken },
+    body: JSON.stringify({ name: 'Master Studio Team' }),
+  });
+  assert.equal(teamRes.status, 201);
+  const team = ((await teamRes.json()) as { workspace: { id: string; kind: string } }).workspace;
+  assert.equal(team.kind, 'team');
+
+  const keys = await db.appPool.query<{ status: string; workspace_id: string; id: string }>(
+    `SELECT status, workspace_id, id FROM maas_sub_keys ORDER BY workspace_id ASC`,
+  );
+  assert.equal(keys.rows.length, 2);
+  for (const row of keys.rows) {
+    assert.equal(row.status, 'disabled');
+    assert.match(row.id, /^master_pool:[0-9a-f]{24}$/);
+  }
+  assert.deepEqual(
+    keys.rows.map((r) => r.workspace_id).sort(),
+    [owner.workspace.id, team.id].sort(),
+  );
 });

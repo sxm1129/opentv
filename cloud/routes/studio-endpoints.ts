@@ -1,5 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import type { Context } from 'hono';
 import {
   hashPassword,
@@ -10,6 +11,7 @@ import {
 } from '../auth/service.ts';
 import type { PgPool } from '../db.ts';
 import { isTrustedRequestOrigin, type SlidingWindowLimiter } from '../gateway-auth.ts';
+import type { S3Client } from '../storage/s3-client.ts';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const MAX_STUDIO_BODY_BYTES = 32 * 1024;
@@ -23,6 +25,9 @@ const MAX_COMMENT_CHARS = 2000;
 const MAX_ENTITY_REF_ASSETS = 24;
 const MAX_ENTITY_REF_JSON_BYTES = 16 * 1024;
 const MAX_ANNOTATION_JSON_BYTES = 8 * 1024;
+const REVIEW_MEDIA_TTL_SEC = 900;
+const MAX_REVIEW_MEDIA_TTL_SEC = 3600;
+const RANGE_HEADER_RE = /^bytes=(?:\d+-\d*|\d*-\d+)$/;
 
 export interface StudioRouteDeps {
   pool: PgPool;
@@ -30,6 +35,46 @@ export interface StudioRouteDeps {
   trustedOrigins: ReadonlySet<string>;
   reviewLimiter: SlidingWindowLimiter;
   getClientIp: (c: Context) => string;
+  s3?: S3Client;
+  mediaSigningSecret?: string;
+}
+
+function deriveMediaSigningKey(secret: string): Buffer {
+  return createHmac('sha256', secret).update('opentv-review-media-v1', 'utf8').digest();
+}
+
+export function signReviewMediaGrant(
+  secret: string,
+  input: { reviewId: string; tokenSha256: string; passwordHash: string | null; expSec: number },
+): string {
+  const key = deriveMediaSigningKey(secret);
+  const payload = `${input.reviewId}\n${input.tokenSha256}\n${input.passwordHash ?? ''}\n${input.expSec}`;
+  return createHmac('sha256', key).update(payload, 'utf8').digest('base64url');
+}
+
+export function verifyReviewMediaGrant(
+  secret: string,
+  input: { reviewId: string; tokenSha256: string; passwordHash: string | null; expRaw: string; sigRaw: string; nowSec?: number },
+): boolean {
+  if (!/^[1-9]\d{0,11}$/.test(input.expRaw) || !/^[A-Za-z0-9_-]{43}$/.test(input.sigRaw)) return false;
+  const expSec = Number(input.expRaw);
+  const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(expSec) || expSec <= nowSec || expSec > nowSec + MAX_REVIEW_MEDIA_TTL_SEC) return false;
+  const expected = signReviewMediaGrant(secret, {
+    reviewId: input.reviewId,
+    tokenSha256: input.tokenSha256,
+    passwordHash: input.passwordHash,
+    expSec,
+  });
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(input.sigRaw, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function buildContentDisposition(rawFilename: string): string {
+  const base = path.posix.basename(rawFilename).replace(/[\r\n"]/g, '_').slice(0, 120) || 'review-video';
+  const ascii = base.replace(/[^\x20-\x7e]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(base)}`;
 }
 
 function isEditorOrAbove(role: string): boolean {
@@ -439,6 +484,8 @@ export async function handleStudioCloudRoute(
 
 interface ActiveReviewRow {
   id: string;
+  workspace_id: string;
+  project_id: string;
   title: string;
   asset_rel: string;
   password_hash: string | null;
@@ -452,30 +499,32 @@ async function resolveActiveReview(
   c: Context,
   deps: StudioRouteDeps,
   rawToken: string,
-): Promise<{ ok: true; row: ActiveReviewRow } | { ok: false; response: Response }> {
+  options?: { requirePasswordHeader?: boolean },
+): Promise<{ ok: true; row: ActiveReviewRow; tokenSha256: string } | { ok: false; response: Response }> {
   if (!rawToken || rawToken.length > 200) {
     return { ok: false, response: c.json({ error: 'Review link not found', code: 'review_not_found' }, 404, NO_STORE) };
   }
+  const tokenSha256 = sha256Hex(rawToken);
   const res = await deps.pool.query<ActiveReviewRow>(
-    `SELECT id, title, asset_rel, password_hash, allow_download, status, expires_at, created_at
+    `SELECT id, workspace_id, project_id, title, asset_rel, password_hash, allow_download, status, expires_at, created_at
      FROM review_links
      WHERE token_sha256 = $1
        AND revoked_at IS NULL
        AND (expires_at IS NULL OR expires_at > now())
      LIMIT 1`,
-    [sha256Hex(rawToken)],
+    [tokenSha256],
   );
   const row = res.rows[0];
   if (!row) {
     return { ok: false, response: c.json({ error: 'Review link not found', code: 'review_not_found' }, 404, NO_STORE) };
   }
-  if (row.password_hash) {
+  if (options?.requirePasswordHeader !== false && row.password_hash) {
     const provided = c.req.raw.headers.get('x-review-password') ?? '';
     if (!provided || provided.length > 256 || !(await verifyPassword(provided, row.password_hash))) {
       return { ok: false, response: c.json({ error: 'Review password required', code: 'REVIEW_PASSWORD_REQUIRED' }, 401, NO_STORE) };
     }
   }
-  return { ok: true, row };
+  return { ok: true, row, tokenSha256 };
 }
 
 export async function handlePublicReviewRoute(
@@ -486,9 +535,94 @@ export async function handlePublicReviewRoute(
   const method = c.req.method.toUpperCase();
   const rel = pathname.slice(deps.apiPrefix.length);
   const ip = deps.getClientIp(c);
-  const isRead = method === 'GET';
+  const isRead = method === 'GET' || method === 'HEAD';
   if (!deps.reviewLimiter.allow(`pubrev:${isRead ? 'r' : 'w'}:${ip}`, isRead ? 60 : 20, 60_000)) {
     return c.json({ error: 'Too many requests', code: 'RATE_LIMITED' }, 429, NO_STORE);
+  }
+
+  const mediaMatch = /^\/cloud\/public\/reviews\/([^/]+)\/media$/.exec(rel);
+  if (mediaMatch && (method === 'GET' || method === 'HEAD')) {
+    if (!deps.s3) return c.json({ error: 'Review media unavailable', code: 'media_unavailable' }, 503, NO_STORE);
+    const rawToken = safeDecodeSegment(mediaMatch[1]);
+    if (!rawToken) return c.json({ error: 'Review link not found', code: 'review_not_found' }, 404, NO_STORE);
+    const resolved = await resolveActiveReview(c, deps, rawToken, { requirePasswordHeader: false });
+    if (!resolved.ok) return resolved.response;
+    const row = resolved.row;
+    const expRaw = c.req.query('exp') ?? '';
+    const sigRaw = c.req.query('sig') ?? '';
+    const sigOk = Boolean(
+      deps.mediaSigningSecret &&
+      expRaw &&
+      sigRaw &&
+      verifyReviewMediaGrant(deps.mediaSigningSecret, {
+        reviewId: row.id,
+        tokenSha256: resolved.tokenSha256,
+        passwordHash: row.password_hash,
+        expRaw,
+        sigRaw,
+      }),
+    );
+    if (row.password_hash && !sigOk) {
+      const provided = c.req.raw.headers.get('x-review-password') ?? '';
+      if (!provided || provided.length > 256 || !(await verifyPassword(provided, row.password_hash))) {
+        return c.json({ error: 'Review password required', code: 'REVIEW_PASSWORD_REQUIRED' }, 401, NO_STORE);
+      }
+    }
+    const wantsDownload = c.req.query('download') === '1';
+    if (wantsDownload && !row.allow_download) {
+      return c.json({ error: 'Download is disabled for this review link', code: 'DOWNLOAD_FORBIDDEN' }, 403, NO_STORE);
+    }
+    const assetRes = await deps.pool.query<{ object_key: string; item_json: { mimeType?: string } | null }>(
+      `SELECT object_key, item_json FROM asset_versions
+       WHERE workspace_id = $1 AND project_id = $2 AND rel = $3 AND state = 'live'
+       LIMIT 1`,
+      [row.workspace_id, row.project_id, row.asset_rel],
+    );
+    const assetRow = assetRes.rows[0];
+    if (!assetRow) {
+      return c.json({ error: 'Review media not found', code: 'media_not_found' }, 404, NO_STORE);
+    }
+    const mimeRaw = typeof assetRow.item_json?.mimeType === 'string' ? assetRow.item_json.mimeType.split(';', 1)[0].trim() : '';
+    const safeMime = /^(?:video|audio|image)\/[A-Za-z0-9.+-]+$/.test(mimeRaw) ? mimeRaw : 'application/octet-stream';
+    const baseHeaders: Record<string, string> = {
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...(wantsDownload ? { 'Content-Disposition': buildContentDisposition(row.asset_rel) } : {}),
+    };
+    if (method === 'HEAD') {
+      const head = await deps.s3.headObject(assetRow.object_key, c.req.raw.signal);
+      if (head.unavailable) return c.json({ error: 'Storage unavailable', code: 'storage_unavailable' }, 503, NO_STORE);
+      if (!head.exists) return c.json({ error: 'Review media not found', code: 'media_not_found' }, 404, NO_STORE);
+      return new Response(null, {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          'Content-Type': head.contentType && /^(?:video|audio|image)\//.test(head.contentType) ? head.contentType : safeMime,
+          ...(head.sizeBytes !== undefined ? { 'Content-Length': String(head.sizeBytes) } : {}),
+        },
+      });
+    }
+    const rangeHeader = c.req.raw.headers.get('range')?.trim();
+    const safeRange = rangeHeader && RANGE_HEADER_RE.test(rangeHeader) ? rangeHeader : undefined;
+    try {
+      const obj = await deps.s3.getObjectStream(assetRow.object_key, { range: safeRange, signal: c.req.raw.signal });
+      const resHeaders: Record<string, string> = {
+        ...baseHeaders,
+        'Content-Type': obj.contentType && /^(?:video|audio|image)\//.test(obj.contentType) ? obj.contentType : safeMime,
+        ...(obj.contentLength !== undefined ? { 'Content-Length': String(obj.contentLength) } : {}),
+        ...(obj.contentRange ? { 'Content-Range': obj.contentRange } : {}),
+      };
+      return new Response(Readable.toWeb(obj.stream) as ReadableStream, {
+        status: obj.statusCode,
+        headers: resHeaders,
+      });
+    } catch (err) {
+      const status = (err as { status?: unknown } | null)?.status;
+      if (status === 416) return new Response(null, { status: 416, headers: baseHeaders });
+      if (status === 404) return c.json({ error: 'Review media not found', code: 'media_not_found' }, 404, NO_STORE);
+      throw err;
+    }
   }
 
   const getMatch = /^\/cloud\/public\/reviews\/([^/]+)$/.exec(rel);
@@ -506,6 +640,17 @@ export async function handlePublicReviewRoute(
        ORDER BY timecode_ms ASC, id ASC`,
       [resolved.row.id],
     );
+    let videoUrl: string | undefined;
+    if (deps.s3 && deps.mediaSigningSecret) {
+      const expSec = Math.floor(Date.now() / 1000) + REVIEW_MEDIA_TTL_SEC;
+      const sig = signReviewMediaGrant(deps.mediaSigningSecret, {
+        reviewId: resolved.row.id,
+        tokenSha256: resolved.tokenSha256,
+        passwordHash: resolved.row.password_hash,
+        expSec,
+      });
+      videoUrl = `${deps.apiPrefix}/cloud/public/reviews/${encodeURIComponent(rawToken)}/media?exp=${expSec}&sig=${sig}`;
+    }
     return c.json({
       review: {
         id: resolved.row.id,
@@ -515,7 +660,9 @@ export async function handlePublicReviewRoute(
         status: resolved.row.status,
         expiresAt: resolved.row.expires_at?.toISOString() ?? null,
         createdAt: resolved.row.created_at.toISOString(),
+        ...(videoUrl ? { videoUrl } : {}),
       },
+      ...(videoUrl ? { videoUrl } : {}),
       comments: commentsRes.rows.map((cm) => ({
         id: cm.id,
         authorName: cm.author_name,

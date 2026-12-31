@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import type { Context } from 'hono';
 import { CloudAuthError, generateCsrfToken, hashInviteCode, type CloudAuthSession } from '../auth/service.ts';
+import type { CloudMasterKeyRing } from '../config.ts';
 import { type PgPool, withTransaction } from '../db.ts';
+import { ensureMasterPoolAnchorRow } from '../keys/provisioner.ts';
 
 export interface WorkspaceSummary {
   id: string;
@@ -49,11 +51,18 @@ export async function listUserWorkspaces(pool: PgPool, userId: string, activeWor
 
 export async function createTeamWorkspace(
   pool: PgPool,
-  input: { userId: string; name: string; maxTeamsPerUser?: number },
+  input: {
+    userId: string;
+    name: string;
+    maxTeamsPerUser?: number;
+    keyPoolMode?: 'pooled' | 'master';
+    masterKeyRing?: CloudMasterKeyRing;
+  },
 ): Promise<WorkspaceSummary> {
   const name = input.name.trim().slice(0, 64);
   if (!name) throw new CloudAuthError(400, 'INVALID_WORKSPACE_NAME', 'Workspace name is required');
   const maxTeams = input.maxTeamsPerUser ?? MAX_TEAMS_PER_USER;
+  const keyPoolMode = input.keyPoolMode ?? 'pooled';
   const workspaceId = `ws_${randomBytes(8).toString('hex')}`;
   await withTransaction(pool, async (client) => {
     // Serialize team creation per user so concurrent calls cannot bypass maxTeams and exhaust global sub-keys.
@@ -65,12 +74,15 @@ export async function createTeamWorkspace(
     if (Number(owned.rows[0]?.count ?? '0') >= maxTeams) {
       throw new CloudAuthError(403, 'WORKSPACE_LIMIT_REACHED', `Maximum of ${maxTeams} team workspaces per user reached`);
     }
-    const keyRes = await client.query<{ id: string }>(
-      `SELECT id FROM maas_sub_keys WHERE status = 'available'
-       ORDER BY created_at ASC, id ASC FOR UPDATE SKIP LOCKED LIMIT 1`,
-    );
-    const keyId = keyRes.rows[0]?.id;
-    if (!keyId) throw new CloudAuthError(503, 'KEY_POOL_EMPTY', 'No available MaaS sub-keys for new workspace');
+    let keyId: string | undefined;
+    if (keyPoolMode !== 'master') {
+      const keyRes = await client.query<{ id: string }>(
+        `SELECT id FROM maas_sub_keys WHERE status = 'available'
+         ORDER BY created_at ASC, id ASC FOR UPDATE SKIP LOCKED LIMIT 1`,
+      );
+      keyId = keyRes.rows[0]?.id;
+      if (!keyId) throw new CloudAuthError(503, 'KEY_POOL_EMPTY', 'No available MaaS sub-keys for new workspace');
+    }
     await client.query(
       `INSERT INTO workspaces (id, slug, name, kind, owner_user_id, status)
        VALUES ($1, $2, $3, 'team', $4, 'active')`,
@@ -80,11 +92,15 @@ export async function createTeamWorkspace(
       `INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`,
       [workspaceId, input.userId],
     );
-    await client.query(
-      `UPDATE maas_sub_keys SET status = 'assigned', workspace_id = $1, assigned_at = now()
-       WHERE id = $2 AND status = 'available'`,
-      [workspaceId, keyId],
-    );
+    if (keyPoolMode === 'master') {
+      await ensureMasterPoolAnchorRow(client, workspaceId, input.masterKeyRing);
+    } else {
+      await client.query(
+        `UPDATE maas_sub_keys SET status = 'assigned', workspace_id = $1, assigned_at = now()
+         WHERE id = $2 AND status = 'available'`,
+        [workspaceId, keyId],
+      );
+    }
     // Team workspaces start at ¥0.00 until credited via admin grant or payment webhook.
     await client.query(
       `INSERT INTO workspace_quotas (workspace_id, balance_micro, reserved_micro, daily_limit_micro)
@@ -238,7 +254,7 @@ export async function handleCloudWorkspaceRoute(
   pathname: string,
   apiPrefix: string,
   onSessionDisconnected: (sessionId: string) => void,
-  options?: { enableTeams?: boolean },
+  options?: { enableTeams?: boolean; keyPoolMode?: 'pooled' | 'master'; masterKeyRing?: CloudMasterKeyRing },
 ): Promise<Response> {
   const method = c.req.method.toUpperCase();
   const rel = pathname.slice(apiPrefix.length);
@@ -256,7 +272,12 @@ export async function handleCloudWorkspaceRoute(
         );
       }
       const body = await readJsonObject(c.req.raw);
-      const workspace = await createTeamWorkspace(pool, { userId: session.userId, name: typeof body.name === 'string' ? body.name : '' });
+      const workspace = await createTeamWorkspace(pool, {
+        userId: session.userId,
+        name: typeof body.name === 'string' ? body.name : '',
+        keyPoolMode: options?.keyPoolMode,
+        masterKeyRing: options?.masterKeyRing,
+      });
       return c.json({ workspace }, 201, { 'Cache-Control': 'no-store' });
     }
     if (rel === '/cloud/workspaces/switch' && method === 'POST') {

@@ -189,14 +189,16 @@ export async function createCloudGateway(
   const sendEmail = deps.sendEmail ?? (config.smtp
     ? createSmtpSender(config.smtp)
     : async () => { throw new Error('SMTP is not configured'); });
+  const keyPool = createCloudKeyProvisioner(pool, config, logger);
   const authService = new CloudAuthService({
     pool,
     otpPepper: config.otpPepper,
     publicOrigin: config.publicOrigin,
     sendEmail,
     logger,
+    keyPoolMode: keyPool.mode,
+    masterKeyRing: config.masterKeys,
   });
-  const keyPool = createCloudKeyProvisioner(pool, config, logger);
   const ledger = new QuotaLedger(pool, config.billingTimeZone, logger);
   const registry = new PgWorkspaceRegistry({
     pool,
@@ -489,7 +491,10 @@ export async function createCloudGateway(
     getClientIp: (c: Context) => extractClientIp(c.req.raw, peerSocket(c)?.remoteAddress, config.trustedProxyIps),
   };
   const billingDeps = { pool, ledger, apiPrefix: API, trustedOrigins, stripeWebhookSecret: config.stripeWebhookSecret, logger };
-  const studioDeps = { pool, apiPrefix: API, trustedOrigins, reviewLimiter, getClientIp: authDeps.getClientIp };
+  const studioDeps = {
+    pool, apiPrefix: API, trustedOrigins, reviewLimiter, getClientIp: authDeps.getClientIp,
+    s3, mediaSigningSecret: config.otpPepper,
+  };
 
   outerApp.use('*', async (c, next) => {
     const reqId = sanitizeIncomingRequestId(c.req.raw.headers.get('x-request-id')) ?? randomUUID();
@@ -623,7 +628,11 @@ export async function createCloudGateway(
             if (!isTrustedRequestOrigin(c.req.raw, trustedOrigins)) return c.json({ error: 'Forbidden request source', code: 'cross_origin_forbidden' }, 403, { 'Cache-Control': 'no-store' });
             if (!verifyCsrfToken(session.csrfToken, c.req.raw.headers.get('x-csrf-token') ?? undefined)) return c.json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' }, 403, { 'Cache-Control': 'no-store' });
           }
-          return handleCloudWorkspaceRoute(c, pool, session, pathname, API, abortSessionStreams, { enableTeams: config.enableTeams ?? false });
+          return handleCloudWorkspaceRoute(c, pool, session, pathname, API, abortSessionStreams, {
+            enableTeams: config.enableTeams ?? false,
+            keyPoolMode: keyPool.mode,
+            masterKeyRing: config.masterKeys,
+          });
         }
         if (pathname === `${API}/cloud/ledger`) return handleCloudLedgerRoute(c, pool, ledger, session);
         return handleCloudSessionRoute(c, ledger, config, session);

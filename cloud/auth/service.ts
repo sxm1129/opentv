@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { CloudMasterKeyRing } from '../config.ts';
 import { type PgPool, withTransaction } from '../db.ts';
+import { ensureMasterPoolAnchorRow } from '../keys/provisioner.ts';
 import type { CloudLogger } from '../logger.ts';
 import { getAuthDictionary, type AuthLocale } from './pages.ts';
 import type { EmailSender } from './smtp.ts';
@@ -155,19 +157,16 @@ export class CloudAuthService {
   private readonly publicOrigin: string;
   private readonly sendEmail: EmailSender;
   private readonly logger?: CloudLogger;
+  private readonly keyPoolMode: 'pooled' | 'master';
+  private readonly masterKeyRing?: CloudMasterKeyRing;
 
   constructor(options: {
-    pool: PgPool;
-    otpPepper: string;
-    publicOrigin: string;
-    sendEmail: EmailSender;
-    logger?: CloudLogger;
+    pool: PgPool; otpPepper: string; publicOrigin: string; sendEmail: EmailSender;
+    logger?: CloudLogger; keyPoolMode?: 'pooled' | 'master'; masterKeyRing?: CloudMasterKeyRing;
   }) {
-    this.pool = options.pool;
-    this.otpPepper = options.otpPepper;
-    this.publicOrigin = options.publicOrigin;
-    this.sendEmail = options.sendEmail;
-    this.logger = options.logger;
+    this.pool = options.pool; this.otpPepper = options.otpPepper; this.publicOrigin = options.publicOrigin;
+    this.sendEmail = options.sendEmail; this.logger = options.logger;
+    this.keyPoolMode = options.keyPoolMode ?? 'pooled'; this.masterKeyRing = options.masterKeyRing;
   }
 
   async requestOtp(input: {
@@ -396,8 +395,8 @@ export class CloudAuthService {
         if (!inviteRow) {
           throw new CloudAuthError(400, 'INVITE_INVALID', 'Invitation code is invalid, expired, or used');
         }
-        const keyId = await claimSubKey(client);
-        if (!keyId) {
+        const keyId = this.keyPoolMode === 'master' ? undefined : await claimSubKey(client);
+        if (this.keyPoolMode !== 'master' && !keyId) {
           this.logger?.error({ event: 'KEY_POOL_EMPTY', errorCategory: 'key_pool_empty' });
           throw new CloudAuthError(503, 'INVITE_KEY_POOL_EMPTY', 'No available MaaS sub-keys');
         }
@@ -417,15 +416,14 @@ export class CloudAuthService {
           [workspaceId, userId],
         );
         await client.query('UPDATE users SET default_ws_id = $1 WHERE id = $2', [workspaceId, userId]);
-        const keyBind = await client.query<{ id: string }>(
-          `UPDATE maas_sub_keys
-           SET status = 'assigned', workspace_id = $1, assigned_at = now()
-           WHERE id = $2 AND status = 'available'
-           RETURNING id`,
-          [workspaceId, keyId],
-        );
-        if (!keyBind.rows[0]) {
-          throw new CloudAuthError(503, 'INVITE_KEY_POOL_EMPTY', 'No available MaaS sub-keys');
+        if (this.keyPoolMode === 'master') {
+          await ensureMasterPoolAnchorRow(client, workspaceId, this.masterKeyRing);
+        } else {
+          const keyBind = await client.query<{ id: string }>(
+            `UPDATE maas_sub_keys SET status = 'assigned', workspace_id = $1, assigned_at = now() WHERE id = $2 AND status = 'available' RETURNING id`,
+            [workspaceId, keyId],
+          );
+          if (!keyBind.rows[0]) throw new CloudAuthError(503, 'INVITE_KEY_POOL_EMPTY', 'No available MaaS sub-keys');
         }
         const grantMicro = BigInt(inviteRow.grant_micro);
         const dailyLimitMicro = BigInt(inviteRow.daily_limit_micro);

@@ -142,6 +142,7 @@ export function evaluateCloudRoute(
     pathname.startsWith(`${API}/`) &&
     (
       (/^\/cloud\/public\/reviews\/[^/]+$/.test(pathname.slice(API.length)) && upperMethod === 'GET') ||
+      (/^\/cloud\/public\/reviews\/[^/]+\/media$/.test(pathname.slice(API.length)) && (upperMethod === 'GET' || upperMethod === 'HEAD')) ||
       (/^\/cloud\/public\/reviews\/[^/]+\/comments$/.test(pathname.slice(API.length)) && upperMethod === 'POST') ||
       (/^\/cloud\/public\/reviews\/[^/]+\/status$/.test(pathname.slice(API.length)) && upperMethod === 'PATCH')
     )
