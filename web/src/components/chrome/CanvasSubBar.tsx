@@ -39,6 +39,7 @@ import '../../styles/loading.css';
 import { CanvasDeleteDialog, type CanvasDeleteTarget } from './CanvasDeleteDialog';
 import { CastLockBadge } from './CastLockBadge';
 import { CloudSyncBadge } from './CloudSyncBadge';
+import { LocalizationTrigger } from './LocalizationTrigger';
 import { ReviewShareTrigger } from './ReviewShareTrigger';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
@@ -523,6 +524,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
       <div className="otv-row2-right">
         <CastLockBadge />
         <CloudSyncBadge />
+        <LocalizationTrigger />
         <ReviewShareTrigger />
         <IconButton
           type="button"
