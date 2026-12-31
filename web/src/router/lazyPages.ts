@@ -39,6 +39,9 @@ const mounted = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 export const PricingPage = mounted ? NotFoundPage : lazyWithRetry(() => import('../pages/PricingPage'), {
   name: 'PricingPage',
 });
+export const ReviewPlayerPage = mounted ? NotFoundPage : lazyWithRetry(() => import('../pages/ReviewPlayerPage'), {
+  name: 'ReviewPlayerPage',
+});
 
 export const WorkspaceLayout = lazyWithRetry(() => import('../layouts/WorkspaceLayout'), {
   name: 'WorkspaceLayout',

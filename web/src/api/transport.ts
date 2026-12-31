@@ -154,6 +154,11 @@ export function withCloudIdempotency(init?: RequestInit): RequestInit | undefine
   return { ...init, headers: Object.fromEntries(headers) };
 }
 
+export function isPublicCloudReviewPath(normPath: string): boolean {
+  return !normPath.includes('..') && !/%2e|%2f|%5c|\\/i.test(normPath) &&
+    /^\/cloud\/public\/reviews\/[^/?#]+(?:\/(?:comments|status))?$/.test(normPath);
+}
+
 export function shouldRedirectCloudAuth(status: number, code: unknown, pathname: string): boolean {
   return status === 401 && code === 'cloud_auth_required' && !pathname.startsWith('/auth/');
 }
@@ -283,8 +288,9 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       init?.signal?.throwIfAborted();
     }
     let nextInit = init;
-    if (!mountedBuild && isCloudDomMarker() && init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase())) {
-      const normPath = url.slice(standaloneApiPrefix.length).split('?')[0];
+    const normPath = url.slice(standaloneApiPrefix.length).split('?')[0];
+    const isPublicReview = !mountedBuild && isCloudDomMarker() && isPublicCloudReviewPath(normPath);
+    if (!mountedBuild && isCloudDomMarker() && !isPublicReview && init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase())) {
       if (!cloudCsrfToken && normPath !== '/cloud/session') {
         const boot = await ensureCloudCsrfToken(init?.signal ?? undefined);
         if (boot.authRedirectRes) return boot.authRedirectRes.clone();
@@ -296,7 +302,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       }
     }
     const response = await standaloneFetch(url, nextInit);
-    if (!mountedBuild && isCloudDomMarker() && response.status === 401) {
+    if (!mountedBuild && isCloudDomMarker() && !isPublicReview && response.status === 401) {
       // fail-open: treat non-JSON 401 bodies as non-cloud-auth errors (never redirect blindly).
       const body = await response.clone().json().catch(() => null);
       handleCloudAuthFailure(response.status, body);

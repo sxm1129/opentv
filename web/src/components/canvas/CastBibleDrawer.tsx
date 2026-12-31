@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { lazy, Suspense, use, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiBox3Line from 'open-design-ui/icons/box-3-line';
@@ -20,12 +20,17 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Tabs, TabsIndicator, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import type { CanvasDocument, StoryEntity } from '@shared/types';
 import { api } from '../../api/client';
+import { isCloudDomMarker } from '../../api/transport';
 import { getCastBibleCopy } from '../../i18n/cast-bible';
 import { PortalContainer } from '../../productRoot';
 import { useAppStore } from '../../store/useAppStore';
 import { useIsCloudViewer } from '../../utils/cloudCapabilities';
 import { displayNodeLabel } from '../../utils/nodeVisuals';
 import { LazyStyle } from '../common/LazyStyle';
+
+const LazySeriesDamActions = lazy(() =>
+  import('./SeriesDamActions').then((m) => ({ default: m.SeriesDamActions })),
+);
 
 const CAST_BIBLE_CSS = `
 .otv-cast-backdrop { position: fixed; inset: 0; z-index: 100; background: var(--otv-overlay-backdrop, var(--od-scrim, transparent)); }
@@ -767,6 +772,11 @@ export function CastBibleDrawerContent({
               );
             })}
           </div>
+        )}
+        {isCloudDomMarker() && (
+          <Suspense fallback={null}>
+            <LazySeriesDamActions projectId={project.id} entities={entities} />
+          </Suspense>
         )}
       </div>
     </>

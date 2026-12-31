@@ -1,4 +1,5 @@
 import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
+import { getReviewStudioCopy } from '@/i18n/review-studio';
 import { animateSpinner } from '@/utils/animateSpinner';
 import React, { useState } from 'react';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -16,6 +17,7 @@ import RiMacbookLine from 'open-design-ui/icons/macbook-line';
 import RiMap2Line from 'open-design-ui/icons/map-2-line';
 import RiMouseLine from 'open-design-ui/icons/mouse-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
+import RiTimelineView from 'open-design-ui/icons/timeline-view';
 import type { WorkflowScope } from '@shared/workflow-scope';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
@@ -62,6 +64,11 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const canvas = useAppStore((s) => s.getActiveCanvas());
+  const addNode = useAppStore((s) => s.addNode);
+  const connectNodes = useAppStore((s) => s.connectNodes);
+  const selectNode = useAppStore((s) => s.selectNode);
+  const openVideoEditor = useAppStore((s) => s.openVideoEditor);
+  const pushToast = useAppStore((s) => s.pushToast);
   const minimapVisible = useAppStore((s) => s.minimapVisible);
   const toggleMinimap = useAppStore((s) => s.toggleMinimap);
   const runWorkflow = useAppStore((s) => s.runWorkflow);
@@ -84,6 +91,39 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
   const cloudCaps = useCloudSession((s) => s.session?.capabilities);
   const interactiveEnabled = !isCloudDomMarker() || cloudCaps?.interactive === true;
   const copy = getInteractiveStudioCopy(locale).toolbar;
+  const timelineCopy = getReviewStudioCopy(locale).timelineTab;
+  const firstEditorNode = canvas?.nodes.find((n) => n.type === 'editor');
+  const timelineCreateBlocked = isViewer && !firstEditorNode;
+
+  const handleOpenTimeline = () => {
+    trackUiClick('canvas_bottom_bar', 'open_view_menu', { option_value: 'timeline' });
+    setViewMenuOpen(false);
+    if (!canvas) {
+      pushToast(timelineCopy.noCanvasToast, 'warning');
+      return;
+    }
+    if (firstEditorNode) {
+      selectNode(firstEditorNode.id);
+      openVideoEditor(firstEditorNode.id);
+      return;
+    }
+    if (isViewer) {
+      pushToast(timelineCopy.viewerCannotCreate, 'info');
+      return;
+    }
+    const created = addNode('editor', {
+      data: { label: timelineCopy.newEditorLabel, aspectRatio: '9:16' },
+    });
+    if (!created) return;
+    for (const node of canvas.nodes) {
+      if (node.type === 'video' || node.type === 'audio') {
+        connectNodes(node.id, created.id);
+      }
+    }
+    selectNode(created.id);
+    openVideoEditor(created.id);
+    pushToast(timelineCopy.createdToast, 'success');
+  };
   const nodeCount = canvas?.nodes.length ?? 0;
   const isWorkflowRunning = Boolean(
     canvas?.nodes.some((n) => n.data.status === 'running' || n.data.status === 'queued'),
@@ -320,6 +360,21 @@ export const CanvasBottomBar: React.FC<CanvasBottomBarProps> = ({
           )}
         </PopoverContent>
       </Popover>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="otv-editor-toggle"
+        icon={<RiTimelineView size={14} aria-hidden="true" />}
+        disabled={timelineCreateBlocked}
+        title={timelineCreateBlocked ? t.cloud.readOnlyHint : timelineCopy.title}
+        aria-label={timelineCopy.label}
+        data-testid="view-tab-timeline"
+        onClick={handleOpenTimeline}
+      >
+        <span className="otv-bar-view-label">{timelineCopy.label}</span>
+      </Button>
 
       <Button
         type="button"

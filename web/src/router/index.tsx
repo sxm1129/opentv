@@ -23,6 +23,7 @@ import {
   PricingPage,
   ProjectsPage,
   RemakePage,
+  ReviewPlayerPage,
   SettingsPage,
   SkillsPage,
   StoryboardPage,
@@ -76,6 +77,15 @@ function RootRouteErrorBoundary() {
 }
 
 export const appRoutes: RouteObject[] = [
+  {
+    path: '/review/:token',
+    element: mountedRouterBuild ? <NotFoundPage /> : (
+      <Suspense fallback={null}>
+        <ReviewPlayerPage />
+      </Suspense>
+    ),
+    ErrorBoundary: RootRouteErrorBoundary,
+  },
   {
     path: '/',
     lazy: async () => ({
