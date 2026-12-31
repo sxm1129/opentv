@@ -37,6 +37,7 @@ import { trackUiClick } from '../../tracking/tracert';
 import { useElementViewed } from '../../tracking/useElementViewed';
 import '../../styles/loading.css';
 import { CanvasDeleteDialog, type CanvasDeleteTarget } from './CanvasDeleteDialog';
+import { CastLockBadge } from './CastLockBadge';
 import { OpenTvMark } from '../common/OpenTvMark';
 import { SelectDropdown } from '../common/SelectDropdown';
 import { RenameCanvasDialog } from './RenameCanvasDialog';
@@ -518,6 +519,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
       </div>
 
       <div className="otv-row2-right">
+        <CastLockBadge />
         <IconButton
           type="button"
           variant="ghost"
