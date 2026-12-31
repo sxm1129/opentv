@@ -1,11 +1,12 @@
 import { BRAND } from '../../../shared/brand.ts';
+import { apiFetch } from '../api/transport.ts';
 
 declare const __OPENTV_REPO_SLUG__: string;
 const OPENTV_REPOSITORY_SLUG = typeof __OPENTV_REPO_SLUG__ === 'string' && __OPENTV_REPO_SLUG__
   ? __OPENTV_REPO_SLUG__ : BRAND.repositorySlug;
 export const OPENTV_GITHUB_REPOSITORY = `https://github.com/${OPENTV_REPOSITORY_SLUG}`;
 const STARS_API = `https://api.github.com/repos/${OPENTV_REPOSITORY_SLUG}`;
-const STARS_RELAY = '/api/github-stars';
+const STARS_RELAY = '/github-stars';
 // The local relay only knows the default repository.
 const useRelay = OPENTV_REPOSITORY_SLUG === BRAND.repositorySlug;
 const CACHE_KEY = useRelay ? 'opentv.github-stars' : `opentv.github-stars.${OPENTV_REPOSITORY_SLUG}`;
@@ -39,11 +40,12 @@ async function readRelayStars(): Promise<number> {
   if (!useRelay) return readGitHubStars();
   let response: Response;
   try {
-    response = await fetch(STARS_RELAY, {
+    response = await apiFetch(STARS_RELAY, {
       credentials: 'same-origin',
       signal: AbortSignal.timeout(5000),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new RelayAbsent('Star relay unreachable');
   }
   if (response.status === 404) throw new RelayAbsent('Star relay missing');

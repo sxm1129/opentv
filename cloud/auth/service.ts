@@ -84,6 +84,17 @@ export async function hashPassword(password: string): Promise<string> {
   return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString('base64')}$${derived.toString('base64')}`;
 }
 
+let dummyPasswordHashPromise: Promise<string> | undefined;
+function getDummyPasswordHash(): Promise<string> {
+  if (!dummyPasswordHashPromise) {
+    dummyPasswordHashPromise = hashPassword('opentv-dummy-timing-guard').catch((error) => {
+      dummyPasswordHashPromise = undefined;
+      throw error;
+    });
+  }
+  return dummyPasswordHashPromise;
+}
+
 export async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   const parts = encoded.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
@@ -509,7 +520,14 @@ export class CloudAuthService {
       [email],
     );
     const user = res.rows[0];
-    if (!user || user.status !== 'active' || input.password.length > MAX_PASSWORD_LENGTH || !(await verifyPassword(input.password, user.password_hash))) {
+    let passwordOk = false;
+    if (input.password.length <= MAX_PASSWORD_LENGTH) {
+      const targetHash = user && user.status === 'active'
+        ? user.password_hash
+        : await getDummyPasswordHash();
+      passwordOk = await verifyPassword(input.password, targetHash);
+    }
+    if (!user || user.status !== 'active' || !passwordOk) {
       const locked = await this.recordLoginFailure(email);
       if (locked) {
         throw new CloudAuthError(429, 'RATE_LIMITED', 'Too many login attempts. Please try again later.');

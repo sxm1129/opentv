@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { appendFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, normalize, resolve } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ALLOWED_CHANNELS = ['release', 'pr'] as const;
@@ -129,23 +129,142 @@ export function createAwsR2Backend(bucket: string, endpoint: string, env: NodeJS
   };
 }
 
-export function createPublicReadBackend(publicOrigin: string): CacheBackend {
-  const origin = publicOrigin.replace(/\/+$/, '');
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+export const DEFAULT_PUBLIC_READ_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+export interface PublicReadBackendOptions {
+  maxBytes?: number;
+}
+
+function parsePublicReadOrigin(publicOrigin: string): { parsedOrigin: URL; origin: string } {
+  const parsedOrigin = new URL(publicOrigin);
+  if (parsedOrigin.username || parsedOrigin.password) {
+    throw new Error('Public R2 origin must not include credentials');
+  }
+  if (parsedOrigin.search || parsedOrigin.hash) {
+    throw new Error('Public R2 origin must not include query string or fragment');
+  }
+  if (parsedOrigin.protocol === 'http:') {
+    if (!LOOPBACK_HOSTS.has(parsedOrigin.hostname)) {
+      throw new Error(`Public R2 origin must use https:// (refusing non-loopback http:// host "${parsedOrigin.hostname}")`);
+    }
+  } else if (parsedOrigin.protocol !== 'https:') {
+    throw new Error(`Public R2 origin must use https:// (got "${parsedOrigin.protocol}")`);
+  }
+  const origin = `${parsedOrigin.origin}${parsedOrigin.pathname}`.replace(/\/+$/, '');
+  return { parsedOrigin, origin };
+}
+
+function writeChunk(out: ReturnType<typeof createWriteStream>, chunk: Uint8Array): Promise<void> {
+  return new Promise((resolveWrite, rejectWrite) => {
+    out.write(chunk, (err) => {
+      if (err) rejectWrite(err);
+      else resolveWrite();
+    });
+  });
+}
+
+function endStream(out: ReturnType<typeof createWriteStream>): Promise<void> {
+  return new Promise((resolveEnd, rejectEnd) => {
+    out.end((err?: Error | null) => {
+      if (err) rejectEnd(err);
+      else resolveEnd();
+    });
+  });
+}
+
+function waitStreamClosed(out: ReturnType<typeof createWriteStream>, destroy: boolean): Promise<void> {
+  if (out.closed) return Promise.resolve();
+  return new Promise((resolveClose) => {
+    out.once('close', () => resolveClose());
+    if (destroy) out.destroy();
+  });
+}
+
+export function createPublicReadBackend(
+  publicOrigin: string,
+  options: PublicReadBackendOptions = {},
+): CacheBackend {
+  const { parsedOrigin, origin } = parsePublicReadOrigin(publicOrigin);
+  const maxBytes = options.maxBytes ?? DEFAULT_PUBLIC_READ_MAX_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new Error(`Invalid maxBytes for public R2 backend: ${maxBytes}`);
+  }
   return {
     async get(key, destPath) {
       const url = `${origin}/${key}`;
-      const response = await fetch(url, {
+      const target = new URL(url);
+      if (target.origin !== parsedOrigin.origin || target.protocol !== parsedOrigin.protocol) {
+        throw new Error(`Public R2 key resolved outside configured origin: "${key}"`);
+      }
+      const response = await fetch(target.href, {
         method: 'GET',
+        redirect: 'error',
         headers: { 'Cache-Control': 'no-cache' },
         signal: AbortSignal.timeout(120_000),
       });
-      if (response.status === 404) return false;
+      if (response.status === 404) {
+        await response.body?.cancel();
+        return false;
+      }
       if (!response.ok) {
+        await response.body?.cancel();
         throw new Error(`Public R2 GET failed for ${url} (HTTP ${response.status})`);
       }
-      const buf = Buffer.from(await response.arrayBuffer());
-      writeFileSync(destPath, buf);
-      return true;
+      const contentLengthHeader = response.headers.get('content-length')?.trim();
+      if (contentLengthHeader && /^\d+$/.test(contentLengthHeader)) {
+        const declaredBytes = Number(contentLengthHeader);
+        if (!Number.isSafeInteger(declaredBytes) || declaredBytes > maxBytes) {
+          await response.body?.cancel();
+          throw new Error(`Public R2 response for ${url} exceeds ${maxBytes} bytes limit (Content-Length: ${contentLengthHeader})`);
+        }
+      }
+      const tempPath = `${destPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+      mkdirSync(dirname(destPath), { recursive: true });
+      if (!response.body) {
+        writeFileSync(tempPath, new Uint8Array(0), { flag: 'wx' });
+        renameSync(tempPath, destPath);
+        return true;
+      }
+      const out = createWriteStream(tempPath, { flags: 'wx' });
+      let streamError: Error | undefined;
+      out.on('error', (err) => { streamError = err; });
+      const reader = response.body.getReader();
+      let totalBytes = 0;
+      let finished = false;
+      let canceled = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            finished = true;
+            break;
+          }
+          if (streamError) throw streamError;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            canceled = true;
+            await reader.cancel();
+            throw new Error(`Public R2 response for ${url} exceeds ${maxBytes} bytes limit`);
+          }
+          await writeChunk(out, value);
+        }
+        if (streamError) throw streamError;
+        await endStream(out);
+        await waitStreamClosed(out, false);
+        if (streamError) throw streamError;
+        renameSync(tempPath, destPath);
+        return true;
+      } catch (err) {
+        await waitStreamClosed(out, true);
+        rmSync(tempPath, { force: true });
+        if (!finished && !canceled) {
+          await reader.cancel().catch((cancelErr: unknown) => {
+            console.warn(`Failed to cancel R2 response reader for ${url}: ${cancelErr instanceof Error ? cancelErr.message : String(cancelErr)}`);
+          });
+        }
+        throw err;
+      }
     },
     async put() {
       throw new Error('Public read backend does not support writes');

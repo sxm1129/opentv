@@ -232,18 +232,14 @@ export class CappedTextBuffer {
         const segment = chunk.slice(start);
         const endsWithCr = segment.endsWith('\r');
         const body = endsWithCr ? segment.slice(0, -1) : segment;
-        if (this.pendingCr && body.length > 0) this.addLineBytes(1);
+        this.addLineBytes((this.pendingCr ? 1 : 0) + Buffer.byteLength(body, 'utf8'));
         this.pendingCr = endsWithCr;
-        this.addLineBytes(Buffer.byteLength(body, 'utf8'));
         return;
       }
       const raw = chunk.slice(start, nl);
       const body = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-      if (this.pendingCr && (raw.length > 0 || !raw.endsWith('\r'))) {
-        if (raw.length > 0) this.addLineBytes(1);
-      }
+      this.addLineBytes((this.pendingCr && raw.length > 0 ? 1 : 0) + Buffer.byteLength(body, 'utf8'));
       this.pendingCr = false;
-      this.addLineBytes(Buffer.byteLength(body, 'utf8'));
       this.currentLineBytes = 0;
       start = nl + 1;
     }
@@ -262,16 +258,14 @@ export class CappedTextBuffer {
       if (nl === -1) {
         const endsWithCr = chunk[chunk.length - 1] === 0x0d;
         const bodyBytes = chunk.length - start - (endsWithCr ? 1 : 0);
-        if (this.pendingCr && bodyBytes > 0) this.addLineBytes(1);
+        this.addLineBytes((this.pendingCr ? 1 : 0) + bodyBytes);
         this.pendingCr = endsWithCr;
-        this.addLineBytes(bodyBytes);
         return;
       }
       const endsWithCr = nl > start && chunk[nl - 1] === 0x0d;
       const bodyBytes = nl - start - (endsWithCr ? 1 : 0);
-      if (this.pendingCr && bodyBytes > 0) this.addLineBytes(1);
+      this.addLineBytes((this.pendingCr && nl > start ? 1 : 0) + bodyBytes);
       this.pendingCr = false;
-      this.addLineBytes(bodyBytes);
       this.currentLineBytes = 0;
       start = nl + 1;
     }
@@ -300,6 +294,8 @@ export class CappedTextBuffer {
   flushRemainder(): string {
     const tail = this.remainder;
     this.remainder = '';
+    this.currentLineBytes = 0;
+    this.pendingCr = false;
     return tail;
   }
 
@@ -473,4 +469,40 @@ export function createCliTurnGuard(opts: CliTurnGuardOptions): CliTurnGuard {
     fail,
     succeed,
   };
+}
+
+const UNSAFE_PLAN_MODE_FLAGS_RE =
+  /^(?:--yes|--yes-always|-y|--yolo|--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--bypass-permissions|--auto-approve|--full-auto|--allow-all)(?:=.*)?$/i;
+const UNSAFE_PERMISSION_MODE_RE =
+  /^(?:bypasspermissions|acceptedits|auto|auto[-_]?edit|auto[-_]?approve|yolo|full[-_]?auto|allow[-_]?all|dontask)$/i;
+const UNSAFE_SANDBOX_MODE_RE = /^(?:danger[-_]?full[-_]?access|unrestricted|none|off|disabled)$/i;
+const UNSAFE_SHORT_SANDBOX_MODE_RE = /^(?:danger[-_]?full[-_]?access|unrestricted)$/i;
+
+function unquoteArgValue(raw: string | undefined): string | undefined {
+  return raw?.trim().replace(/^(['"])(.*)\1$/, '$2');
+}
+
+export function findUnsafePlanModeFlag(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const trimmed = args[i]!.trim();
+    if (UNSAFE_PLAN_MODE_FLAGS_RE.test(trimmed)) return trimmed;
+    const eqIdx = trimmed.indexOf('=');
+    const flag = (eqIdx === -1 ? trimmed : trimmed.slice(0, eqIdx)).toLowerCase();
+    const val = unquoteArgValue(eqIdx === -1 ? args[i + 1] : trimmed.slice(eqIdx + 1));
+    if ((flag === '--permission-mode' || flag === '--approval-mode') && val && UNSAFE_PERMISSION_MODE_RE.test(val)) {
+      return eqIdx === -1 ? `${trimmed} ${val}` : trimmed;
+    }
+    if (
+      val &&
+      ((flag === '--sandbox' && UNSAFE_SANDBOX_MODE_RE.test(val)) ||
+        (flag === '-s' && UNSAFE_SHORT_SANDBOX_MODE_RE.test(val)))
+    ) {
+      return eqIdx === -1 ? `${trimmed} ${val}` : trimmed;
+    }
+  }
+  return undefined;
+}
+
+export function summarizeStderrTail(stderr: string, maxLines = 3): string {
+  return stderr.trim().split('\n').filter(Boolean).slice(-maxLines).join(' ');
 }

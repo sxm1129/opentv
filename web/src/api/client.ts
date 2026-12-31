@@ -272,9 +272,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const suppressTracking = shouldSuppressServerTracking();
   const trackingHeaders = suppressTracking ? {} : getTrackingRequestHeaders();
   const base = { ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(surface === 'desktop' ? { 'X-OpenTV-Surface': 'desktop' } : {}), ...(suppressTracking ? { 'X-OpenTV-DNT': '1' } : {}), ...trackingHeaders };
-  const merged = !(typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__) && init?.headers ? new Headers(base) : undefined;
+  const merged = init?.headers ? new Headers(base) : undefined;
   if (merged) new Headers(init!.headers).forEach((v, k) => merged.set(k, v));
-  const res = await apiFetch(path, { ...init, headers: merged ?? { ...base, ...(init?.headers ?? {}) } });
+  const res = await apiFetch(path, { ...init, headers: merged && typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__ ? Object.fromEntries(merged.entries()) : (merged ?? base) });
 
   const text = await res.text();
   let parsed: unknown = undefined;

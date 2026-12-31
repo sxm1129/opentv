@@ -63,16 +63,31 @@ export function closeEventStreamOnAbort(
   shutdown: AbortSignal | undefined,
   controller: ReadableStreamDefaultController<Uint8Array>,
   cleanup: () => void,
-) {
-  const combined = shutdown ? AbortSignal.any([client, shutdown]) : client;
+): () => void {
+  let detached = false;
+  let closed = false;
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    client.removeEventListener('abort', close);
+    shutdown?.removeEventListener('abort', close);
+  };
   const close = () => {
+    detach();
+    if (closed) return;
+    closed = true;
     cleanup();
     try {
       controller.close();
     } catch {
-      // The HTTP client may have already cancelled the stream.
+      // fail-open: The HTTP client may have already cancelled the stream.
     }
   };
-  if (combined.aborted) return close();
-  combined.addEventListener('abort', close, { once: true });
+  if (client.aborted || shutdown?.aborted) {
+    close();
+    return detach;
+  }
+  client.addEventListener('abort', close, { once: true });
+  shutdown?.addEventListener('abort', close, { once: true });
+  return detach;
 }

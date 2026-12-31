@@ -35,7 +35,8 @@ export function editorAss(cues: Cue[], width: number, height: number, size: numb
     '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
     ...cues.map(cue => {
       const name = cue.style === 'vivid' || cue.style === 'cinema' ? cue.style : 'classic';
-      const text = cue.text.replace(/\\/g, '\\\u200b').replace(/\{/g, '\\{').replace(/\n/g, '\\N');
+      // Use fullwidth braces because libass treats ASCII { as an override tag even after \.
+      const text = cue.text.replace(/\\/g, '\\\u200b').replace(/\{/g, '\uff5b').replace(/\}/g, '\uff5d').replace(/\r\n|\r|\n/g, '\\N');
       return ['Dialogue: 0', assTime(cue.start), assTime(cue.end), name, '', 0, 0, 0, '', text].join(',');
     }), '',
   ].join('\n');

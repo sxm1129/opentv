@@ -105,31 +105,82 @@ async function command(
   return reply;
 }
 
+function waitForStartTls(
+  rawSocket: net.Socket | tls.TLSSocket,
+  upgraded: tls.TLSSocket,
+  timeoutMs: number,
+  getSocketError: () => Error | undefined,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      upgraded.off('secureConnect', onSecure);
+      upgraded.off('error', onErr);
+      upgraded.off('close', onClose);
+      upgraded.off('timeout', onTimeout);
+      rawSocket.off('error', onErr);
+      rawSocket.off('close', onClose);
+      cb();
+    };
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error('SMTP STARTTLS timeout')));
+    }, timeoutMs);
+    const onSecure = () => finish(resolve);
+    const onErr = (err: Error) => finish(() => reject(err));
+    const onClose = () => finish(() => reject(getSocketError() ?? new Error('SMTP connection closed during STARTTLS')));
+    const onTimeout = () => finish(() => reject(new Error('SMTP STARTTLS socket timeout')));
+    upgraded.once('secureConnect', onSecure);
+    upgraded.once('error', onErr);
+    upgraded.once('close', onClose);
+    upgraded.once('timeout', onTimeout);
+    rawSocket.once('error', onErr);
+    rawSocket.once('close', onClose);
+  });
+}
+
 export function createSmtpSender(config: SmtpConfig, timeoutMs = 10_000): EmailSender {
   return async (message) => {
     const fromAddr = extractAddrSpec(config.from, 'from');
     const toAddr = extractAddrSpec(message.to, 'to');
     const fromHeader = sanitizeHeader(config.from);
-    let socket: net.Socket | tls.TLSSocket = config.secure
+    const rawSocket: net.Socket | tls.TLSSocket = config.secure
       ? tls.connect({ host: config.host, port: config.port, servername: config.host })
       : net.connect({ host: config.host, port: config.port });
-    socket.setTimeout(timeoutMs);
+    let socket: net.Socket | tls.TLSSocket = rawSocket;
+    let upgradedSocket: tls.TLSSocket | undefined;
+    let socketError: Error | undefined;
+    const rememberSocketError = (err: Error) => {
+      socketError ??= err;
+    };
+    rawSocket.on('error', rememberSocketError);
+    rawSocket.setTimeout(timeoutMs);
+    const runCommand = (line: string, expectedPrefix: string) => {
+      if (socketError) throw socketError;
+      return command(socket, line, expectedPrefix, timeoutMs);
+    };
     try {
       const greeting = await readSmtpLine(socket, timeoutMs);
       if (!greeting.startsWith('220')) throw new Error('SMTP greeting rejected');
-      await command(socket, 'EHLO opentv-cloud', '250', timeoutMs);
+      await runCommand('EHLO opentv-cloud', '250');
       if (!config.secure && !isLoopbackHost(config.host)) {
-        await command(socket, 'STARTTLS', '220', timeoutMs);
-        const upgraded = tls.connect({ socket, servername: config.host });
+        await runCommand('STARTTLS', '220');
+        if (socketError) throw socketError;
+        const upgraded = tls.connect({ socket: rawSocket, servername: config.host });
+        upgradedSocket = upgraded;
+        upgraded.on('error', rememberSocketError);
         upgraded.setTimeout(timeoutMs);
+        await waitForStartTls(rawSocket, upgraded, timeoutMs, () => socketError);
         socket = upgraded;
-        await command(socket, 'EHLO opentv-cloud', '250', timeoutMs);
+        await runCommand('EHLO opentv-cloud', '250');
       }
       const authPlain = Buffer.from(`\0${config.user}\0${config.pass}`, 'utf8').toString('base64');
-      await command(socket, `AUTH PLAIN ${authPlain}`, '235', timeoutMs);
-      await command(socket, `MAIL FROM:<${fromAddr}>`, '250', timeoutMs);
-      await command(socket, `RCPT TO:<${toAddr}>`, '250', timeoutMs);
-      await command(socket, 'DATA', '354', timeoutMs);
+      await runCommand(`AUTH PLAIN ${authPlain}`, '235');
+      await runCommand(`MAIL FROM:<${fromAddr}>`, '250');
+      await runCommand(`RCPT TO:<${toAddr}>`, '250');
+      await runCommand('DATA', '354');
       const body = [
         `From: ${fromHeader.includes('<') ? fromHeader : `<${fromAddr}>`}`,
         `To: <${toAddr}>`,
@@ -140,10 +191,11 @@ export function createSmtpSender(config: SmtpConfig, timeoutMs = 10_000): EmailS
         message.text.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..'),
         '.',
       ].join('\r\n');
-      await command(socket, body, '250', timeoutMs);
-      socket.write('QUIT\r\n');
+      await runCommand(body, '250');
+      if (!socket.destroyed) socket.write('QUIT\r\n');
     } finally {
-      socket.destroy();
+      upgradedSocket?.destroy();
+      rawSocket.destroy();
     }
   };
 }

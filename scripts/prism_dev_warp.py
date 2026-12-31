@@ -98,10 +98,26 @@ def _encode_multipart(fields: dict[str, str], file_field: str, filename: str, co
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse all HTTP redirects so Authorization and X-Warp-Token are never forwarded."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
 class PrismDevWarpClient:
     def __init__(self, config: PrismWarpConfig, timeout_sec: int = 30) -> None:
         self.config = config
         self.timeout_sec = timeout_sec
+        self._opener = urllib.request.build_opener(_NoRedirectHandler())
 
     def _request(
         self,
@@ -125,10 +141,13 @@ class PrismDevWarpClient:
 
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with self._opener.open(req, timeout=self.timeout_sec) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:500]
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:500]
+            finally:
+                exc.close()
             # Never leak tokens in exception text
             sanitized = re.sub(r"(prm_|wrp_)[A-Za-z0-9._-]+", r"\1[REDACTED]", err_body)
             raise PrismWarpError(f"HTTP {exc.code} {method} {urllib.parse.urlparse(url).path}: {sanitized}") from None

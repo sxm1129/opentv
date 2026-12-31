@@ -556,6 +556,13 @@ function buildClipVideoFilter(
   return parts.join(',');
 }
 
+const MAX_AUDIO_VOLUME = 10;
+const MAX_FILTER_SEC = 86_400;
+function finiteClamped(value: unknown, fallback: number, min: number, max: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+}
+const clampSpeed = (value: unknown): number => finiteClamped(value, 1, 0.5, 2.0);
+
 export async function stitchClips(options: StitchOptions): Promise<StitchResult> {
   options.signal?.throwIfAborted();
   if (!options.clips || options.clips.length === 0) {
@@ -595,7 +602,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       const segPath = path.join(tempDir, `seg-${String(i).padStart(3, '0')}.mp4`);
 
       if (isImage) {
-        const segDur = Math.max(0.5, clip.durationSec ?? 3);
+        const segDur = finiteClamped(clip.durationSec, 3, 0.5, MAX_FILTER_SEC);
         const imageVf = buildClipVideoFilter(clip, width, height, fps, 1, true);
         await encode([
           '-y', '-nostdin', '-loop', '1', '-t', String(segDur),
@@ -631,23 +638,18 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         throw new Error(`Input clip has no video stream: ${absClipPath}`);
       }
 
-      const speed =
-        clip.speed !== undefined && Number.isFinite(clip.speed)
-          ? Math.max(0.5, Math.min(2.0, clip.speed))
-          : 1;
+      const speed = clampSpeed(clip.speed);
       const vf = buildClipVideoFilter(clip, width, height, fps, speed, false);
+      const trimStartSec = finiteClamped(clip.trimStartSec, 0, 0, MAX_FILTER_SEC);
+      const clipDur = typeof clip.durationSec === 'number' && Number.isFinite(clip.durationSec) && clip.durationSec > 0
+        ? Math.min(MAX_FILTER_SEC, clip.durationSec) : undefined;
+      const trimEndSec = typeof clip.trimEndSec === 'number' && Number.isFinite(clip.trimEndSec) && clip.trimEndSec > 0
+        ? Math.min(MAX_FILTER_SEC, clip.trimEndSec) : undefined;
+      const trimSourceDur = trimEndSec !== undefined ? Math.max(0.2, trimEndSec - trimStartSec) : undefined;
 
       const args: string[] = ['-y', '-nostdin', ...ffmpegSafeInputArgs('video')];
-      if (clip.trimStartSec !== undefined && clip.trimStartSec > 0) {
-        args.push('-ss', String(clip.trimStartSec));
-      }
-      const hasTrimRange = clip.trimEndSec !== undefined && clip.trimEndSec > 0;
-      const trimSourceDur = hasTrimRange
-        ? Math.max(0.2, clip.trimEndSec! - (clip.trimStartSec ?? 0))
-        : undefined;
-      if (trimSourceDur !== undefined) {
-        args.push('-t', String(trimSourceDur));
-      }
+      if (trimStartSec > 0) args.push('-ss', String(trimStartSec));
+      if (trimSourceDur !== undefined) args.push('-t', String(trimSourceDur));
       args.push('-i', absClipPath);
 
       const useOriginalAudio = keepClipAudio && probe.hasAudio && clip.muted !== true;
@@ -655,53 +657,43 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
         const rawSourceDur =
           trimSourceDur !== undefined
             ? trimSourceDur
-            : clip.durationSec !== undefined && clip.durationSec > 0
-              ? clip.durationSec * speed
-              : probe.durationSec > 0
-                ? probe.durationSec
+            : clipDur !== undefined
+              ? clipDur * speed
+              : Number.isFinite(probe.durationSec) && probe.durationSec > 0
+                ? Math.min(MAX_FILTER_SEC, probe.durationSec)
                 : 5;
         const silentDur = Math.max(0.5, rawSourceDur / speed);
-        args.push(
-          '-f',
-          'lavfi',
-          '-t',
-          String(silentDur),
-          '-i',
-          'anullsrc=channel_layout=stereo:sample_rate=44100',
-        );
+        args.push('-f', 'lavfi', '-t', String(silentDur), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
       }
 
-      if (trimSourceDur === undefined && clip.durationSec !== undefined && clip.durationSec > 0) {
-        args.push('-t', String(clip.durationSec));
-      }
+      if (trimSourceDur === undefined && clipDur !== undefined) args.push('-t', String(clipDur));
 
       args.push('-vf', vf);
 
       if (useOriginalAudio) {
         const afParts: string[] = [];
         const playedSec = (sourceSec: number) => Math.min(
-          Math.max(0, sourceSec - Math.max(0, clip.trimStartSec ?? 0)) / speed,
-          trimSourceDur !== undefined ? trimSourceDur / speed : clip.durationSec && clip.durationSec > 0 ? clip.durationSec : Infinity);
-        if (speed !== 1) {
-          afParts.push(`atempo=${speed.toFixed(4)}`);
-        }
-        const clipVol = clip.volume ?? 1;
-        if (clipVol !== 1) {
-          afParts.push(`volume=${Math.max(0, clipVol)}`);
-        }
+          Math.max(0, (Number.isFinite(sourceSec) ? sourceSec : 0) - trimStartSec) / speed,
+          trimSourceDur !== undefined ? trimSourceDur / speed : clipDur ?? Infinity);
+        if (speed !== 1) afParts.push(`atempo=${speed.toFixed(4)}`);
+        const clipVol = finiteClamped(clip.volume, 1, 0, MAX_AUDIO_VOLUME);
+        if (clipVol !== 1) afParts.push(`volume=${clipVol}`);
         // Only touch the inside edges of hard cuts. Existing transitions
         // already have acrossfade, and the final audio mix comes later.
         if (options.smoothClipAudio && options.clips.length > 1) {
           const seconds = playedSec(probe.durationSec);
-          const fade = Math.min(0.008, seconds / 4);
+          const fade = Number.isFinite(seconds) && seconds > 0 ? Math.min(0.008, seconds / 4) : 0;
           if (fade > 0 && i > 0 && !transitions[i]) afParts.push(`afade=t=in:d=${fade.toFixed(6)}`);
           if (fade > 0 && i + 1 < options.clips.length && !transitions[i + 1]) {
             afParts.push(`afade=t=out:st=${(seconds - fade).toFixed(6)}:d=${fade.toFixed(6)}`);
           }
         }
-        // Sound that ends before its picture would pull later clips' sound forward across transitions.
-        afParts.push(`apad=whole_dur=${playedSec(probe.videoDurationSec ?? probe.durationSec).toFixed(6)}`);
-        args.push('-af', afParts.join(','));
+        // Trim audio longer than its picture and pad shorter audio so later clips stay in sync.
+        const targetDur = playedSec(probe.videoDurationSec ?? probe.durationSec);
+        if (Number.isFinite(targetDur) && targetDur > 0) {
+          afParts.push(`atrim=end=${targetDur.toFixed(6)}`, `apad=whole_dur=${targetDur.toFixed(6)}`);
+        }
+        if (afParts.length > 0) args.push('-af', afParts.join(','));
         args.push('-map', '0:v:0', '-map', '0:a:0');
       } else {
         args.push('-map', '0:v:0', '-map', '1:a:0', '-shortest');
@@ -760,7 +752,7 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
           const outA = i === normalizedPaths.length - 1 ? '[aout]' : `[ax${i}]`;
 
           if (tType) {
-            const reqDur = clip?.transitionDurationSec ?? 0.5;
+            const reqDur = finiteClamped(clip?.transitionDurationSec, 0.5, 0.1, 60);
             const transDur = Math.max(
               0.1,
               Math.min(reqDur, currentDur * 0.45, segDurations[i] * 0.45),
@@ -861,7 +853,9 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
 
     if (hasExtraAudio) {
       const mixedPath = path.join(tempDir, 'mixed.mp4');
-      const totalVideoDur = Math.max(1, stitchedProbe?.durationSec || 5);
+      const probedDur = typeof stitchedProbe?.durationSec === 'number' && Number.isFinite(stitchedProbe.durationSec) && stitchedProbe.durationSec > 0
+        ? stitchedProbe.durationSec : 5;
+      const totalVideoDur = Math.max(1, Math.min(MAX_FILTER_SEC, probedDur));
 
       const mixArgs: string[] = ['-y', '-nostdin', ...ffmpegSafeInputArgs('video'), '-i', stitchedVideoPath];
       const filterParts: string[] = [];
@@ -870,41 +864,35 @@ export async function stitchClips(options: StitchOptions): Promise<StitchResult>
       for (let idx = 0; idx < audioTracks.length; idx++) {
         const track = audioTracks[idx];
         const inputIndex = idx + 1;
-        if (track.loop) {
-          mixArgs.push('-stream_loop', '-1');
-        }
+        if (track.loop) mixArgs.push('-stream_loop', '-1');
         mixArgs.push(...ffmpegSafeInputArgs('audio'), '-i', path.resolve(track.path));
 
         const defaultVol = track.role === 'bgm' ? 0.25 : 1.0;
-        const vol = track.volume ?? defaultVol;
-        const delayMs = Math.max(0, Math.round((track.startSec ?? 0) * 1000));
+        const vol = finiteClamped(track.volume, defaultVol, 0, MAX_AUDIO_VOLUME);
+        const delayMs = Math.round(finiteClamped(track.startSec, 0, 0, MAX_FILTER_SEC) * 1000);
         const label = `[a${inputIndex}]`;
 
-        const chain: string[] = [
-          'aformat=sample_rates=44100:channel_layouts=stereo',
-        ];
-        const hasTrimStart = track.trimStartSec !== undefined && track.trimStartSec > 0;
-        const hasTrimDur = track.durationSec !== undefined && track.durationSec > 0;
-        if (hasTrimStart || hasTrimDur) {
+        const chain: string[] = ['aformat=sample_rates=44100:channel_layouts=stereo'];
+        const trimStart = finiteClamped(track.trimStartSec, 0, 0, MAX_FILTER_SEC);
+        const trimDur = finiteClamped(track.durationSec, 0, 0, MAX_FILTER_SEC);
+        if (trimStart > 0 || trimDur > 0) {
           const trimArgs: string[] = [];
-          if (hasTrimStart) trimArgs.push(`start=${track.trimStartSec}`);
-          if (hasTrimDur) trimArgs.push(`duration=${track.durationSec}`);
+          if (trimStart > 0) trimArgs.push(`start=${trimStart}`);
+          if (trimDur > 0) trimArgs.push(`duration=${trimDur}`);
           chain.push(`atrim=${trimArgs.join(':')},asetpts=PTS-STARTPTS`);
         }
         chain.push(`volume=${vol}`);
-        if (delayMs > 0) {
-          chain.push(`adelay=${delayMs}|${delayMs}`);
-        }
-        if (track.loop) {
-          chain.push(`atrim=0:${totalVideoDur}`);
-        }
+        if (delayMs > 0) chain.push(`adelay=${delayMs}|${delayMs}`);
+        if (track.loop) chain.push(`atrim=0:${totalVideoDur}`);
         filterParts.push(`[${inputIndex}:a]${chain.join(',')}${label}`);
         audioInputsForMix.push(label);
       }
 
       // End the sound with the picture here. An output limit such as -shortest also drops copied video frames.
+      const mixEnd = typeof stitchedProbe?.videoDurationSec === 'number' && Number.isFinite(stitchedProbe.videoDurationSec) && stitchedProbe.videoDurationSec > 0
+        ? Math.min(MAX_FILTER_SEC, stitchedProbe.videoDurationSec) : totalVideoDur;
       filterParts.push(
-        `${audioInputsForMix.join('')}amix=inputs=${audioInputsForMix.length}:duration=first:dropout_transition=2:normalize=0,atrim=end=${stitchedProbe?.videoDurationSec ?? totalVideoDur}[aout]`,
+        `${audioInputsForMix.join('')}amix=inputs=${audioInputsForMix.length}:duration=first:dropout_transition=2:normalize=0,atrim=end=${mixEnd}[aout]`,
       );
 
       mixArgs.push(
@@ -1039,22 +1027,28 @@ export async function alignSequentialAudioTracks(
   for (const clip of clips) {
     signal?.throwIfAborted();
     clipStartTimes.push(Number(cursor.toFixed(3)));
-    let dur = clip.durationSec;
-    if (!dur || dur <= 0) {
+    const speed = clampSpeed(clip.speed);
+    let dur = typeof clip.durationSec === 'number' && Number.isFinite(clip.durationSec) && clip.durationSec > 0
+      ? Math.min(MAX_FILTER_SEC, clip.durationSec) : 0;
+    if (!dur) {
       const ext = path.extname(clip.path).toLowerCase();
       if (IMAGE_EXTENSIONS.has(ext)) {
         dur = 3;
       } else {
         try {
           const probe = await probeMedia(clip.path, signal);
-          dur = probe.durationSec > 0 ? probe.durationSec : 5;
+          dur = Number.isFinite(probe.durationSec) && probe.durationSec > 0
+            ? Math.min(MAX_FILTER_SEC, probe.durationSec) / speed
+            : 5 / speed;
         } catch {
-          dur = 5;
+          dur = 5 / speed;
         }
       }
     }
     if (clip.trimStartSec !== undefined && clip.trimEndSec !== undefined) {
-      dur = Math.max(0.2, clip.trimEndSec - clip.trimStartSec);
+      const trimStart = finiteClamped(clip.trimStartSec, 0, 0, MAX_FILTER_SEC);
+      const trimEnd = finiteClamped(clip.trimEndSec, trimStart, 0, MAX_FILTER_SEC);
+      dur = Math.max(0.2, trimEnd - trimStart) / speed;
     }
     cursor += dur;
   }

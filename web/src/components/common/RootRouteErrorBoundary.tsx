@@ -19,12 +19,9 @@ export function RootRouteErrorBoundary() {
 
   const isZh = useAppStore((s) => s.locale === 'zh-CN');
   const chunkError = isChunkLoadError(error);
-  const message =
-    error instanceof Error && error.message
-      ? error.message
-      : isZh
-        ? '发生了未预期的页面错误。'
-        : 'An unexpected application error occurred.';
+  const message = isZh
+    ? '发生了未预期的页面错误，请刷新页面或返回首页重试。'
+    : 'An unexpected application error occurred. Reload the page or return home and try again.';
 
   return (
     <div className="otv-route-error" role="alert" data-testid="root-route-error-boundary">

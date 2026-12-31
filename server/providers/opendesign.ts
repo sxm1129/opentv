@@ -2737,11 +2737,9 @@ async function pollOpenDesignTask(
     currentGeneration()?.response(res.status);
     if (!res.ok) {
       if (res.status >= 500 || res.status === 429) {
+        await res.body?.cancel().catch(() => undefined); // fail-open: discard transient poll error body before retry
         const elapsedMs = Date.now() - startedAt;
-        onProgress?.(
-          Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
-          `云端轮询中（已等待 ${formatElapsedZh(elapsedMs)}）`,
-        );
+        onProgress?.(Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))), `云端轮询中（已等待 ${formatElapsedZh(elapsedMs)}）`);
         continue;
       }
       if (res.status === 401 || res.status === 402 || res.status === 403) {
@@ -2752,13 +2750,10 @@ async function pollOpenDesignTask(
         const bodyText = await res.text().catch(() => '');
         if (parseUnknownRequestState(bodyText).isUnknownState) {
           const elapsedMs = Date.now() - startedAt;
-          onProgress?.(
-            Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))),
-            `云端正在确认任务状态（已等待 ${formatElapsedZh(elapsedMs)}）`,
-          );
+          onProgress?.(Math.min(88, 15 + Math.round(73 * (1 - Math.exp(-elapsedMs / 90_000)))), `云端正在确认任务状态（已等待 ${formatElapsedZh(elapsedMs)}）`);
           continue;
         }
-      }
+      } else await res.body?.cancel().catch(() => undefined); // fail-open: release unread poll error body
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }
     const task = (await res.json()) as Record<string, any>;
@@ -3157,7 +3152,7 @@ export async function recoverOpenDesignVideo(
       if (res.status === 409) {
         const bodyText = await res.text().catch(() => '');
         if (parseUnknownRequestState(bodyText).isUnknownState) return;
-      }
+      } else await res.body?.cancel().catch(() => undefined); // fail-open: release unread poll error body
       throw new Error(`OpenDesign task poll HTTP ${res.status}`);
     }
     const task = await res.json();

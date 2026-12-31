@@ -182,6 +182,21 @@ function parsePositiveInt(raw: string | undefined, fallback: number, key: string
   return parsed;
 }
 
+const MIN_PRODUCTION_SECRET_LENGTH = 32;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (normalized === 'localhost') return true;
+  const addr = normalizeIpAddress(normalized);
+  if (isIPv4(addr)) return addr.startsWith('127.');
+  const v6 = parseIpv6Bytes(addr);
+  if (!v6) return false;
+  for (let i = 0; i < 15; i += 1) {
+    if (v6[i] !== 0) return false;
+  }
+  return v6[15] === 1;
+}
+
 function parseOrigin(raw: string, key: string): string {
   if (!URL.canParse(raw)) throw new CloudConfigError(`Invalid URL for ${key}`);
   const url = new URL(raw);
@@ -223,6 +238,11 @@ export function loadCloudConfig(
   options: { requireS3?: boolean; requireSmtp?: boolean } = {},
 ): CloudConfig {
   const publicOrigin = parseOrigin(required(env, 'OPENTV_PUBLIC_ORIGIN'), 'OPENTV_PUBLIC_ORIGIN');
+  const publicOriginUrl = new URL(publicOrigin);
+  if (publicOriginUrl.protocol === 'http:' && !isLoopbackHostname(publicOriginUrl.hostname)) {
+    throw new CloudConfigError('OPENTV_PUBLIC_ORIGIN must use https:// for non-loopback hosts');
+  }
+  const isProduction = env.NODE_ENV?.trim().toLowerCase() === 'production';
   const trustedRaw = env.OPENTV_TRUSTED_ORIGINS?.trim();
   const trustedOrigins = trustedRaw
     ? trustedRaw.split(',').map((item) => parseOrigin(item.trim(), 'OPENTV_TRUSTED_ORIGINS')).filter(Boolean)
@@ -243,6 +263,14 @@ export function loadCloudConfig(
   const masterKeys = parseMasterKeyRing(env);
   const otpPepper = required(env, 'OPENTV_OTP_PEPPER');
   const adminToken = required(env, 'OPENTV_ADMIN_TOKEN');
+  if (isProduction) {
+    if (otpPepper.length < MIN_PRODUCTION_SECRET_LENGTH) {
+      throw new CloudConfigError(`OPENTV_OTP_PEPPER must be at least ${MIN_PRODUCTION_SECRET_LENGTH} characters when NODE_ENV=production`);
+    }
+    if (adminToken.length < MIN_PRODUCTION_SECRET_LENGTH) {
+      throw new CloudConfigError(`OPENTV_ADMIN_TOKEN must be at least ${MIN_PRODUCTION_SECRET_LENGTH} characters when NODE_ENV=production`);
+    }
+  }
   const billingTimeZone = env.OPENTV_BILLING_TZ?.trim() || 'Asia/Shanghai';
   // Validate IANA timezone eagerly at startup
   try {

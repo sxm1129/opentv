@@ -120,6 +120,50 @@ function acceptsBody(c: Context, route: string) {
   return type === 'application/json';
 }
 
+// Defense-in-depth mirror of BLOCKED_API_PREFIXES in cloud/route-policy.ts.
+const HOSTED_BLOCKED_PREFIXES: readonly string[] = [
+  '/mcp',
+  '/agents',
+  '/agent-models',
+  '/local-h3',
+  '/voice-companion',
+  '/diagnostics',
+  '/account',
+  '/billing',
+  '/projects/link',
+];
+
+function stripApiPrefix(pathname: string): string {
+  if (pathname === hostedApiPrefix || pathname.startsWith(hostedApiPrefix + '/')) {
+    return pathname.slice(hostedApiPrefix.length) || '/';
+  }
+  if (pathname === standaloneApiPrefix || pathname.startsWith(standaloneApiPrefix + '/')) {
+    return pathname.slice(standaloneApiPrefix.length) || '/';
+  }
+  return pathname;
+}
+
+function normalizedApiRoute(pathname: string): string {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // fail-open: leave malformed percent-encoding unchanged so downstream returns 404.
+  }
+  const resolved = decoded.startsWith('/') ? (URL.parse(decoded, 'http://local.invalid')?.pathname ?? decoded) : decoded;
+  const collapsed = resolved.replace(/\/{2,}/g, '/');
+  const route = stripApiPrefix(collapsed);
+  return route.length > 1 && route.endsWith('/') ? route.slice(0, -1) : route;
+}
+
+function isHostedBlockedRoute(route: string): boolean {
+  return HOSTED_BLOCKED_PREFIXES.some(prefix => route === prefix || route.startsWith(prefix + '/'));
+}
+
+function isHostedBlockedPath(c: Context, pattern: string): boolean {
+  return isHostedBlockedRoute(normalizedApiRoute(pattern)) || isHostedBlockedRoute(normalizedApiRoute(c.req.path));
+}
+
 function isBillingPath(reqPath: string) {
   return reqPath === standaloneApiPrefix + '/billing' ||
     reqPath.startsWith(standaloneApiPrefix + '/billing/') ||
@@ -135,13 +179,21 @@ function rejectSource(c: Context) {
   return c.json({ error: 'Forbidden request source' }, 403);
 }
 
+function rejectHosted(c: Context) {
+  if (isBillingPath(c.req.path)) {
+    c.header('Cache-Control', 'no-store');
+  }
+  return c.json({ error: 'Forbidden in hosted mode' }, 403);
+}
+
 export function guardApiRequests(hosted: boolean, trustedOrigins?: readonly string[]): MiddlewareHandler {
   const origins = trustedOrigins && new Set(trustedOrigins.map(httpOrigin).filter(origin => origin !== undefined));
   return async (c, next) => {
     if (c.req.method === 'OPTIONS') return next();
     if (c.req.method === 'GET' || c.req.method === 'HEAD') {
-      if (hosted || localRequestPort(c.req.raw, peerSocket(c))) return next();
-      return rejectSource(c);
+      if (!hosted && !localRequestPort(c.req.raw, peerSocket(c))) return rejectSource(c);
+      if (hosted && isHostedBlockedPath(c, routePath(c, -1))) return rejectHosted(c);
+      return next();
     }
     if (!trustedSource(c.req.raw, peerSocket(c), hosted, origins)) {
       return rejectSource(c);
@@ -149,8 +201,8 @@ export function guardApiRequests(hosted: boolean, trustedOrigins?: readonly stri
     const pattern = routePath(c, -1);
     const prefix = pattern.startsWith(hostedApiPrefix + '/') ? hostedApiPrefix : standaloneApiPrefix;
     const route = pattern.slice(prefix.length);
-    if (hosted && route.startsWith('/skills/')) {
-      return c.json({ error: 'Forbidden in hosted mode' }, 403);
+    if (hosted && (route.startsWith('/skills/') || isHostedBlockedPath(c, pattern))) {
+      return rejectHosted(c);
     }
     if (!acceptsBody(c, route)) {
       if (isBillingPath(c.req.path)) {

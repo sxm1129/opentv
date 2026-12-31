@@ -38,10 +38,19 @@ export interface PreparedInteractiveExport {
   dedupedAssetCount: number;
 }
 
+export const MAX_INLINE_EXPORT_BYTES = 50 * 1024 * 1024;
+export const MAX_FILE_EXPORT_BYTES = 256 * 1024 * 1024;
+
 export async function prepareInteractiveExport(
   store: ProjectStore,
   story: InteractiveStoryDocument,
-  opts: { allowPlaceholders?: boolean; inlineAssets?: boolean; optimizeAsset?: ExportAssetOptimizer },
+  opts: {
+    allowPlaceholders?: boolean;
+    inlineAssets?: boolean;
+    optimizeAsset?: ExportAssetOptimizer;
+    maxInlineBytes?: number;
+    maxTotalBytes?: number;
+  },
 ): Promise<PreparedInteractiveExport> {
   const validation = validateInteractiveStory(story, { strictMedia: !opts.allowPlaceholders });
   if (validation.budgetExceeded || validation.issues.some(issue => issue.severity === 'error')) blocked(validation);
@@ -53,7 +62,16 @@ export async function prepareInteractiveExport(
   const paths = new Map<string, string>();
   const hashes = new Map<string, string>();
   const external = new Set<string>();
+  const maxInlineBytes = opts.maxInlineBytes ?? MAX_INLINE_EXPORT_BYTES;
+  const maxTotalBytes = opts.maxTotalBytes ?? (opts.inlineAssets ? maxInlineBytes : MAX_FILE_EXPORT_BYTES);
   let referencedAssetCount = 0;
+  let totalBytes = 0;
+
+  function rejectBudget(): never {
+    validation.valid = validation.publishable = false;
+    validation.budgetExceeded = true;
+    blocked(validation);
+  }
 
   async function media(file?: string, url?: string, nodeId?: string) {
     const source = file || url;
@@ -73,17 +91,22 @@ export async function prepareInteractiveExport(
       if (!bytes.length) throw new Error('Empty file.');
       const ext = exportMediaExtensions.get(mime);
       if (!ext) throw new Error('Unsupported media.');
+      const assetBytes = opts.inlineAssets ? Math.ceil(bytes.length / 3) * 4 + mime.length + 13 : bytes.length;
+      if ((opts.inlineAssets && assetBytes > maxInlineBytes) || assetBytes > maxTotalBytes) rejectBudget();
       const hash = createHash('sha256').update(bytes).digest('hex');
       let asset = hashes.get(hash);
       if (!asset) {
+        if (totalBytes + assetBytes > maxTotalBytes) rejectBudget();
         asset = `./assets/${hash}.${ext}`;
         if (opts.inlineAssets) inline[asset] = `data:${mime};base64,${bytes.toString('base64')}`;
         else files.set(asset.slice(2), bytes);
+        totalBytes += assetBytes;
         hashes.set(hash, asset);
       }
       paths.set(source, asset);
       return asset;
-    } catch {
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'EXPORT_BLOCKED') throw error;
       validation.valid = validation.publishable = false;
       validation.issues.push({
         id: `missing-media-${nodeId ?? 'cover'}`, nodeId, severity: 'error', code: 'missing_media',

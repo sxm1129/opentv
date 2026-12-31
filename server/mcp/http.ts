@@ -777,20 +777,16 @@ export async function handleMcpHttp(
     }
     const encoder = new TextEncoder();
     let pingTimer: ReturnType<typeof setInterval> | undefined;
+    let detachAbort = () => {};
     const cleanup = () => {
+      detachAbort();
       clearInterval(pingTimer);
       pingTimer = undefined;
     };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(
-          encoder.encode(
-            `event: ready\ndata: ${JSON.stringify({
-              sessionId: session?.id ?? null,
-              transport: 'streamable-http',
-            })}\n\n`,
-          ),
-        );
+        const ready = JSON.stringify({ sessionId: session?.id ?? null, transport: 'streamable-http' });
+        controller.enqueue(encoder.encode(`event: ready\ndata: ${ready}\n\n`));
         pingTimer = setInterval(() => {
           try {
             controller.enqueue(encoder.encode(': ping\n\n'));
@@ -798,7 +794,7 @@ export async function handleMcpHttp(
             cleanup();
           }
         }, 20_000);
-        closeEventStreamOnAbort(req.signal, serverDeps.eventsShutdown, controller, cleanup);
+        detachAbort = closeEventStreamOnAbort(req.signal, serverDeps.eventsShutdown, controller, cleanup);
       },
       cancel: cleanup,
     });

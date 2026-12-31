@@ -94,13 +94,29 @@ const BOOLEAN_FLAGS = new Set([
   'no-update-check',
 ]);
 
-function pushFlag(flags: Map<string, Array<string | boolean>>, name: string, value: string | boolean): void {
+type FlagEntry = { name: string; value: string | boolean };
+const flagOrders = new WeakMap<ParsedArgv, FlagEntry[]>();
+
+function pushFlag(
+  flags: Map<string, Array<string | boolean>>,
+  order: FlagEntry[],
+  name: string,
+  value: string | boolean,
+): void {
   const list = flags.get(name);
   if (list) {
     list.push(value);
   } else {
     flags.set(name, [value]);
   }
+  order.push({ name, value });
+}
+
+function coerceBoolFlag(value: string | boolean): boolean {
+  if (typeof value === 'boolean') return value;
+  if (value === 'false' || value === '0') return false;
+  if (value === 'true' || value === '1') return true;
+  return Boolean(value);
 }
 
 function isNegativeNumberToken(token: string): boolean {
@@ -110,6 +126,7 @@ function isNegativeNumberToken(token: string): boolean {
 export function parseArgv(argv: readonly string[]): ParsedArgv {
   const positionals: string[] = [];
   const flags = new Map<string, Array<string | boolean>>();
+  const order: FlagEntry[] = [];
   let afterDoubleDash = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -129,9 +146,9 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
         const name = body.slice(0, eqIdx);
         const rawVal = body.slice(eqIdx + 1);
         if (BOOLEAN_FLAGS.has(name) && (rawVal === 'true' || rawVal === 'false')) {
-          pushFlag(flags, name, rawVal === 'true');
+          pushFlag(flags, order, name, rawVal === 'true');
         } else {
-          pushFlag(flags, name, rawVal);
+          pushFlag(flags, order, name, rawVal);
         }
         continue;
       }
@@ -139,27 +156,27 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
       if (name === 'json') {
         const next = argv[i + 1];
         if (next !== undefined && next.trimStart().startsWith('{')) {
-          pushFlag(flags, name, next);
+          pushFlag(flags, order, name, next);
           i += 1;
         } else {
-          pushFlag(flags, name, true);
+          pushFlag(flags, order, name, true);
         }
         continue;
       }
       if (BOOLEAN_FLAGS.has(name)) {
         if (name.startsWith('no-') && name !== 'no-open' && name !== 'no-wait' && name !== 'no-launch' && name !== 'no-audio' && name !== 'no-skills') {
-          pushFlag(flags, name.slice(3), false);
+          pushFlag(flags, order, name.slice(3), false);
         } else {
-          pushFlag(flags, name, true);
+          pushFlag(flags, order, name, true);
         }
         continue;
       }
       const next = argv[i + 1];
       if (next !== undefined && (next === '-' || isNegativeNumberToken(next) || !next.startsWith('-'))) {
-        pushFlag(flags, name, next);
+        pushFlag(flags, order, name, next);
         i += 1;
       } else {
-        pushFlag(flags, name, true);
+        pushFlag(flags, order, name, true);
       }
       continue;
     }
@@ -173,7 +190,7 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
         });
       }
       if (BOOLEAN_FLAGS.has(mapped)) {
-        pushFlag(flags, mapped, true);
+        pushFlag(flags, order, mapped, true);
       } else {
         const next = argv[i + 1];
         if (next === undefined || (next.startsWith('-') && next !== '-' && !isNegativeNumberToken(next))) {
@@ -181,7 +198,7 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
             exitCode: CLI_EXIT.USAGE,
           });
         }
-        pushFlag(flags, mapped, next);
+        pushFlag(flags, order, mapped, next);
         i += 1;
       }
       continue;
@@ -189,7 +206,9 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
     positionals.push(token);
   }
 
-  return { positionals, flags };
+  const parsed: ParsedArgv = { positionals, flags };
+  flagOrders.set(parsed, order);
+  return parsed;
 }
 
 export function getStringFlag(parsed: ParsedArgv, ...names: string[]): string | undefined {
@@ -238,6 +257,16 @@ export function getStringListFlag(parsed: ParsedArgv, ...names: string[]): strin
 }
 
 export function getBoolFlag(parsed: ParsedArgv, name: string, fallback = false): boolean {
+  const order = flagOrders.get(parsed);
+  if (order) {
+    const negName = `no-${name}`;
+    for (let i = order.length - 1; i >= 0; i--) {
+      const entry = order[i]!;
+      if (entry.name === name) return coerceBoolFlag(entry.value);
+      if (entry.name === negName) return !coerceBoolFlag(entry.value);
+    }
+    return fallback;
+  }
   const neg = parsed.flags.get(`no-${name}`);
   const pos = parsed.flags.get(name);
   if (neg && neg.length > 0 && (!pos || pos.length === 0)) {
@@ -245,10 +274,7 @@ export function getBoolFlag(parsed: ParsedArgv, name: string, fallback = false):
   }
   if (!pos || pos.length === 0) return fallback;
   const last = pos[pos.length - 1];
-  if (typeof last === 'boolean') return last;
-  if (last === 'false' || last === '0') return false;
-  if (last === 'true' || last === '1') return true;
-  return Boolean(last);
+  return last === undefined ? fallback : coerceBoolFlag(last);
 }
 
 export function hasFlag(parsed: ParsedArgv, ...names: string[]): boolean {

@@ -508,6 +508,7 @@ export async function testAtlasCloudConnection(options: {
       }),
       signal: options.signal ?? AbortSignal.timeout(15_000),
     });
+    await authProbe.body?.cancel().catch(() => undefined); // fail-open: discard auth probe body
     if (authProbe.status === 401 || authProbe.status === 403) {
       return {
         ok: false,
@@ -887,23 +888,15 @@ function extractPredictionData(json: any, label: string): Record<string, any> {
 }
 
 function extractPredictionOutputs(data: Record<string, any>, modality: 'image' | 'video' | 'audio'): string[] {
-  const raw =
-    data.outputs ??
-    (modality === 'image'
-      ? data.images ?? data.image
-      : modality === 'video'
-        ? data.videos ?? data.video
-        : data.audios ?? data.audio ?? data.audio_file);
+  const raw = data.outputs ?? (modality === 'image'
+    ? data.images ?? data.image
+    : modality === 'video' ? data.videos ?? data.video : data.audios ?? data.audio ?? data.audio_file);
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  return list
-    .flatMap((item) =>
-      typeof item === 'string'
-        ? [item]
-        : item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
-          ? [(item as { url: string }).url]
-          : [],
-    )
-    .slice(0, 8);
+  return list.flatMap((item) => {
+    if (typeof item === 'string') return [item];
+    return item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
+      ? [(item as { url: string }).url] : [];
+  }).slice(0, 8);
 }
 
 async function pollAtlasPrediction(opts: {
@@ -929,7 +922,10 @@ async function pollAtlasPrediction(opts: {
       signal: withTimeoutSignal(opts.signal, 30_000),
     });
     if (!res.ok) {
-      if (res.status >= 500 || res.status === 429) continue;
+      if (res.status >= 500 || res.status === 429) {
+        await res.body?.cancel().catch(() => undefined); // fail-open: discard transient poll error body before retry
+        continue;
+      }
       const safe = redactProviderDetail(await res.text().catch(() => ''), opts.apiKey);
       throw providerHttpError({
         status: res.status, message: `AtlasCloud prediction poll HTTP ${res.status}: ${safe.slice(0, 300)}`,

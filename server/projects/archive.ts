@@ -14,29 +14,13 @@ import { MissingArchiveAssetsError } from './archive-errors.ts';
 import { createLocalPathRedactor } from './path-redactor.ts';
 export { MissingArchiveAssetsError, createLocalPathRedactor };
 import type JSZip from 'jszip';
-import type {
-  AgentSession,
-  AssetItem,
-  AssetRef,
-  CanvasDocument,
-  EditorTimelineClip,
-  MissingArchiveAsset,
-  ProjectArchiveMode,
-  ProjectExportOptions,
-  ProjectMetadata,
-} from '../../shared/types.ts';
+import type { AgentSession, AssetItem, AssetRef, CanvasDocument, EditorTimelineClip, MissingArchiveAsset, ProjectArchiveMode, ProjectExportOptions, ProjectMetadata } from '../../shared/types.ts';
 import { isExternalAssetUrl, isSafeRelativeAssetPath, timelineThumbnailUrl } from '../../shared/asset-urls.ts';
 import { extractAndSyncCanvasAssets, rollbackSyncedAssets, syncArchiveAsset } from './store-cloud.ts';
 import { PORTABLE_SESSIONS, RUNTIME_SESSIONS, SESSION_DIRECTORIES } from './session-files.ts';
 import { storedAsset, storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import { ProjectStore, inferAssetKindFromFilename, isCanonicalProjectId, mimeTypeFromFilename, sanitizeFilename, writeJsonAtomic } from './store.ts';
-import {
-  assetIndexDocument,
-  MalformedProjectFileError,
-  parseProjectFile,
-  PROJECT_SCHEMA_VERSION,
-  readProjectFile,
-} from './schema.ts';
+import { assetIndexDocument, MalformedProjectFileError, parseProjectFile, PROJECT_SCHEMA_VERSION, readProjectFile } from './schema.ts';
 
 function sessionDocument(data: Buffer, newProjectId?: string): AgentSession | undefined {
   let session: AgentSession;
@@ -323,7 +307,11 @@ async function projectArchive(
     return copy;
   };
 
-  const listedCanvasFiles = new Set(project.canvases?.map((ref) => ref.file));
+  const projectRootReal = await realpath(project.rootDir);
+  const listedCanvasFiles = new Set(project.canvases?.map((ref) => {
+    if (!isSafeArchiveRelativePath(ref.file)) throw new Error('Invalid canvas path in project');
+    return ref.file;
+  }));
   const canvasRelFiles = await listCanvasRelFiles(project.rootDir, listedCanvasFiles);
   const processedCanvasFiles = new Set<string>();
   const processedCanvases: Array<{ rel: string; canvas: CanvasDocument }> = [];
@@ -341,7 +329,12 @@ async function projectArchive(
     signal?.throwIfAborted();
     const abs = path.join(project.rootDir, rel);
     if (!existsSync(abs)) continue;
-    const normalized = storedCanvas(await readProjectFile('canvas', abs));
+    const absReal = await realpath(abs);
+    const relFromRoot = path.relative(projectRootReal, absReal);
+    if (!relFromRoot || relFromRoot === '..' || relFromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relFromRoot)) {
+      throw new Error('Invalid canvas path in project');
+    }
+    const normalized = storedCanvas(await readProjectFile('canvas', absReal));
     const updatedNodes = [];
     for (const node of normalized.nodes) {
       const data = { ...node.data };
@@ -511,14 +504,16 @@ export async function streamProjectZip(
 
 async function parseArchiveZip(zip: ZipFile) {
   const fileMap = await archiveEntries(zip);
+  const maxMetaBytes = 64 * 1024 * 1024;
+  const metadataBudget: ExtractionBudget = { expandedBytes: 0, maxBytes: maxMetaBytes };
   const meta = fileMap.get('project.json');
   if (!meta) throw new Error(`Invalid ${BRAND.displayName} archive: missing project.json`);
-  const parsedMeta = parseProjectFile('project', (await readDocument(zip, meta)).toString('utf8'));
+  const parsedMeta = parseProjectFile('project', (await readDocument(zip, meta, metadataBudget)).toString('utf8'));
   // Legacy bundles may carry tasks belonging to the exporting account.
   delete parsedMeta.videoOrders; delete parsedMeta.imageOrders;
   const assetsIndexBuf = fileMap.get('assets-index.json');
   const parsedIndex = assetsIndexBuf
-    ? storedAssetIndex(parseProjectFile('assets', (await readDocument(zip, assetsIndexBuf)).toString('utf8')))
+    ? storedAssetIndex(parseProjectFile('assets', (await readDocument(zip, assetsIndexBuf, metadataBudget)).toString('utf8')))
     : undefined;
   const canvasFiles = new Set(parsedMeta.canvases?.map((ref) => ref.file));
   const canvases = new Map<string, CanvasDocument>();
@@ -526,14 +521,17 @@ async function parseArchiveZip(zip: ZipFile) {
   for (const name of canvasFiles) {
     if (!isSafeArchiveRelativePath(name)) throw new Error('Invalid canvas path in archive');
   }
-  const interactiveExtracted = await extractInteractiveArchiveStories(zip, fileMap, meta.uncompressedSize + (assetsIndexBuf?.uncompressedSize ?? 0));
+  const interactiveExtracted = await extractInteractiveArchiveStories(zip, fileMap, metadataBudget.expandedBytes);
   const interactiveStories = interactiveExtracted.stories;
-  let metadataBytes = interactiveExtracted.metadataBytes;
+  for (const story of interactiveStories.values()) metadataBudget.expandedBytes += Buffer.byteLength(JSON.stringify(story));
+  let metadataBytes = Math.max(interactiveExtracted.metadataBytes, metadataBudget.expandedBytes);
+  if (metadataBytes > maxMetaBytes) throw new Error('Archive metadata exceeds maximum allowed size');
   for (const [name, entry] of fileMap) {
     if ((name.startsWith('canvases/') && name.endsWith('.canvas.json')) || canvasFiles.has(name)) {
-      metadataBytes += entry.uncompressedSize;
-      if (metadataBytes > 64 * 1024 * 1024) throw new Error('Archive metadata exceeds maximum allowed size');
-      const canvas = storedCanvas(parseProjectFile('canvas', (await readDocument(zip, entry)).toString('utf8')));
+      if (metadataBytes + entry.uncompressedSize > maxMetaBytes) throw new Error('Archive metadata exceeds maximum allowed size');
+      const canvasBytes = await readDocument(zip, entry, metadataBudget);
+      metadataBytes = Math.max(metadataBytes + entry.uncompressedSize, metadataBudget.expandedBytes);
+      const canvas = storedCanvas(parseProjectFile('canvas', canvasBytes.toString('utf8')));
       collectCanvasReferencedPaths(canvas, localPaths);
       canvases.set(name, canvas);
     } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&

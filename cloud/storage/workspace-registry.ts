@@ -229,6 +229,30 @@ export class PgWorkspaceRegistry {
   }
 }
 
+export function createProjectHooksCache(
+  registry: Pick<PgWorkspaceRegistry, 'buildProjectHooks'>,
+  maxEntries = 256,
+): (workspaceId: string, userId: string) => CloudProjectHooks {
+  const limit = Number.isFinite(maxEntries) && maxEntries > 0 ? Math.trunc(maxEntries) : 256;
+  const cache = new Map<string, CloudProjectHooks>();
+  return (workspaceId: string, userId: string): CloudProjectHooks => {
+    const key = `${workspaceId}:${userId}`;
+    const existing = cache.get(key);
+    if (existing) {
+      cache.delete(key);
+      cache.set(key, existing);
+      return existing;
+    }
+    const hooks = registry.buildProjectHooks(workspaceId, userId);
+    cache.set(key, hooks);
+    if (cache.size > limit) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    return hooks;
+  };
+}
+
 export async function startProjectDeletionReaper(
   registry: PgWorkspaceRegistry,
   input: {

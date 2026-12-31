@@ -59,7 +59,10 @@ export async function listFalModels(options: {
         },
         signal: withTimeoutSignal(options.signal, 12_000),
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined); // fail-open: release unread catalog error body
+        return [];
+      }
       const body = (await res.json()) as { models?: any[]; next_cursor?: string };
       const rows = Array.isArray(body.models) ? body.models : [];
       for (const row of rows) {
@@ -181,6 +184,7 @@ export async function generateFalMedia(opts: {
         await statusRes.body?.cancel().catch(() => undefined); // fail-open: discard transient poll error body before retry
         continue;
       }
+      await statusRes.body?.cancel().catch(() => undefined); // fail-open: release unread poll error body
       throw providerHttpError({
         status: statusRes.status, message: `fal status poll HTTP ${statusRes.status}`, providerId: 'fal', providerKind: 'fal',
         taskId: submitted.request_id, code: statusRes.status === 402 ? 'provider_billing_open' : undefined,
@@ -196,6 +200,7 @@ export async function generateFalMedia(opts: {
         signal: withTimeoutSignal(opts.signal, 30_000),
       });
       if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined); // fail-open: release unread result error body
         throw providerHttpError({
           status: res.status, message: `fal result fetch HTTP ${res.status}`, providerId: 'fal', providerKind: 'fal',
           taskId: submitted.request_id, code: res.status === 402 ? 'provider_billing_open' : undefined,

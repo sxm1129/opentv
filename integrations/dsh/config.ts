@@ -99,7 +99,8 @@ export function integrationConfig(
   const resolvedRoot = path.resolve(root);
   const homeDir = env.HOME || env.USERPROFILE || os.homedir();
   const home = path.resolve(env.OPENTV_DSH_HOME?.trim() || path.join(homeDir, '.opentv-dsh'));
-  const host = resolveLoopbackHost(env.OPENTV_HOST);
+  // OPENTV_HOST identifies the embedding host app (e.g. "dsh"), not the bind address.
+  const host = resolveLoopbackHost(env.OPENTV_BIND_HOST);
   const port = parsePort(env.OPENTV_PORT ?? env.PORT, DEFAULT_OPENTV_PORT, 'OPENTV_PORT');
   const dshPort = parsePort(env.OPENTV_DSH_PORT, DEFAULT_DSH_PORT, 'OPENTV_DSH_PORT');
   const projectsDir = path.resolve(

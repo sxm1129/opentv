@@ -315,7 +315,15 @@ export function InteractiveShareModal({
 
   function openUrl() {
     if (!active?.url) return;
-    window.open(active.url, '_blank', 'noopener,noreferrer');
+    let parsed: URL;
+    try {
+      parsed = new URL(active.url);
+    } catch {
+      // fail-open: ignore malformed share URLs before calling window.open.
+      return;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+    window.open(parsed.href, '_blank', 'noopener,noreferrer');
   }
 
   function handlePopupKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {

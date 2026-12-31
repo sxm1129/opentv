@@ -66,9 +66,14 @@ import settingsCss from '@/components/settings/settingsStyles';
 import { SettingsNavRail } from './SettingsNavRail';
 import { sendUpdateReadyAction, updateReadyText, useUpdateReady } from '../updates/updateReady';
 
+export function safeCloudSupportHref(raw: string | undefined): string | undefined {
+  if (!raw || !URL.canParse(raw)) return undefined;
+  const parsed = new URL(raw);
+  return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+}
 export function SettingsCenter() {
   const locale = useAppStore((s) => s.locale);
-  const cloudSupportUrl = useCloudSession((s) => s.session?.supportUrl);
+  const cloudSupportUrl = safeCloudSupportHref(useCloudSession((s) => s.session?.supportUrl));
   const t = useI18n();
   const isZh = locale === 'zh-CN';
   const maasOnly = useAppStore(isMaasOnly); const mc = maasCopy(locale);
@@ -1420,12 +1425,7 @@ export function SettingsCenter() {
 
             <div className="otv-sc-card">
               {(isCloudDomMarker()
-                ? (() => {
-                    const ct = cloudCopy(locale);
-                    return cloudSupportUrl
-                      ? [{ href: cloudSupportUrl, label: ct.supportLabel, description: ct.supportDesc }]
-                      : [];
-                  })()
+                ? (cloudSupportUrl ? [{ href: cloudSupportUrl, label: cloudCopy(locale).supportLabel, description: cloudCopy(locale).supportDesc }] : [])
                 : [
                     {
                       href: `${OPENTV_GITHUB_REPOSITORY}#readme`,
@@ -1439,10 +1439,7 @@ export function SettingsCenter() {
                     },
                   ]
               ).map(({ href, label, description }) => (
-                <a key={href} href={href} target="_blank" rel="noreferrer"
-                  className="otv-sc-row"
-                  style={{ textDecoration: 'none', color: 'inherit' }}
-                >
+                <a key={href} href={href} target="_blank" rel="noreferrer" className="otv-sc-row" style={{ textDecoration: 'none', color: 'inherit' }}>
                   <div className="otv-sc-row-info">
                     <div className="otv-sc-row-label">{label}</div>
                     <div className="otv-sc-row-desc">{description}</div>

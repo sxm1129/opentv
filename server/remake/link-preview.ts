@@ -10,6 +10,15 @@ const lifetime = 10 * 60_000;
 const clean = (dir: string) => rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 type Entry = { url: string; file: string; dir: string; timer: NodeJS.Timeout };
 
+export function validatePreviewDuration(durationSec: number) {
+  if (!Number.isFinite(durationSec) || durationSec < 1) {
+    throw new RemakeError(422, 'INVALID_MEDIA', 'Invalid video.');
+  }
+  if (durationSec > 14400) {
+    throw new RemakeError(422, 'VIDEO_TOO_LONG', 'Videos over 4 hours are not supported.');
+  }
+}
+
 // An opaque, single-use receipt keeps paths out of the API. A preview never runs a model.
 // Reserve space before starting a download, including requests that have not yet completed.
 export class LinkPreviews {
@@ -44,8 +53,7 @@ export class LinkPreviews {
       const probe = await probeRemakeInput(file, 'video').catch(() => {
         throw new RemakeError(422, 'INVALID_MEDIA', 'Invalid video.');
       });
-      if (probe.durationSec > 14400) throw new RemakeError(422, 'VIDEO_TOO_LONG', 'Videos over 4 hours are not supported.');
-      if (probe.durationSec < 1) throw new RemakeError(422, 'INVALID_MEDIA', 'Invalid video.');
+      validatePreviewDuration(probe.durationSec);
       const source = new URL(url);
       if (!title) {
         const name = path.basename(source.pathname);

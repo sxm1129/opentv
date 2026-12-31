@@ -253,11 +253,10 @@ export interface OpenTvServerHandle {
 
 function resolveRequestOrigin(req: Request, fallbackUrl: string): string {
   const host = req.headers.get('host');
-  if (host) {
-    const proto = req.headers.get('x-forwarded-proto') || 'http';
-    return `${proto}://${host}`;
-  }
-  return fallbackUrl;
+  if (!host) return fallbackUrl;
+  const rawProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'http';
+  return `${proto}://${host}`;
 }
 
 // The new asynchronous composer, queued follow-ups and the blocking API
@@ -633,19 +632,15 @@ export async function createServer(
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let detachAbort = () => {};
     let closed = false;
 
     const cleanup = () => {
       if (closed) return;
       closed = true;
-      if (heartbeat) {
-        clearInterval(heartbeat);
-        heartbeat = null;
-      }
-      if (unsubscribe) {
-        unsubscribe();
-        unsubscribe = null;
-      }
+      detachAbort();
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+      if (unsubscribe) { unsubscribe(); unsubscribe = null; }
     };
 
     const stream = new ReadableStream<Uint8Array>({
@@ -688,11 +683,9 @@ export async function createServer(
           }
         }, process.env.OPENTV_DESKTOP_APP === '1' ? 60_000 : 15_000);
 
-        closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
+        detachAbort = closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
       },
-      cancel() {
-        cleanup();
-      },
+      cancel: cleanup,
     });
 
     return new Response(stream, {
@@ -2527,6 +2520,7 @@ export async function createServer(
   });
 
   async function handleDiagnosticsExport(c: Context, clientPayload?: unknown) {
+    if (options.canAccessProject) return c.json({ error: 'Forbidden in hosted mode' }, 403);
     const [media, agents, sculta, catalogStatus] = await Promise.all([
       getMediaToolStatus(),
       autoDetect() ? discoverLocalAgents({ refresh: false }) : [],
@@ -2894,8 +2888,10 @@ export async function createServer(
     const encoder = new TextEncoder();
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let detachAbort = () => {};
 
     const cleanup = () => {
+      detachAbort();
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = null;
       unsubscribe?.();
@@ -2922,7 +2918,7 @@ export async function createServer(
             cleanup();
           }
         }, 15_000);
-        closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
+        detachAbort = closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
       },
       cancel: cleanup,
     });

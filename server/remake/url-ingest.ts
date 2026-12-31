@@ -22,11 +22,20 @@ const MAX_UPSTREAM_BYTES = 600 * 1024 * 1024;
 // Count encrypted tunnel bytes too, including retries and separate DASH streams.
 export function upstreamBudget(controller: AbortController, progress: () => void, limit = MAX_UPSTREAM_BYTES) {
   let remaining = limit;
+  let exceeded = false;
   return () => new Transform({
     transform(chunk, _encoding, done) {
-      if (chunk.length > remaining) {
-        controller.abort(new RemakeError(413, 'MEDIA_TOO_LARGE', 'Video transfer limit exceeded.'));
-        done();
+      if (exceeded || chunk.length > remaining) {
+        const err = new RemakeError(413, 'MEDIA_TOO_LARGE', 'Video transfer limit exceeded.');
+        exceeded = true;
+        remaining = 0;
+        controller.abort(err);
+        // Preserve compatibility with direct stream callers that omit an 'error' listener.
+        if (this.listenerCount('error') > 0) done(err);
+        else {
+          done();
+          this.destroy();
+        }
         return;
       }
       remaining -= chunk.length;
@@ -57,6 +66,15 @@ export class RemakeError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+export function parseContentLength(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  if (Number.isNaN(parsed) || parsed < 0) return undefined;
+  return parsed;
 }
 
 export function checkSize(bytes: number) {
@@ -307,7 +325,8 @@ export async function downloadVideo(raw: string, dir: string, options?: {
           response.destroy();
           return await downloadPage(url, dir, signal, progress, meter, options?.onTitle);
         }
-        checkSize(Number(response.headers['content-length']));
+        const declaredLength = parseContentLength(response.headers['content-length']);
+        if (declaredLength !== undefined) checkSize(declaredLength);
         const suffix = VIDEO_EXTENSIONS.has(ext) ? ext :
           mime === 'video/webm' ? '.webm' : mime === 'video/quicktime' ? '.mov' : '.mp4';
         const file = path.join(dir, 'source' + suffix);

@@ -1,4 +1,3 @@
-import { getHost } from '../host';
 import { connectJobEvents, notifyJobProgress } from './job-poll';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { apiFetch, apiUrl, canOpenEvents, isApiMounted, isCloudDomMarker, watchApiSession } from './transport';
@@ -6,6 +5,7 @@ import type { AppEvent, WorkflowJob } from '@shared/types';
 
 type ApiEvents = EventTarget & Pick<EventSource, 'readyState' | 'close'>;
 const activeCleanups = new Set<() => void>();
+const TERMINAL_SSE_STATUSES = new Set([401, 403, 404]);
 
 export function closeAllApiEvents(): void {
   for (const stop of Array.from(activeCleanups)) stop();
@@ -35,6 +35,7 @@ export function openApiEvents(projectId?: string | null): ApiEvents {
     });
     if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
       await response.body?.cancel();
+      if (TERMINAL_SSE_STATUSES.has(response.status)) source.readyState = EventSource.CLOSED;
       return;
     }
     if (signal.aborted) return;
@@ -121,15 +122,14 @@ export function subscribeEvents(
 
     source.addEventListener('error', () => {
       if (closed || current !== source) return;
+      const terminal = current.readyState === EventSource.CLOSED;
       disconnect();
+      if (terminal) return;
       if (!closed && reconnectTimer === null) {
-        let delay = 2500;
-        if (isApiMounted() || isCloudDomMarker() || getHost().surface === 'desktop') {
-          // Add jitter even at the cap so tabs do not resynchronize.
-          const ceiling = Math.min(30_000, delay * 1.25 * 2 ** failures);
-          delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
-          failures++;
-        }
+        // Add jitter even at the cap so tabs do not resynchronize.
+        const ceiling = Math.min(30_000, 2500 * 1.25 * 2 ** failures);
+        const delay = Math.round(ceiling * (0.8 + Math.random() * 0.2));
+        failures++;
         reconnectTimer = window.setTimeout(() => {
           reconnectTimer = null;
           connect();

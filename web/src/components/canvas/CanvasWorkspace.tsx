@@ -76,7 +76,7 @@ import type {
   MaterialPreset,
   NodeType,
 } from '@shared/types';
-import { api } from '@/api/client';
+import { api } from '@/api/client'; import { apiFetch } from '@/api/transport';
 import { navigateApp } from '@/router/navigation';
 import { buildWorkspacePath } from '@/router/paths';
 import { confirmCanvasLeave, isCanvasDraftChecking, previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
@@ -1251,7 +1251,7 @@ const CanvasInner: React.FC = () => {
         try {
           const url = api.getAssetFileUrl(dropProjectId, asset);
           if (url) {
-            const resp = await fetch(url);
+            const resp = await (/^\/api(?:[/?#]|$)/.test(url) ? apiFetch(url) : fetch(url, { credentials: 'omit' }));
             if (resp.ok) {
               rawText = await resp.text();
             }

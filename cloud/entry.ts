@@ -61,9 +61,9 @@ import { PooledSubKeyProvisioner } from './keys/pool.ts';
 import { renderCloudMetrics, verifyBearerAdminToken } from './metrics.ts';
 import { handleCloudWorkspaceRoute } from './workspaces/service.ts';
 import { isModelPriced, quoteOperation } from './billing/quote.ts';
-import { deriveOpId, QuotaLedger } from './billing/ledger.ts';
+import { deriveOpId, QuotaError, QuotaLedger } from './billing/ledger.ts';
 import { S3Client } from './storage/s3-client.ts';
-import { PgWorkspaceRegistry, startProjectDeletionReaper } from './storage/workspace-registry.ts';
+import { createProjectHooksCache, PgWorkspaceRegistry, startProjectDeletionReaper } from './storage/workspace-registry.ts';
 import { PgJobScheduler, startOrphanRecoveryLoop } from './queue/pg-job-scheduler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -179,21 +179,12 @@ export async function createCloudGateway(
 
   const tenantAls = new AsyncLocalStorage<CloudTenantContext>();
   const reqContextMap = new WeakMap<Request, CloudTenantContext>();
-  const projectHooksCache = new Map<string, CloudProjectHooks>();
+  const getCachedHooks = createProjectHooksCache(registry);
 
   const requireTenant = (): CloudTenantContext => {
     const ctx = tenantAls.getStore();
     if (!ctx) throw new Error('Cloud tenant context is missing');
     return ctx;
-  };
-
-  const getCachedHooks = (workspaceId: string, userId: string): CloudProjectHooks => {
-    let hooks = projectHooksCache.get(workspaceId);
-    if (!hooks) {
-      hooks = registry.buildProjectHooks(workspaceId, userId);
-      projectHooksCache.set(workspaceId, hooks);
-    }
-    return hooks;
   };
 
   const loadCredForContext = async (ctx: CloudTenantContext): Promise<CloudTenantCredential | undefined> => {
@@ -321,15 +312,16 @@ export async function createCloudGateway(
       },
       settle: async (input) => {
         const ctx = requireTenant();
-        let actualMicro: bigint;
-        if (input.actualMicro !== undefined) {
-          actualMicro = BigInt(input.actualMicro);
-        } else {
+        if (input.actualMicro !== undefined && (typeof input.actualMicro !== 'string' || !/^\d+$/.test(input.actualMicro))) {
+          throw new QuotaError(400, 'INVALID_AMOUNT', 'Settlement amount must be a non-negative integer string');
+        }
+        let actualMicro = input.actualMicro !== undefined ? BigInt(input.actualMicro) : 0n;
+        if (input.actualMicro === undefined) {
           const row = await pool.query<{ estimate_micro: string; quote_json: { modelId?: string; modality?: string } }>(
             'SELECT estimate_micro::text, quote_json FROM charge_operations WHERE workspace_id = $1 AND op_id = $2 LIMIT 1',
             [ctx.workspaceId, input.opId],
           );
-          if (!row.rows[0]) throw new Error(`Charge operation not found: ${input.opId}`);
+          if (!row.rows[0]) throw new QuotaError(404, 'OPERATION_NOT_FOUND', 'Charge operation not found');
           const usageMicro = row.rows[0].quote_json?.modelId && row.rows[0].quote_json?.modality
             ? computeTextActualMicroFromUsage(row.rows[0].quote_json.modelId, row.rows[0].quote_json.modality as 'text', input.metadata)
             : undefined;

@@ -1,6 +1,6 @@
 import { runCommand } from '../child-processes.ts';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, realpath, rm, statfs } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, realpath, rename, rm, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import manifest from '../../scripts/local-h3/h3-ncnn.json' with { type: 'json' };
 import { downloadH3Artifact, H3NetworkError, regularFile } from './h3-download.ts';
@@ -39,23 +39,29 @@ export async function prepareH3NcnnBinary(
   const pkg = releaseForHost();
   await mkdir(binDir, { recursive: true, mode: 0o700 });
   const zipPath = path.join(binDir, `h3-ncnn-vulkan-${manifest.release.version}.zip`);
-  log(`Downloading portable h3-ncnn-vulkan ${manifest.release.version} (SHA-256 verified)...`);
-  await downloadH3Artifact(zipPath, { url: pkg.url, size: pkg.size, sha256: pkg.sha256 }, signal, progress);
+  let extractDir: string | undefined;
+  try {
+    log(`Downloading portable h3-ncnn-vulkan ${manifest.release.version} (SHA-256 verified)...`);
+    await downloadH3Artifact(zipPath, { url: pkg.url, size: pkg.size, sha256: pkg.sha256 }, signal, progress);
 
-  log('Extracting h3-ncnn-vulkan binary...');
-  await extractZip(zipPath, binDir, signal);
-  const extractedBin = path.join(binDir, ...pkg.binary.split('/'));
-  if (!existsSync(extractedBin)) {
-    throw new Error('Extracted archive did not contain h3-ncnn-vulkan binary.');
+    log('Extracting h3-ncnn-vulkan binary...');
+    extractDir = await mkdtemp(path.join(binDir, '.extract-'));
+    await extractZip(zipPath, extractDir, signal);
+    const extractedBin = path.join(extractDir, ...pkg.binary.split('/'));
+    if (!existsSync(extractedBin)) {
+      throw new Error('Extracted archive did not contain h3-ncnn-vulkan binary.');
+    }
+    if (process.platform !== 'win32') {
+      await chmod(extractedBin, 0o755);
+    }
+    await rename(extractedBin, targetBin);
+    return targetBin;
+  } finally {
+    await rm(zipPath, { force: true }).catch(() => undefined); // fail-open: clean up downloaded archive after install or failure
+    if (extractDir) {
+      await rm(extractDir, { recursive: true, force: true }).catch(() => undefined); // fail-open: clean up temp extraction directory
+    }
   }
-  if (extractedBin !== targetBin) {
-    await copyFile(extractedBin, targetBin);
-  }
-  if (process.platform !== 'win32') {
-    await chmod(targetBin, 0o755);
-  }
-  await rm(zipPath, { force: true }).catch(() => undefined);
-  return targetBin;
 }
 
 export async function prepareH3NcnnWeights(

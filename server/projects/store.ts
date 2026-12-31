@@ -491,24 +491,20 @@ export class ProjectStore {
     return next;
   }
 
+  private async withQueuedLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.projectLocks.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tracked = next.then(() => undefined, () => undefined);
+    this.projectLocks.set(key, tracked);
+    try { return await next; } finally {
+      if (this.projectLocks.get(key) === tracked) this.projectLocks.delete(key);
+    }
+  }
+
   private async withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
     const key = sanitizeId(projectId);
-    const prev = this.projectLocks.get(key) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(async () =>
-      this.withFileLock(path.join(await this.resolveProjectRoot(key), 'project.json'), fn),
-    );
-    const tracked = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.projectLocks.set(key, tracked);
-    try {
-      return await next;
-    } finally {
-      if (this.projectLocks.get(key) === tracked) {
-        this.projectLocks.delete(key);
-      }
-    }
+    return this.withQueuedLock(key, async () =>
+      this.withFileLock(path.join(await this.resolveProjectRoot(key), 'project.json'), fn));
   }
 
   private notifyWrite(projectId: string): void {
@@ -743,7 +739,7 @@ export class ProjectStore {
         if (previous) orders[index] = { ...order, actualCostUsd: order.actualCostUsd ?? previous.actualCostUsd, take: { ...order.take, costUsd: order.take.costUsd ?? previous.take.costUsd }, supersededBy: order.supersededBy ?? previous.supersededBy };
         else orders.push(order);
       }
-      project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
+      project.totalCostUsd = Number(((project.totalCostUsd ?? 0) + (Number.isFinite(deltaUsd) && deltaUsd > 0 ? deltaUsd : 0)).toFixed(6));
       project.updatedAt = new Date().toISOString();
       this.notifyWrite(project.id);
       await writeJsonAtomic(path.join(project.rootDir, 'project.json'), project);
@@ -2055,33 +2051,35 @@ export class ProjectStore {
     return category ? combined.filter((m) => m.category === category) : combined;
   }
 
-  async createUserMaterial(
-    input: Omit<MaterialPreset, 'id' | 'source'>,
-  ): Promise<MaterialPreset> {
-    if (!this.userMaterialsPath) throw new Error('Material library not found');
-    let existing: MaterialPreset[] = [];
-    if (existsSync(this.userMaterialsPath)) {
-      try {
-        existing = await readJsonFile<MaterialPreset[]>(this.userMaterialsPath);
-      } catch {
-        existing = [];
-      }
-    }
-    const preset: MaterialPreset = {
-      ...input,
-      id: `user-${randomUUID().slice(0, 8)}`,
-      source: 'user',
-    };
-    await writeJsonAtomic(this.userMaterialsPath, [preset, ...existing]);
-    return preset;
+  async createUserMaterial(input: Omit<MaterialPreset, 'id' | 'source'>): Promise<MaterialPreset> {
+    const file = this.userMaterialsPath;
+    if (!file) throw new Error('Material library not found');
+    return this.withQueuedLock(`materials:${file}`, async () => {
+      await mkdir(path.dirname(file), { recursive: true });
+      return this.withFileLock(file, async () => {
+        let existing: MaterialPreset[] = [];
+        if (existsSync(file)) {
+          try {
+            existing = await readJsonFile<MaterialPreset[]>(file);
+          } catch {
+            // fail-open: reset corrupt user materials file.
+            existing = [];
+          }
+        }
+        const preset: MaterialPreset = { ...input, id: `user-${randomUUID().slice(0, 8)}`, source: 'user' };
+        await writeJsonAtomic(file, [preset, ...existing]);
+        return preset;
+      });
+    });
   }
 
   async deleteUserMaterial(id: string): Promise<void> {
-    if (!this.userMaterialsPath || !existsSync(this.userMaterialsPath)) return;
-    const existing = await readJsonFile<MaterialPreset[]>(this.userMaterialsPath);
-    await writeJsonAtomic(
-      this.userMaterialsPath,
-      existing.filter((m) => m.id !== id),
-    );
+    const file = this.userMaterialsPath;
+    if (!file || !existsSync(file)) return;
+    await this.withQueuedLock(`materials:${file}`, () => this.withFileLock(file, async () => {
+      if (!existsSync(file)) return;
+      const existing = await readJsonFile<MaterialPreset[]>(file);
+      await writeJsonAtomic(file, existing.filter((m) => m.id !== id));
+    }));
   }
 }

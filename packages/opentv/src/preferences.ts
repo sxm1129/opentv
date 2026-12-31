@@ -2,6 +2,11 @@ import type { ShellSdk } from '@opendesignai/shell-sdk';
 import type { Preferences } from '@/store/preferences';
 import manifest from '../open-design.json';
 
+function settleStorageWrite(pending: Promise<unknown>): void {
+  // fail-open: keep in-memory preference state if shell storage IPC rejects.
+  void Promise.resolve(pending).catch(() => undefined);
+}
+
 // The shell owns physical keys and applies the manifest's legacy migration rules.
 export async function shellPreferences(storage: ShellSdk['storage']): Promise<Preferences> {
   const values = new Map<string, string | null>();
@@ -31,15 +36,15 @@ export async function shellPreferences(storage: ShellSdk['storage']): Promise<Pr
       if (key.startsWith('homeDraft.')) {
         if (value) slots.set(key, value);
         else slots.delete(key);
-        if (slots.size) void storage.set({ key: 'homeDrafts', value: JSON.stringify([...slots]), area: 'session' });
-        else void storage.remove({ key: 'homeDrafts', area: 'session' });
+        if (slots.size) settleStorageWrite(storage.set({ key: 'homeDrafts', value: JSON.stringify([...slots]), area: 'session' }));
+        else settleStorageWrite(storage.remove({ key: 'homeDrafts', area: 'session' }));
         return;
       }
       values.set(key, value);
       if (key === 'homeDraft') {
-        if (value) void storage.set({ key, value, area: 'session' });
-        else void storage.remove({ key, area: 'session' });
-      } else void storage.set({ key, value });
+        if (value) settleStorageWrite(storage.set({ key, value, area: 'session' }));
+        else settleStorageWrite(storage.remove({ key, area: 'session' }));
+      } else settleStorageWrite(storage.set({ key, value }));
     },
   };
 }

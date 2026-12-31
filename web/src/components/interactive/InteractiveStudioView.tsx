@@ -435,7 +435,7 @@ function Studio({ projectId, canvasId, initialStoryId }: InteractiveStudioViewPr
         link.href = url;
         link.download = result.filename;
         link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
       } catch (error) {
         if (!(error instanceof InteractiveExportBlockedError)) throw error;
         setBlocked({ format, report: error.validation });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { activeGrants, activePeriod, billingCycle, type MembershipData } from '@shared/tv-membership';
 import { apiFetch } from '@/api/transport';
+import { visibleInterval } from '@/utils/visibleInterval';
 import { useAppStore } from '@/store/useAppStore';
 import { tvMembership } from '@/i18n/tvMembership';
 
@@ -41,11 +42,15 @@ export function useMembership(enabled = true) {
       if (!controller.signal.aborted) setState({ key, error: 'unavailable' });
     });
     const update = () => refresh(n => n + 1);
-    const timer = window.setInterval(update, 60000);
+    let ready = false;
+    const stopTimer = visibleInterval(update, 60000, () => {
+      if (ready) update();
+    });
+    ready = true;
     window.addEventListener('focus', update);
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      stopTimer();
       window.removeEventListener('focus', update);
     };
   }, [key, workspace, scope, locale, revision]);
@@ -59,8 +64,7 @@ export function useMembership(enabled = true) {
   };
   useEffect(() => {
     if (!data) return;
-    const timer = window.setInterval(() => tick(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => tick(Date.now()), 1000);
   }, [data]);
   const event = data?.config?.campaign;
   const campaign = event && activePeriod(event, now) ? event : undefined;

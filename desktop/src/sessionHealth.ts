@@ -214,7 +214,10 @@ export function createSessionHealth(
     },
     rendererGone(reason: string) {
       if (ended || (reason !== 'crashed' && reason !== 'oom')) return;
-      if (!finished) return new Error('Renderer crashed');
+      if (!finished) {
+        fail(new Error('Renderer crashed'));
+        return;
+      }
       reportSuccess();
       if (current.state === 'running' || current.state === 'crashed') {
         current.endReason = reason === 'oom' ? 'renderer_oom' : 'renderer_crash';

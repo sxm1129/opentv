@@ -32,10 +32,8 @@ import {
 } from '../../shared/agent-utils.ts';
 import { adoptAgentProcess, agentInvocation, resolveCliBinary, type BuiltinAgentDef } from './discovery.ts';
 import {
-  CappedTextBuffer,
-  DEFAULT_CLI_MAX_TOTAL_BYTES,
-  createCliTurnGuard,
-  type CliProcessOptions,
+  CappedTextBuffer, DEFAULT_CLI_MAX_TOTAL_BYTES, createCliTurnGuard,
+  findUnsafePlanModeFlag, summarizeStderrTail, type CliProcessOptions,
 } from './cli-process.ts';
 import { dshFailure, dshTextFailure } from './dsh-errors.ts';
 import { DshTurn } from './dsh-turn.ts';
@@ -866,9 +864,9 @@ async function runCodexExecJsonTurn(opts: {
     );
     let stderr = '';
     let turnFailed = false;
+    let turnCompleted = false;
     let loginRequired = false;
     const msgId = randomUUID();
-    let finalText = '';
     const toolStartedAt = new Map<string, number>();
     const guard = createCliTurnGuard({ ...opts, child, label: 'Codex', stopFn: stopChild, resolve, reject });
 
@@ -922,7 +920,6 @@ async function runCodexExecJsonTurn(opts: {
           const item = ev.item;
           const callId = String(item.id || randomUUID());
           if (item.type === 'agent_message' && typeof item.text === 'string') {
-            finalText = item.text;
             await opts.callbacks.onStatus('streaming');
             await opts.callbacks.onMessageComplete(msgId, item.text, 'final_answer');
           } else if (item.type === 'reasoning' && typeof item.text === 'string') {
@@ -954,8 +951,9 @@ async function runCodexExecJsonTurn(opts: {
               normArgs,
             );
           }
-        } else if (ev.type === 'turn.completed' && ev.usage) {
-          const usage = normalizeUsage(ev.usage);
+        } else if (ev.type === 'turn.completed') {
+          turnCompleted = true;
+          const usage = ev.usage ? normalizeUsage(ev.usage) : undefined;
           if (usage) await opts.callbacks.onUsageUpdate(usage);
         }
       });
@@ -965,15 +963,15 @@ async function runCodexExecJsonTurn(opts: {
     });
 
     child.once('error', (err) => guard.fail(err));
-    child.once('close', (code) => {
+    child.once('close', (code, exitSignal) => {
       guard.onClose(() => {
-        if (turnFailed || (code && !finalText.trim())) {
+        if (turnFailed || ((code !== 0 || exitSignal) && !turnCompleted)) {
           if (loginRequired || codexNeedsLogin(stderr)) {
-            guard.fail(agentExitError(CODEX_LOGIN_REQUIRED, code), false);
+            guard.fail(agentExitError(CODEX_LOGIN_REQUIRED, code, exitSignal), false);
             return;
           }
-          const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-          guard.fail(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${code})`), code), false);
+          const msg = stderr ? redactDiagnostic(summarizeStderrTail(stderr)) : '';
+          guard.fail(agentExitError(msg || (turnFailed ? 'Codex turn failed' : `Codex exited (${exitSignal ?? code})`), code, exitSignal), false);
         } else {
           guard.succeed(false);
         }
@@ -1035,6 +1033,7 @@ export async function runClaudeStreamAdapter(opts: {
       await opts.callbacks.onStatus('connecting', 'Claude Code');
 
       let sawProgress = false;
+      let sawResult = false;
       const toolRecords = new Map<string, { event: AgentToolEvent; args: Record<string, unknown>; startedAt: number }>();
       const activeTextByMsgId = new Map<string, string>();
       const activeThinkingById = new Map<string, { text: string; startedAt: number }>();
@@ -1200,6 +1199,7 @@ export async function runClaudeStreamAdapter(opts: {
                 if (ev.is_error || ev.is_api_error_message) {
                   throw new Error(typeof ev.result === 'string' ? ev.result : 'Claude Code turn failed');
                 }
+                sawResult = true;
                 if (typeof ev.result === 'string' && ev.result.trim() && activeTextByMsgId.size === 0) {
                   await opts.callbacks.onMessageComplete(currentMsgId, ev.result.trim(), 'final_answer');
                 }
@@ -1211,11 +1211,11 @@ export async function runClaudeStreamAdapter(opts: {
         });
 
         child.once('error', (err) => guard.fail(err));
-        child.once('close', (code) => {
+        child.once('close', (code, exitSignal) => {
           guard.onClose(() => {
-            if (code && code !== 0 && !sawProgress) {
-              const msg = stderr ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) : '';
-              guard.fail(agentExitError(msg || `Claude Code exited (${code})`, code), false);
+            if ((code !== 0 || exitSignal) && !sawResult) {
+              const msg = stderr ? redactDiagnostic(summarizeStderrTail(stderr)) : '';
+              guard.fail(agentExitError(msg || `Claude Code exited (${exitSignal ?? code})`, code, exitSignal), false);
             } else {
               guard.succeed(false);
             }
@@ -1840,7 +1840,7 @@ export async function runAgyStreamJsonAdapter(opts: {
           const diagnostic = resultError || stderr;
           const cause = diagnostic.match(/flags? provided but not defined: -{1,2}[\w-]+|authentication (?:required|failed(?: or timed out)?)/i);
           const msg = cause?.[0] ?? (resultError === undefined
-            ? redactDiagnostic(stderr.split('\n').filter(Boolean).slice(-3).join(' '))
+            ? redactDiagnostic(summarizeStderrTail(stderr))
             : 'reported a failed turn.');
           guard.fail(agentExitError(`Antigravity ${msg || `exited (${exitSignal ?? code})`}`, code, exitSignal), false);
           return;
@@ -1995,9 +1995,6 @@ export async function runPiRpcAdapter(opts: {
     child.stdin.write(`${JSON.stringify({ id: 'prompt-1', type: 'prompt', message: fullPrompt })}\n`);
   });
 }
-
-const UNSAFE_PLAN_MODE_FLAGS_RE =
-  /^(--yes|--yes-always|-y|--yolo|--dangerously-skip-permissions|--bypass-permissions|--auto-approve|--full-auto|--allow-all)$/i;
 
 export async function runDshHeadlessAdapter(opts: {
   bin: string;
@@ -2190,7 +2187,7 @@ export async function runCliFallbackAdapter(opts: {
   }
   const rawArgs = [...(opts.customStartArgs ?? opts.agentDef?.startArgs ?? [])];
   if (opts.mode === 'plan') {
-    const unsafeFlag = rawArgs.find((arg) => UNSAFE_PLAN_MODE_FLAGS_RE.test(arg.trim()));
+    const unsafeFlag = findUnsafePlanModeFlag(rawArgs);
     if (unsafeFlag) {
       throw new Error(`Refusing to run CLI agent in read-only plan mode with unsafe auto-approve flag "${unsafeFlag}".`);
     }
@@ -2261,7 +2258,7 @@ export async function runCliFallbackAdapter(opts: {
         }
         const stdout = guard.stdoutText();
         if (code && code !== 0 && !stdout.trim()) {
-          const rawDetail = stderr.trim().split('\n').filter(Boolean).slice(-3).join(' ');
+          const rawDetail = summarizeStderrTail(stderr);
           const detail = rawDetail ? redactDiagnostic(rawDetail) : '';
           guard.fail(agentExitError(detail || `${opts.agentDef?.label ?? 'Agent'} exited with code ${code ?? 'unknown'}`, code), false);
           return;

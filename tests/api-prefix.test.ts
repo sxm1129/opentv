@@ -153,9 +153,10 @@ test('standalone and mounted clients share routes and receive their own asset UR
         sources.at(-1)!.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ type }) }));
       }
       assert.deepEqual(events.slice(-2), ['agent:thinking', 'agent:confirm']);
-      for (let i = 0; i < 4; i++) {
+      for (const lower of [2500, 5000, 10_000, 20_000]) {
         sources.at(-1)!.dispatchEvent(new Event('error'));
-        assert.equal(tick(), 2500);
+        const delay = tick();
+        assert.ok(delay >= lower && delay <= Math.min(30_000, lower * 1.25));
       }
     }
     stop();

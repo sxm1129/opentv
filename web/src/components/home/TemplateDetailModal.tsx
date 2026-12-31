@@ -21,7 +21,7 @@ import { useHref } from 'react-router';
 import type { CanvasNode, TemplateBeat } from '@shared/types';
 import { streamPreviews } from '@/data/examplePreviews';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
-import { productMediaUrl } from '../../api/transport';
+import { apiFetch, productMediaUrl } from '../../api/transport';
 import type { FeaturedCanvasCase, FeaturedCategory } from '../../data/featuredCases';
 import { useAppStore } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
@@ -235,7 +235,7 @@ function DetailVideoPlayer({
     let objectUrl: string | undefined;
     async function load() {
       try {
-        const response = await fetch(video, { signal: controller.signal });
+        const response = await (/^\/api(?:[/?#]|$)/.test(video) ? apiFetch(video, { signal: controller.signal }) : fetch(video, { signal: controller.signal }));
         if (!response.ok) throw new Error(response.statusText);
         const file = await response.blob();
         if (controller.signal.aborted) return;

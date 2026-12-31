@@ -1,4 +1,4 @@
-import { isCloudDomMarker } from '../../api/transport';
+import { apiFetch, isCloudDomMarker } from '../../api/transport';
 import { cloudCopy } from '../../i18n/cloud';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -189,7 +189,7 @@ export const AssetLibraryDrawer: React.FC = () => {
       try {
         const url = api.getAssetFileUrl(activeProjectId, asset);
         if (url) {
-          const resp = await fetch(url);
+          const resp = await (/^\/api(?:[/?#]|$)/.test(url) ? apiFetch(url) : fetch(url, { credentials: 'omit' }));
           if (resp.ok) rawText = await resp.text();
         }
       } catch {

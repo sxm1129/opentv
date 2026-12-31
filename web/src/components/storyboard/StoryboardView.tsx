@@ -2,7 +2,7 @@ import { getInteractiveStudioCopy } from '@/i18n/interactive-studio';
 import { MediaThumbnail } from '@/components/common/MediaThumbnail';
 import { InlineVideo } from '@/components/common/InlineVideo';
 import { activeVisualTake, measuredSpecs } from '@/utils/takeSpecs';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatUserError } from '@/utils/errorDisplay';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -91,7 +91,7 @@ export const StoryboardView: React.FC = () => {
   const queueAgentMention = useAppStore((s) => s.queueAgentMention);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const { storyboard: copy, isZh, locale: errorLocale } = getInteractiveStudioCopy(locale);
+  const { storyboard: copy, hub: hubCopy, isZh, locale: errorLocale } = getInteractiveStudioCopy(locale);
   const qCopy = queueCopy[locale];
   const assets = activeProjectId ? projectAssets[activeProjectId] ?? [] : [];
   const nodes = canvas?.nodes ?? [];
@@ -163,8 +163,20 @@ export const StoryboardView: React.FC = () => {
     setMoreMenuOpen(false);
   }, [selectedItem?.id, selectedItem?.title]);
 
+  const navigateSelection = useCallback((nextId: string | null) => {
+    if (nextId === selectedItemId) return;
+    const nextHistory = history.slice(0, historyIdx + 1);
+    nextHistory.push(nextId);
+    setHistory(nextHistory);
+    setHistoryIdx(nextHistory.length - 1);
+    setSelectedItemId(nextId);
+  }, [selectedItemId, history, historyIdx]);
+  const closeDetail = useCallback(() => {
+    navigateSelection(null);
+  }, [navigateSelection]);
+  const hasSelectedItem = selectedItem !== null;
   useEffect(() => {
-    if (!selectedItem) return;
+    if (!hasSelectedItem) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (e.isComposing || e.keyCode === 229) return;
@@ -183,20 +195,7 @@ export const StoryboardView: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
-
-  const navigateSelection = (nextId: string | null) => {
-    if (nextId === selectedItemId) return;
-    const nextHistory = history.slice(0, historyIdx + 1);
-    nextHistory.push(nextId);
-    setHistory(nextHistory);
-    setHistoryIdx(nextHistory.length - 1);
-    setSelectedItemId(nextId);
-  };
-
-  const closeDetail = () => {
-    navigateSelection(null);
-  };
+  }, [hasSelectedItem, closeDetail]);
 
   const canGoBack = historyIdx > 0;
   const canGoForward = historyIdx < history.length - 1;
@@ -272,7 +271,7 @@ export const StoryboardView: React.FC = () => {
         navigateSelection(`asset:${lastAsset.relativePath || lastAsset.id}`);
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
+      pushToast(err instanceof Error && err.message ? err.message : hubCopy.operationFailed, 'error');
     } finally {
       setUploading(false);
     }
@@ -345,7 +344,7 @@ export const StoryboardView: React.FC = () => {
         closeDetail();
         pushToast(copy.deletedAsset(selectedItem.title), 'info');
       } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Delete failed', 'error');
+        pushToast(err instanceof Error && err.message ? err.message : hubCopy.operationFailed, 'error');
       }
     }
   };

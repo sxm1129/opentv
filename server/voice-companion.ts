@@ -7,6 +7,7 @@ import { Hono, type Context } from 'hono';
 import { amphionEndpoint, amphionWorker, probeAmphionLiveStatus } from './amphion-live.ts';
 import { runCommand as execFileAsync } from './child-processes.ts';
 import { resolveOpenSkydiveHome } from './openskydive-home.ts';
+import { SafeDownloadError, readStreamWithLimit } from './providers/safe-download.ts';
 import type { ProviderService } from './providers/store.ts';
 import type { ChatMessage } from './providers/atlascloud.ts';
 import {
@@ -1349,61 +1350,59 @@ export function voiceCompanionRoutes(providers?: ProviderService, env = voiceEnv
   routes.post('/transcribe', async (c) => {
     const t0 = performance.now();
     const contentType = c.req.header('content-type') || '';
-    let wavBytes: ArrayBuffer;
-    if (contentType.includes('multipart/form-data')) {
-      const form = await c.req.formData();
+    const isMultipart = contentType.toLowerCase().includes('multipart/form-data');
+    const maxBytes = 25 * 1024 * 1024;
+    const bodyLimit = isMultipart ? maxBytes + 64 * 1024 : maxBytes;
+    const declaredLen = Number(c.req.header('content-length'));
+    const discard = (body: ReadableStream<Uint8Array> | null | undefined) =>
+      body?.cancel().catch(() => { /* fail-open: discard unread HTTP body */ });
+    if (Number.isFinite(declaredLen) && declaredLen > bodyLimit) {
+      await discard(c.req.raw.body);
+      return c.json({ error: 'audio payload too large' }, 413);
+    }
+    let bodyBuf: Buffer;
+    try {
+      bodyBuf = await readStreamWithLimit(c.req.raw.body, bodyLimit, 30_000, c.req.raw.signal, false);
+    } catch (err) {
+      if (err instanceof SafeDownloadError && err.status === 413) return c.json({ error: 'audio payload too large' }, 413);
+      throw err;
+    }
+    let wavBytes = new Uint8Array(bodyBuf.buffer as ArrayBuffer, bodyBuf.byteOffset, bodyBuf.byteLength);
+    if (isMultipart) {
+      const form = await new Response(wavBytes, { headers: { 'content-type': contentType } }).formData();
       const file = form.get('file');
-      if (!(file instanceof Blob)) {
-        return c.json({ error: 'missing audio file' }, 400);
-      }
-      wavBytes = await file.arrayBuffer();
-    } else {
-      wavBytes = await c.req.arrayBuffer();
+      if (!(file instanceof Blob)) return c.json({ error: 'missing audio file' }, 400);
+      if (file.size > maxBytes) return c.json({ error: 'audio payload too large' }, 413);
+      wavBytes = new Uint8Array(await file.arrayBuffer());
     }
-
-    if (wavBytes.byteLength < 64) {
-      return c.json({ text: '', ms: 0 });
-    }
-
+    if (wavBytes.byteLength < 64) return c.json({ text: '', ms: 0 });
     // Prefer local SenseVoiceSmall int8 (far stronger on Mandarin/English mixed speech & ~40ms latency).
     if (voice.sensevoice) try {
       const svRes = await postSpeech(voice.sensevoice, {
-        method: 'POST',
-        headers: { 'Content-Type': 'audio/wav' },
-        body: wavBytes,
-        signal: AbortSignal.timeout(8_000),
+        method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wavBytes, signal: AbortSignal.timeout(8_000),
       });
       if (svRes.ok) {
         const data = (await svRes.json()) as { text?: string };
-        const text = cleanWhisperText(data.text || '');
-        return c.json({ text, ms: Math.round(performance.now() - t0), engine: 'sensevoice' });
+        return c.json({ text: cleanWhisperText(data.text || ''), ms: Math.round(performance.now() - t0), engine: 'sensevoice' });
       }
+      await discard(svRes.body);
     } catch {
       // fail-open: Fall back to local Whisper server if SenseVoice is not running.
     }
-
     if (!voice.whisper) return c.json({ error: 'Local transcription unavailable', text: '' }, 503);
     const outbound = new FormData();
     outbound.append('model', 'whisper-1');
     outbound.append('file', new Blob([wavBytes], { type: 'audio/wav' }), 'audio.wav');
-
     try {
-      const res = await postSpeech(voice.whisper, {
-        method: 'POST',
-        body: outbound,
-        signal: AbortSignal.timeout(10_000),
-      });
+      const res = await postSpeech(voice.whisper, { method: 'POST', body: outbound, signal: AbortSignal.timeout(10_000) });
       if (!res.ok) {
+        await discard(res.body);
         return c.json({ error: `whisper HTTP ${res.status}`, text: '' }, res.status === 503 ? 503 : 502);
       }
       const data = (await res.json()) as { text?: string };
-      const text = cleanWhisperText(data.text || '');
-      return c.json({ text, ms: Math.round(performance.now() - t0), engine: 'whisper' });
+      return c.json({ text: cleanWhisperText(data.text || ''), ms: Math.round(performance.now() - t0), engine: 'whisper' });
     } catch (err) {
-      return c.json(
-        { error: err instanceof Error ? err.message : 'local stt unreachable', text: '' },
-        503,
-      );
+      return c.json({ error: err instanceof Error ? err.message : 'local stt unreachable', text: '' }, 503);
     }
   });
 

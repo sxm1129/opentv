@@ -262,19 +262,25 @@ test('createPgPool enforces default and overridable statement_timeout and idle_i
   const db = await createIsolatedPg(t);
 
   const defaultPool = createPgPool(db.appUrl, 2);
-  t.after(() => defaultPool.end());
-  const defaultStmt = await defaultPool.query<{ statement_timeout: string }>('SHOW statement_timeout');
-  const defaultIdle = await defaultPool.query<{ idle_in_transaction_session_timeout: string }>('SHOW idle_in_transaction_session_timeout');
-  assert.equal(defaultStmt.rows[0]?.statement_timeout, '30s');
-  assert.equal(defaultIdle.rows[0]?.idle_in_transaction_session_timeout, '30s');
+  try {
+    const defaultStmt = await defaultPool.query<{ statement_timeout: string }>('SHOW statement_timeout');
+    const defaultIdle = await defaultPool.query<{ idle_in_transaction_session_timeout: string }>('SHOW idle_in_transaction_session_timeout');
+    assert.equal(defaultStmt.rows[0]?.statement_timeout, '30s');
+    assert.equal(defaultIdle.rows[0]?.idle_in_transaction_session_timeout, '30s');
+  } finally {
+    await defaultPool.end();
+  }
 
   const customPool = createPgPool(db.appUrl, 2, undefined, {
     statementTimeoutMs: 5_000,
     idleInTransactionTimeoutMs: 7_000,
   });
-  t.after(() => customPool.end());
-  const customStmt = await customPool.query<{ statement_timeout: string }>('SHOW statement_timeout');
-  const customIdle = await customPool.query<{ idle_in_transaction_session_timeout: string }>('SHOW idle_in_transaction_session_timeout');
-  assert.equal(customStmt.rows[0]?.statement_timeout, '5s');
-  assert.equal(customIdle.rows[0]?.idle_in_transaction_session_timeout, '7s');
+  try {
+    const customStmt = await customPool.query<{ statement_timeout: string }>('SHOW statement_timeout');
+    const customIdle = await customPool.query<{ idle_in_transaction_session_timeout: string }>('SHOW idle_in_transaction_session_timeout');
+    assert.equal(customStmt.rows[0]?.statement_timeout, '5s');
+    assert.equal(customIdle.rows[0]?.idle_in_transaction_session_timeout, '7s');
+  } finally {
+    await customPool.end();
+  }
 });

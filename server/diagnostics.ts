@@ -185,7 +185,7 @@ export function classifyDiagnosticError(raw: unknown): {
 } {
   const text = typeof raw === 'string' ? raw : raw instanceof Error ? raw.message : '';
   const withoutUrls = text.replace(/https?:\/\/\S+/gi, ' ');
-  const statusMatch = withoutUrls.match(/\b(?:HTTP\s*|status[=:\s]+)?([45]\d{2})\b/i);
+  const statusMatch = withoutUrls.match(/\b(?:HTTP\s+|status(?:\s*code)?[=:\s]+|error\s+code[=:\s]+)([45]\d{2})\b/i);
   const parsedStatus = statusMatch ? Number(statusMatch[1]) : undefined;
   const httpStatus = sanitizeHttpStatus(parsedStatus);
   const lower = withoutUrls.toLowerCase();

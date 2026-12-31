@@ -56,8 +56,32 @@ const NON_REDIRECT_MIMES = new Set([
 const REDIRECT_MIN_BYTES = 2 * 1024 * 1024;
 const NEVER_EVICT_FILES = new Set(['project.json', 'assets-index.json']);
 
+const INVALID_KEY_CHARS_RE = /[\\\u0000-\u001f\u007f]/;
+
 function stripAssetsPrefix(rel: string): string {
   return rel.startsWith('assets/') ? rel.slice('assets/'.length) : rel;
+}
+
+function validateKeySegment(value: string, label: string): string {
+  if (!value || value === '.' || value === '..' || value.includes('/') || INVALID_KEY_CHARS_RE.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function validateAssetObjectRel(rawRel: string): string {
+  if (!rawRel || INVALID_KEY_CHARS_RE.test(rawRel)) {
+    throw new Error('Invalid asset relative path');
+  }
+  const rel = stripAssetsPrefix(rawRel);
+  if (!rel || INVALID_KEY_CHARS_RE.test(rel)) {
+    throw new Error('Invalid asset relative path');
+  }
+  const segments = rel.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    throw new Error('Invalid asset relative path');
+  }
+  return rel;
 }
 
 function normalizedMime(raw: string | undefined): string | undefined {
@@ -206,10 +230,13 @@ export class PgS3AssetStorage implements CloudAssetStorageAdapter {
     item: AssetItem;
     signal?: AbortSignal;
   }) {
+    const workspaceSeg = validateKeySegment(this.workspaceId, 'workspace id');
+    const projectSeg = validateKeySegment(input.projectId, 'project id');
+    const assetRel = validateAssetObjectRel(input.rel);
     // Step 1: Hash & measure outside any DB transaction.
     const { sha256, sizeBytes } = await hashFileSha256(input.sourcePath);
     const versionId = `v_${randomBytes(8).toString('hex')}`;
-    const objectKey = `workspaces/${this.workspaceId}/projects/${input.projectId}/assets/${stripAssetsPrefix(input.rel)}/${versionId}`;
+    const objectKey = `workspaces/${workspaceSeg}/projects/${projectSeg}/assets/${assetRel}/${versionId}`;
     const itemWithHash: AssetItem = { ...input.item, sizeBytes, sha256 };
 
     // Step 2: Short PG tx locking workspace -> project, verifying active project, reserving quota.

@@ -73,7 +73,7 @@ export const DEFAULT_TARIFF_TABLE: TariffTable = JSON.parse(
 export function decimalCnyToMicroCeil(raw: string): bigint {
   const trimmed = raw.trim();
   const match = /^(\d+)(?:\.(\d+))?$/.exec(trimmed);
-  if (!match) throw new Error(`Invalid non-negative CNY decimal: ${raw}`);
+  if (!match) throw new InvalidQuoteInputError(`Invalid non-negative CNY decimal: ${raw}`);
   const whole = BigInt(match[1]) * MICRO_PER_CNY;
   const fracRaw = match[2] ?? '';
   const fracPadded = fracRaw.slice(0, 6).padEnd(6, '0');
@@ -114,7 +114,7 @@ export function formatMicroCny(micro: bigint): string {
 
 function mulCeilDecimal(micro: bigint, factorRaw: string): bigint {
   const match = /^(\d+)(?:\.(\d+))?$/.exec(factorRaw.trim());
-  if (!match) throw new Error(`Invalid multiplier decimal: ${factorRaw}`);
+  if (!match) throw new InvalidQuoteInputError(`Invalid multiplier decimal: ${factorRaw}`);
   const scale = 10n ** BigInt((match[2] ?? '').length);
   const factor = BigInt(match[1] + (match[2] ?? ''));
   return (micro * factor + scale - 1n) / scale;

@@ -199,6 +199,7 @@ export async function receiveArchive(request: Request, maxBytes: number, incomin
   const output = () => createWriteStream(file, { flags: 'wx', mode: 0o600 });
   let writing: Promise<void> | undefined;
   let name: string | undefined;
+  let filename: string | undefined;
   try {
     // The Node adapter's toWeb(incoming) counts chunks with a byte-sized
     // high water mark. Read the native iterator to preserve backpressure.
@@ -210,16 +211,18 @@ export async function receiveArchive(request: Request, maxBytes: number, incomin
     if (multipart) {
       const parser = busboy({
         headers: { 'content-type': type },
+        defParamCharset: 'utf8',
         limits: { fieldSize: 4096, parts: 32 },
       });
       parser.on('field', (key, value) => {
         if (key === 'name') name = value.trim() || undefined;
       });
-      parser.on('file', (key, stream) => {
+      parser.on('file', (key, stream, info) => {
         if (key !== 'file' || writing) {
           stream.resume();
           return;
         }
+        filename = info.filename || undefined;
         writing = pipeline(stream, limitBytes(maxBytes), output(), options);
         void writing.catch(error => parser.destroy(error));
       });
@@ -230,7 +233,7 @@ export async function receiveArchive(request: Request, maxBytes: number, incomin
       await pipeline(input, limitBytes(limit), output(), options);
       name = new URL(request.url).searchParams.get('name') || undefined;
     }
-    return { file, name, dispose };
+    return { file, name, filename, dispose };
   } catch (error) {
     await writing?.catch(() => {});
     await dispose();

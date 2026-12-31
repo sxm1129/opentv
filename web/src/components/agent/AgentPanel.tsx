@@ -1224,7 +1224,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       return;
     }
     if (cmd.action === 'export' && activeProjectId && activeSession) {
-      window.open(api.getAgentSessionExportUrl(activeProjectId, activeSession.id), '_blank');
+      window.open(api.getAgentSessionExportUrl(activeProjectId, activeSession.id), '_blank', 'noopener,noreferrer');
       setInput('');
       return;
     }

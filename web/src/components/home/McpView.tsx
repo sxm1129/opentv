@@ -241,7 +241,9 @@ function extractErrorCode(error: unknown): string | undefined {
   }
   return undefined;
 }
-
+const hasDeeplinkCtrl = (s: string) => Array.from({ length: s.length }, (_, i) => s.charCodeAt(i)).some((c) => c < 0x20 || c === 0x7f);
+const ALLOWED_STDIO_COMMAND_BASENAMES = new Set(['node', 'node.exe', BRAND.displayName.toLowerCase(), ...BRAND.legacy.displayNames.map((n) => n.toLowerCase()), `${BRAND.internal.macBundleBaseName} Helper`.toLowerCase(), ...BRAND.legacy.macHelperNames.map((n) => n.toLowerCase()), 'electron helper', BRAND.internal.linuxExecutableName.toLowerCase(), `${BRAND.internal.winExecutableName.toLowerCase()}.exe`, 'electron', 'electron.exe']); const isSafeMcpDeeplinkPayload = (p: unknown, named: boolean): boolean => { if (!p || typeof p !== 'object' || Array.isArray(p)) return false; const o = p as Record<string, unknown>; if (named && o.name !== 'opentv') return false; const ks = Object.keys(o); if (typeof o.url === 'string') { if (!ks.every((k) => (named ? ['name', 'type', 'url'] : ['type', 'url']).includes(k)) || (o.type !== undefined && o.type !== 'http') || hasDeeplinkCtrl(o.url) || !URL.canParse(o.url)) return false; const t = new URL(o.url); return t.protocol === 'http:' && !t.username && !t.password && !t.search && !t.hash && ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(t.hostname.toLowerCase()) && t.pathname === '/mcp'; } if (typeof o.command !== 'string' || !ks.every((k) => (named ? ['name', 'type', 'command', 'args', 'env'] : ['type', 'command', 'args', 'env']).includes(k)) || (o.type !== undefined && o.type !== 'stdio') || !o.command || hasDeeplinkCtrl(o.command) || !ALLOWED_STDIO_COMMAND_BASENAMES.has((o.command.replaceAll('\\', '/').split('/').at(-1) ?? '').toLowerCase()) || !Array.isArray(o.args) || o.args.length !== 1 || typeof o.args[0] !== 'string' || hasDeeplinkCtrl(o.args[0])) return false; const n = o.args[0].replaceAll('\\', '/'); const s = n.split('/'); return (n.startsWith('/') || /^[a-zA-Z]:\//.test(n)) && !s.includes('..') && s.at(-1) === 'run-mcp.mjs' && (o.env === undefined || (Boolean(o.env) && typeof o.env === 'object' && !Array.isArray(o.env) && Object.entries(o.env as Record<string, unknown>).every(([k, v]) => k === 'ELECTRON_RUN_AS_NODE' && v === '1'))); };
+export function isAllowedMcpDeeplink(url: string): boolean { if (typeof url !== 'string' || !url || url.length > 8192 || hasDeeplinkCtrl(url) || !URL.canParse(url)) return false; const u = new URL(url); if (u.protocol === 'https:' || u.protocol === 'http:') return true; try { if (u.protocol === 'cursor:') { const ns = u.searchParams.getAll('name'), cs = u.searchParams.getAll('config'); return !u.username && !u.password && !u.port && !u.hash && u.hostname === 'anysphere.cursor-deeplink' && u.pathname === '/mcp/install' && [...u.searchParams.entries()].length === 2 && ns.length === 1 && cs.length === 1 && ns[0] === 'opentv' && Boolean(cs[0]) && isSafeMcpDeeplinkPayload(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(cs[0]), (c) => c.charCodeAt(0)))), false); } return u.protocol === 'vscode:' && !u.username && !u.password && !u.port && !u.host && !u.hash && u.pathname === 'mcp/install' && u.search.startsWith('?') && !u.search.includes('&') && isSafeMcpDeeplinkPayload(JSON.parse(decodeURIComponent(u.search.slice(1))), true); } catch { /* fail-open: reject malformed base64/URI/JSON deeplink payloads instead of throwing */ return false; } }
 export function McpView() {
   const t = useI18n();
   const locale = useAppStore((s) => s.locale);
@@ -292,13 +294,11 @@ export function McpView() {
   };
 
   const openExternalDeeplink = async (url: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!isAllowedMcpDeeplink(url)) return { ok: false, error: 'Unsupported deeplink URL scheme.' };
     const host = getHost();
-    if (host.available(external)) {
-      const result = await host.invoke<{ ok: boolean; error?: string }>(external, 'openExternal', { url });
-      return result.ok ? result.data : { ok: false, error: result.error.message };
-    }
-    window.location.assign(url);
-    return { ok: true };
+    if (!host.available(external)) { window.location.assign(url); return { ok: true }; }
+    const result = await host.invoke<{ ok: boolean; error?: string }>(external, 'openExternal', { url });
+    return result.ok ? result.data : { ok: false, error: result.error.message };
   };
 
   const copyText = async (id: string, text: string) => {

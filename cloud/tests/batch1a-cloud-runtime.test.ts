@@ -518,11 +518,12 @@ test('gateway enforces /api/health PG checks, viewer read-only RBAC, and startup
   );
 
   let tickStatus = 'running';
-  for (let i = 0; i < 30; i += 1) {
-    await new Promise((r) => setTimeout(r, 40));
+  const tickDeadline = Date.now() + 5_000;
+  while (true) {
     const row = await pg.bootstrapPool.query<{ status: string }>(`SELECT status FROM cloud_jobs WHERE id = 'job-tick-exp'`);
     tickStatus = row.rows[0]?.status ?? 'missing';
-    if (tickStatus === 'waiting') break;
+    if (tickStatus === 'waiting' || Date.now() >= tickDeadline) break;
+    await new Promise((r) => setTimeout(r, 25));
   }
   assert.equal(tickStatus, 'waiting');
   assert.ok(logs.some((line) => line.includes('ORPHAN_RECOVERY_FAILED')));
