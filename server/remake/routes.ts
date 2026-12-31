@@ -1,8 +1,12 @@
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
-import { Readable } from 'node:stream';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import busboy from 'busboy';
 import { Hono, type Context } from 'hono';
+import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { loopbackPort } from '../request-guard.ts';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -252,6 +256,9 @@ export async function readMultipartWithLimit(
   if (!req.body) {
     throw new RemakeError(400, 'INVALID_INPUT', 'Invalid multipart body.');
   }
+  if (req.signal.aborted) {
+    throw new RemakeError(400, 'INVALID_INPUT', 'Invalid multipart body.');
+  }
   const fields: Record<string, string> = Object.create(null);
   let videoFile: UploadedFilePayload | undefined;
   let actorPhotoFile: UploadedFilePayload | undefined;
@@ -261,10 +268,21 @@ export async function readMultipartWithLimit(
   let rawBytes = 0;
   let parseError: RemakeError | undefined;
   let parserClosed = false;
+  let tempDir: string | undefined;
+  let tempDirPromise: Promise<string> | undefined;
+  let fileSeq = 0;
+  const writes: Promise<void>[] = [];
   const invalidBody = () => new RemakeError(400, 'INVALID_INPUT', 'Invalid multipart body.');
   const tooLarge = () => new RemakeError(413, 'MEDIA_TOO_LARGE', 'The media limit is 500 MB.');
   const setError = (err: RemakeError) => {
     parseError ??= err;
+  };
+  const ensureTempDir = () => {
+    tempDirPromise ??= mkdtemp(path.join(tmpdir(), 'opentv-remake-upload-')).then(dir => {
+      tempDir = dir;
+      return dir;
+    });
+    return tempDirPromise;
   };
   let parser: busboy.Busboy;
   try {
@@ -307,34 +325,48 @@ export async function readMultipartWithLimit(
       }
       if (isVideo) hasVideo = true;
       else hasActor = true;
-      const chunks: Buffer[] = [];
+      const filename = info.filename || '';
+      const slot = ++fileSeq;
+      stream.on('limit', () => fail(tooLarge()));
       let fileBytes = 0;
-      stream.on('data', (chunk: Buffer) => {
-        if (parseError) return;
-        fileBytes += chunk.length;
-        totalFileBytes += chunk.length;
-        if (totalFileBytes > maxFileBytes) {
-          fail(tooLarge());
+      const writePromise = (async () => {
+        const dir = await ensureTempDir();
+        if (parseError) {
+          stream.resume();
           return;
         }
-        chunks.push(chunk);
-      });
-      stream.on('limit', () => fail(tooLarge()));
-      stream.on('end', () => {
+        const filePath = path.join(dir, `part-${slot}.bin`);
+        const counter = new Transform({
+          transform(chunk: Buffer, _encoding, cb) {
+            if (parseError) {
+              cb(parseError);
+              return;
+            }
+            fileBytes += chunk.length;
+            totalFileBytes += chunk.length;
+            if (totalFileBytes > maxFileBytes) {
+              const err = tooLarge();
+              fail(err);
+              cb(err);
+              return;
+            }
+            cb(null, chunk);
+          },
+        });
+        await pipeline(stream, counter, createWriteStream(filePath, { flags: 'wx', mode: 0o600 }), { signal: req.signal });
         if (parseError) return;
         if (stream.truncated) {
           fail(tooLarge());
           return;
         }
-        const buffer = chunks.length === 0
-          ? Buffer.alloc(0)
-          : chunks.length === 1
-            ? chunks[0]
-            : Buffer.concat(chunks, fileBytes);
-        const payload: UploadedFilePayload = { filename: info.filename || '', buffer };
+        const buffer = fileBytes === 0 ? Buffer.alloc(0) : await readFile(filePath);
+        const payload: UploadedFilePayload = { filename, buffer };
         if (isVideo) videoFile = payload;
         else actorPhotoFile = payload;
+      })().catch((err) => {
+        if (!parseError) fail(err instanceof RemakeError ? err : invalidBody());
       });
+      writes.push(writePromise);
     });
     parser.on('filesLimit', () => fail(new RemakeError(400, 'INVALID_UPLOAD', 'Unexpected upload field.')));
     parser.on('fieldsLimit', () => fail(invalidBody()));
@@ -354,6 +386,11 @@ export async function readMultipartWithLimit(
     // fail-open: cancellation is best-effort after an overflow or parse error.
     await reader.cancel().catch(() => undefined);
   };
+  const onAbort = () => {
+    setError(invalidBody());
+    if (!parserClosed) parser.destroy();
+  };
+  req.signal.addEventListener('abort', onAbort, { once: true });
   try {
     for (;;) {
       if (parseError) {
@@ -395,6 +432,8 @@ export async function readMultipartWithLimit(
       }
     }
     await done;
+    await Promise.all(writes);
+    if (parseError) throw parseError;
     return { fields, videoFile, actorPhotoFile };
   } catch (error) {
     if (!parserClosed) parser.destroy();
@@ -402,6 +441,15 @@ export async function readMultipartWithLimit(
     if (parseError) throw parseError;
     if (error instanceof RemakeError) throw error;
     throw invalidBody();
+  } finally {
+    req.signal.removeEventListener('abort', onAbort);
+    // fail-open: wait for pending stream writes to settle before deleting temp files.
+    await Promise.allSettled(writes);
+    const createdDir = tempDir ?? await tempDirPromise?.catch(() => undefined);
+    if (createdDir) {
+      // fail-open: best-effort cleanup of temp upload directory.
+      await rm(createdDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    }
   }
 }
 
@@ -568,6 +616,7 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
     await Promise.resolve(opts.onProjectCreated?.(workflow.projectId)).catch(() => {});
     return c.json({ workflow }, 201);
   });
-  app.route('/api/remake', api);
+  app.route(`${standaloneApiPrefix}/remake`, api);
+  app.route(`${hostedApiPrefix}/remake`, api);
   return service;
 }

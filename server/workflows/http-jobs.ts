@@ -20,6 +20,7 @@ import { AgentSettingsConflict } from '../agents/turn-decisions.ts';
 import { MissingArchiveAssetsError } from '../projects/archive-errors.ts';
 import { CanvasRevisionConflictError } from '../projects/store.ts';
 import { assetResponse } from '../asset-response.ts';
+import { redactUnhandledErrorMessage } from '../asset-range.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { MissingArkCredentialsError, MissingProviderCredentialsError, ModelUnavailableError, NoAccountModelError } from '../providers/store.ts';
 import { OpenDesignMediaError, WorkspaceUnavailableError } from '../providers/opendesign.ts';
@@ -132,6 +133,11 @@ type Submission = Pick<WorkflowJob, 'kind' | 'message' | 'cancellable'> &
   Partial<Pick<WorkflowJob, 'projectId' | 'canvasId' | 'nodeId'>>;
 type Archive = { projectId: string; directory: string; filename: string; size: number };
 const filePath = (directory: string) => path.join(directory, 'bundle.zip');
+
+function redactJobErrorMessage(raw: string): string {
+  return redactUnhandledErrorMessage(raw)
+    .replace(/(?:^|(?<=[\s'"(=,:]))\/(?:data|opt|srv|mnt|etc|root|app|workspaces)\/[^\s'"`),;]+/g, '[redacted]');
+}
 
 async function discard(directory: string) {
   await rm(filePath(directory), { force: true });
@@ -384,7 +390,7 @@ export class HttpJobs {
       catch (error) {
         this.active.delete(controller); this.activeNodes.delete(controller);
         // fail-open: release accepted PG slot when local submit throws; preserve original submit error.
-        await scheduler.failAccepted?.(jobScope, accepted.snapshot.job.id, { job: { ...accepted.snapshot.job, status: 'error', error: error instanceof Error ? error.message : 'Failed to submit job', finishedAt: new Date().toISOString() } }).catch(() => undefined);
+        await scheduler.failAccepted?.(jobScope, accepted.snapshot.job.id, { job: { ...accepted.snapshot.job, status: 'error', error: redactJobErrorMessage(error instanceof Error ? error.message : 'Failed to submit job'), finishedAt: new Date().toISOString() } }).catch(() => undefined);
         await dispose?.(); throw error;
       }
       this.owners.set(queued.id, jobScope.userId);
@@ -418,7 +424,7 @@ export class HttpJobs {
     try {
       // Parent workflow DAG jobs must not occupy leaf work_units slots (spec §9.1.3).
       if (scheduled && queued.kind !== 'workflow') {
-        const resourceClass: 'remote' | 'ffmpeg' = queued.kind === 'stitch' || queued.kind === 'asset-upload' || queued.kind === 'export'
+        const resourceClass: 'remote' | 'ffmpeg' = queued.kind === 'stitch' || queued.kind === 'asset-upload' || queued.kind === 'export' || queued.kind === 'import'
           ? 'ffmpeg'
           : 'remote';
         lease = await scheduled.scheduler.enqueueAndAcquire({
@@ -457,10 +463,12 @@ export class HttpJobs {
         if (returned.status === 'error') {
           completed.status = 'error';
           completed.progress = returned.progress;
-          completed.error = returned.error;
+          completed.error = returned.error !== undefined ? redactJobErrorMessage(returned.error) : undefined;
           completed.errorCode = returned.errorCode;
+          completed.message = returned.message !== undefined ? redactJobErrorMessage(returned.message) : returned.message;
+        } else {
+          completed.message = returned.message;
         }
-        completed.message = returned.message;
         completed.totalCostUsd = returned.totalCostUsd;
         value.job = completed;
       }
@@ -485,11 +493,12 @@ export class HttpJobs {
       }
     } catch (error) {
       const aborted = controller.signal.aborted || Boolean(lease?.signal.aborted);
-      const message = error instanceof Error ? error.message : String(error);
+      const rawMessage = error instanceof Error ? error.message : String(error);
       const failure = operationFailure(error);
       const savedFailure = failure || exportOptions ? { ...failure, ...(exportOptions && { exportOptions }) } : undefined;
       if (savedFailure) this.save(queued, savedFailure, true);
       const pending = error instanceof VideoPendingError && !aborted;
+      const message = pending ? rawMessage : redactJobErrorMessage(rawMessage);
       finalJob = {
         ...(this.executor.settledJob(id) ?? queued), status: aborted ? 'cancelled' : pending ? 'waiting' : 'error',
         queueReason: undefined, queueAhead: undefined, ...(pending ? { progress: 100 } : {}),

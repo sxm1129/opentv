@@ -630,8 +630,10 @@ export async function createServer(
     if (scope && !allowed(c, scope)) return c.notFound();
     const prefix = basePath(c);
     const encoder = new TextEncoder();
+    const verifySession = options.cloud?.verifyActiveSession;
     let unsubscribe: (() => void) | null = null;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let sessionTimer: ReturnType<typeof setInterval> | null = null;
     let detachAbort = () => {};
     let closed = false;
 
@@ -640,6 +642,7 @@ export async function createServer(
       closed = true;
       detachAbort();
       if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+      if (sessionTimer) { clearInterval(sessionTimer); sessionTimer = null; }
       if (unsubscribe) { unsubscribe(); unsubscribe = null; }
     };
 
@@ -647,18 +650,14 @@ export async function createServer(
       start(controller) {
         const sendEvent = (evt: { type: string; [key: string]: unknown }) => {
           if (closed) return;
-          const chunk = `event: ${evt.type}\ndata: ${serializeAssets(evt, prefix)}\n\n`;
-          controller.enqueue(encoder.encode(chunk));
+          controller.enqueue(encoder.encode(`event: ${evt.type}\ndata: ${serializeAssets(evt, prefix)}\n\n`));
         };
 
-        sendEvent({
-          type: 'connected',
-          timestamp: new Date().toISOString(),
-          payload: { ok: true },
-        });
+        sendEvent({ type: 'connected', timestamp: new Date().toISOString(), payload: { ok: true } });
 
         unsubscribe = eventBus.subscribe((evt) => {
           if (evt.type === 'job:progress' && (!scope || scope !== evt.projectId)) return;
+          if (!evt.projectId && options.canAccessProject) return;
           if (evt.projectId && !allowed(c, evt.projectId)) return;
           // Navigation and billing notices also reach other authorized project views.
           const globalNotice = evt.type === 'project:updated' || evt.type === 'studio:open'
@@ -670,18 +669,23 @@ export async function createServer(
             } else {
               sendEvent(evt as unknown as { type: string; [key: string]: unknown });
             }
-          } catch {
-            cleanup();
-          }
+          } catch { cleanup(); }
         });
 
         heartbeat = setInterval(() => {
-          try {
-            controller.enqueue(encoder.encode(': ping\n\n'));
-          } catch {
-            cleanup();
-          }
+          try { controller.enqueue(encoder.encode(': ping\n\n')); } catch { cleanup(); }
         }, process.env.OPENTV_DESKTOP_APP === '1' ? 60_000 : 15_000);
+        if (verifySession) {
+          let checking = false;
+          sessionTimer = setInterval(() => {
+            if (checking || closed) return;
+            checking = true;
+            // fail-open: retry on next tick if transient verifier error; close immediately on false.
+            void verifySession(c.req.raw).then(ok => {
+              if (!ok && !closed) { cleanup(); try { controller.close(); } catch { /* fail-open: stream already closed */ } }
+            }, () => undefined).finally(() => { checking = false; });
+          }, 60_000);
+        }
 
         detachAbort = closeEventStreamOnAbort(c.req.raw.signal, http.signal, controller, cleanup);
       },

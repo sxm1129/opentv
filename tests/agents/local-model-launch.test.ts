@@ -19,9 +19,11 @@ async function writeDshShim(dir: string, script: string) {
   return { bin, target };
 }
 
+const currentEnv = () => process.env;
+
 async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv-launch-'));
-  const original = process.env;
+  const original = currentEnv();
   t.after(async () => {
     await waitForAgentDiscoveryIdle();
     process.env = original;
@@ -35,7 +37,7 @@ async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
   await writeFile(config, JSON.stringify({ settings: { customAgentModels: { dsh: ['other/deepseek-v4.1-flash'] } } }));
   const source = `const args = process.argv.slice(2);\n${script}`;
   if (process.platform === 'win32' && agentId === 'dsh') {
-    Object.assign(process.env, { SystemRoot: original.SystemRoot, USERPROFILE: dir, TEMP: dir, TMP: dir });
+    Object.assign(currentEnv(), { SystemRoot: original.SystemRoot, USERPROFILE: dir, TEMP: dir, TMP: dir });
     await writeDshShim(dir, source);
   } else {
     await writeFile(path.join(dir, agentId), `#!${process.execPath}\n${source}`, { mode: 0o700 });
@@ -53,6 +55,13 @@ async function fixture(t: TestContext, agentId: 'agy' | 'dsh', script: string) {
 }
 
 test('DSH cmd shim resolves to Node with literal config and prompt arguments', async t => {
+  const env = currentEnv();
+  const originalElectron = env.ELECTRON_RUN_AS_NODE;
+  delete env.ELECTRON_RUN_AS_NODE;
+  t.after(() => {
+    if (originalElectron === undefined) delete env.ELECTRON_RUN_AS_NODE;
+    else env.ELECTRON_RUN_AS_NODE = originalElectron;
+  });
   const dir = await mkdtemp(path.join(tmpdir(), 'opentv dsh-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { bin, target } = await writeDshShim(dir, '');
@@ -97,7 +106,7 @@ if (args.includes('--dump-config')) {
 } else console.log('unpatched');
 `);
   assert.equal(await send('deepseek-v4.1-flash'), 'opencode-go/deepseek-v4.1-flash');
-  process.env.PROFILE_CONFIG = '{model: old, private: never-display}';
+  currentEnv().PROFILE_CONFIG = '{model: old, private: never-display}';
   await assert.rejects(send('deepseek-v4.1-flash'), (error: Error) => {
     assert.equal((error as Error & { code: string }).code, 'dsh_missing_provider');
     assert.match(error.message, /agent-default-model\.provider/);
@@ -106,7 +115,7 @@ if (args.includes('--dump-config')) {
   });
   assert.equal(await send('other/deepseek-v4.1-flash'), 'other/deepseek-v4.1-flash');
   assert.equal(await send('default'), 'unpatched');
-  process.env.MISSING_PROVIDER = '1';
+  currentEnv().MISSING_PROVIDER = '1';
   await assert.rejects(send('default'), /agent-default-model\.provider/);
 });
 
@@ -180,7 +189,7 @@ test('launch fixture keeps HOME available until on-demand inspection finishes wi
     await fixture(child, 'agy', `
 if (args.includes('--help')) require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
 `);
-    home = process.env.HOME!;
+    home = currentEnv().HOME!;
     await discoverLocalAgents();
     await assert.rejects(stat(marker), { code: 'ENOENT' });
     // Start explicit single-agent inspection without awaiting; child teardown waits via waitForAgentDiscoveryIdle().

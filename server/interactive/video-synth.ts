@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnManaged, stopChild } from '../child-processes.ts';
 import { createHash } from 'node:crypto';
 import { access, lstat, mkdir, mkdtemp, open, realpath, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -391,27 +391,35 @@ async function encode(
   output: string,
   size: { width: number; height: number },
   frames?: Iterable<Buffer>,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const encoderArgs = await videoEncoderArgs(ffmpeg, size.width, size.height, fps);
-  const child = spawn(ffmpeg, [
+  const child = spawnManaged(ffmpeg, [
     '-v', 'error', '-nostdin', '-filter_threads', '1', ...inputs, '-t', String(duration),
     ...encoderArgs, '-threads', '3', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', output,
-  ], { timeout: 120_000 });
+  ], { timeout: 120_000, windowsHide: true });
+  const onAbort = () => { void stopChild(child); };
+  signal?.addEventListener('abort', onAbort, { once: true });
   let diagnostics = '';
   child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2048); });
   child.stdout.resume();
   const finished = new Promise<void>((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', code => code === 0 ? resolve() : reject(new Error(`FFmpeg failed: ${diagnostics || code}`)));
-  });
+    child.once('close', code => {
+      if (signal?.aborted) reject(signal.reason ?? new Error('FFmpeg aborted'));
+      else if (code === 0) resolve();
+      else reject(new Error(`FFmpeg failed: ${diagnostics || code}`));
+    });
+  }).finally(() => signal?.removeEventListener('abort', onAbort));
   if (!frames) child.stdin.end();
   const [result, input] = await Promise.allSettled([finished, frames && pipeline(frames, child.stdin)]);
   if (result.status === 'rejected') throw result.reason;
   if (input.status === 'rejected') throw input.reason;
 }
 
-async function animatic(ffmpeg: string, story: InteractiveStoryDocument, shot: number, duration: number, output: string) {
+async function animatic(ffmpeg: string, story: InteractiveStoryDocument, shot: number, duration: number, output: string, signal?: AbortSignal) {
   const rain = story.templateId === 'midnight-station';
   const hall = story.templateId === 'palace-reborn-vertical';
   const vertical = hall || (!rain && story.aspectRatio === '9:16');
@@ -432,7 +440,7 @@ async function animatic(ffmpeg: string, story: InteractiveStoryDocument, shot: n
   await encode(ffmpeg, [
     '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${frame.width}x${frame.height}`, '-r', String(fps), '-i', 'pipe:0',
     '-f', 'lavfi', '-i', ambience, '-af', `afade=t=in:d=0.12,afade=t=out:st=${max(0.1, duration - 0.35)}:d=0.35`,
-  ], duration, output, { width: frame.width, height: frame.height }, frames());
+  ], duration, output, { width: frame.width, height: frame.height }, frames(), signal);
 }
 
 async function readableFile(file: string) {
@@ -445,7 +453,7 @@ async function readableFile(file: string) {
   }
 }
 
-async function neonClip(ffmpeg: string, story: InteractiveStoryDocument, shot: number, output: string) {
+async function neonClip(ffmpeg: string, story: InteractiveStoryDocument, shot: number, output: string, signal?: AbortSignal) {
   const base = path.join(REPO_ROOT, 'examples', 'short-drama-neon-rain');
   const root = path.join(base, 'assets', 'videos');
   const packagedFinal = await readableFile(path.join(base, 'final.mp4'));
@@ -453,7 +461,7 @@ async function neonClip(ffmpeg: string, story: InteractiveStoryDocument, shot: n
   const second = await readableFile(path.join(root, 'neon-vid-2-1-76c373.mp4'));
   const final = await readableFile(path.join(root, 'final-1797276721489.mp4')) ?? packagedFinal;
   if (!first && !second && !final) {
-    await animatic(ffmpeg, story, shot, 5, output);
+    await animatic(ffmpeg, story, shot, 5, output, signal);
     return;
   }
   const fallback = final ?? first ?? second!;
@@ -474,7 +482,7 @@ async function neonClip(ffmpeg: string, story: InteractiveStoryDocument, shot: n
     '-ss', String(cut.start), '-i', cut.source, ...(silent ? ['-ss', '5', '-i', final!] : []),
     '-map', '0:v:0', '-map', silent ? '1:a:0' : '0:a:0', '-vf', filter, '-fps_mode', 'cfr',
     '-af', 'afade=t=in:d=0.05,afade=t=out:st=4.86:d=0.14,apad',
-  ], 5, output, { width: 720, height: 1280 });
+  ], 5, output, { width: 720, height: 1280 }, undefined, signal);
 }
 
 async function localAsset(root: string, relative?: string) {
@@ -505,8 +513,9 @@ function safeName(id: string) {
 }
 
 export async function synthesizeStoryVideos(opts: {
-  projectDir: string; story: InteractiveStoryDocument; nodeIds?: string[]; force?: boolean;
+  projectDir: string; story: InteractiveStoryDocument; nodeIds?: string[]; force?: boolean; signal?: AbortSignal;
 }): Promise<Omit<StoryVideoRenderResult, 'validation'>> {
+  opts.signal?.throwIfAborted();
   let story = opts.story;
   if (!/^[a-zA-Z0-9_-]{3,80}$/.test(story.id)) throw Object.assign(new Error('Invalid story ID.'), { status: 400 });
   const root = await realpath(opts.projectDir);
@@ -562,18 +571,18 @@ export async function synthesizeStoryVideos(opts: {
     const queue = jobs.values();
     const worker = async () => {
       for (const job of queue) {
-        if (aborted) return;
+        if (aborted || opts.signal?.aborted) return;
         const output = path.join(staging, `${job.name}.mp4`);
         try {
-          if (job.useNeon) await neonClip(ffmpeg, story, job.shot, output);
+          if (job.useNeon) await neonClip(ffmpeg, story, job.shot, output, opts.signal);
           else if (job.still) {
             await verifyStill(job.still);
             const portrait = story.aspectRatio === '9:16';
             await renderStillKenBurnsClip(job.still, job.duration, output, {
-              width: portrait ? 360 : 640, height: portrait ? 640 : 360, fps,
+              width: portrait ? 360 : 640, height: portrait ? 640 : 360, fps, signal: opts.signal,
             });
-          } else await animatic(ffmpeg, story, job.shot, job.duration, output);
-          if (!await extractVideoPosterFrame(output, path.join(staging, `${job.name}.jpg`))) {
+          } else await animatic(ffmpeg, story, job.shot, job.duration, output, opts.signal);
+          if (!await extractVideoPosterFrame(output, path.join(staging, `${job.name}.jpg`), opts.signal)) {
             throw new Error(`Failed to extract poster for ${job.id}.`);
           }
         } catch (error) {

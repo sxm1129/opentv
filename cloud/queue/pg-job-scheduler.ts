@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { redactUnhandledErrorMessage } from '../../server/asset-range.ts';
 import type { JobLeaseHandle, JobSchedulerAdapter, JobScope, JobSnapshot } from '../../server/cloud-contracts.ts';
 import type { WorkflowJob } from '../../shared/types.ts';
 import { type PgPool, withTransaction } from '../db.ts';
@@ -39,10 +40,36 @@ export class QueueCapacityError extends Error {
   }
 }
 
+function redactSchedulerText(raw: string): string {
+  return redactUnhandledErrorMessage(raw)
+    .replace(/(?:^|(?<=[\s'"(=,:]))\/(?:data|opt|srv|mnt|etc|root|app|workspaces)\/[^\s'"`),;]+/g, '[redacted]');
+}
+
+function sanitizeJobForPersistence(job: WorkflowJob): WorkflowJob {
+  const error = job.error !== undefined ? redactSchedulerText(job.error) : undefined;
+  const message = job.status === 'error' && job.message !== undefined
+    ? redactSchedulerText(job.message)
+    : job.message;
+  if (error === job.error && message === job.message) return job;
+  return {
+    ...job,
+    ...(error !== undefined ? { error } : {}),
+    ...(message !== undefined ? { message } : {}),
+  };
+}
+
+function sanitizeResultForPersistence(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || !('job' in value)) return value;
+  const nested = (value as { job?: unknown }).job;
+  if (!nested || typeof nested !== 'object' || (nested as WorkflowJob).status !== 'error') return value;
+  const sanitized = sanitizeJobForPersistence(nested as WorkflowJob);
+  return sanitized === nested ? value : { ...value, job: sanitized };
+}
+
 function safeResultJson(value: unknown): string | null {
   if (value === undefined) return null;
   try {
-    const serialized = JSON.stringify(value);
+    const serialized = JSON.stringify(sanitizeResultForPersistence(value));
     if (Buffer.byteLength(serialized, 'utf8') > MAX_RESULT_JSON_BYTES) {
       return JSON.stringify({ truncated: true });
     }
@@ -279,7 +306,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       ) {
         throw new QueueCapacityError();
       }
-      const resourceClass = job.kind === 'stitch' || job.kind === 'asset-upload' || job.kind === 'export'
+      const resourceClass = job.kind === 'stitch' || job.kind === 'asset-upload' || job.kind === 'export' || job.kind === 'import'
         ? 'ffmpeg'
         : 'remote';
       const ins = await client.query<{ job_json: WorkflowJob }>(
@@ -536,6 +563,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
   }
 
   async finish(scope: JobScope, runEpoch: string, snapshot: JobSnapshot): Promise<boolean> {
+    const persistedJob = sanitizeJobForPersistence(snapshot.job);
     const res = await this.pool.query(
       `UPDATE cloud_jobs
        SET status = $4,
@@ -549,14 +577,14 @@ export class PgJobScheduler implements JobSchedulerAdapter {
          AND status IN ('queued', 'running')`,
       [
         scope.tenantWorkspaceId,
-        snapshot.job.id,
+        persistedJob.id,
         runEpoch,
-        snapshot.job.status,
-        JSON.stringify(snapshot.job),
+        persistedJob.status,
+        JSON.stringify(persistedJob),
         safeResultJson(snapshot.result),
-        snapshot.job.errorCode ?? null,
-        snapshot.job.error?.slice(0, 500) ?? null,
-        snapshot.job.finishedAt ?? null,
+        persistedJob.errorCode ?? null,
+        persistedJob.error?.slice(0, 500) ?? null,
+        persistedJob.finishedAt ?? null,
         this.workerId,
       ],
     );
@@ -565,6 +593,7 @@ export class PgJobScheduler implements JobSchedulerAdapter {
 
   async finishAccepted(scope: JobScope, jobId: string, snapshot: JobSnapshot): Promise<boolean> {
     this.stopWorkflowHeartbeat(jobId);
+    const persistedJob = sanitizeJobForPersistence(snapshot.job);
     const res = await this.pool.query(
       `UPDATE cloud_jobs
        SET status = $3,
@@ -578,12 +607,12 @@ export class PgJobScheduler implements JobSchedulerAdapter {
       [
         scope.tenantWorkspaceId,
         jobId,
-        snapshot.job.status,
-        JSON.stringify(snapshot.job),
+        persistedJob.status,
+        JSON.stringify(persistedJob),
         safeResultJson(snapshot.result),
-        snapshot.job.errorCode ?? null,
-        snapshot.job.error?.slice(0, 500) ?? null,
-        snapshot.job.finishedAt ?? null,
+        persistedJob.errorCode ?? null,
+        persistedJob.error?.slice(0, 500) ?? null,
+        persistedJob.finishedAt ?? null,
         this.workerId,
       ],
     );

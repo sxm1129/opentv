@@ -262,4 +262,6 @@ export interface CloudServerOptions {
   uploadLimiter?: CloudUploadLimiter;
   /** Optional safe health check fields (never include local paths). */
   healthDetails?: () => Record<string, unknown>;
+  /** Optional periodic check to close active SSE streams after session revocation. */
+  verifyActiveSession?: (req: Request) => Promise<boolean>;
 }

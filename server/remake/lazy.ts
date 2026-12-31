@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import { multipartRoutes } from '../request-guard.ts';
 import type { RegisterRemakeRoutesOptions } from './routes.ts';
 
@@ -28,11 +29,13 @@ export function lazyRemake(options: RegisterRemakeRoutesOptions) {
 
 export function mountLazyRemake(app: Hono, load: ReturnType<typeof lazyRemake>) {
   const dispatch = async (c: Context) => (await load()).app.fetch(c.req.raw, c.env);
-  app.all('/api/remake/*', dispatch);
-  // guardApiRequests checks the last matched pattern before dispatch. Preserve
-  // the specific upload patterns even while the inner router is still cold.
-  for (const entry of multipartRoutes) {
-    const [method, route] = entry.split(' ');
-    if (route.startsWith('/remake/')) app.on(method, '/api' + route, dispatch);
+  for (const prefix of [standaloneApiPrefix, hostedApiPrefix]) {
+    app.all(`${prefix}/remake/*`, dispatch);
+    // guardApiRequests checks the last matched pattern before dispatch. Preserve
+    // the specific upload patterns even while the inner router is still cold.
+    for (const entry of multipartRoutes) {
+      const [method, route] = entry.split(' ');
+      if (route.startsWith('/remake/')) app.on(method, prefix + route, dispatch);
+    }
   }
 }

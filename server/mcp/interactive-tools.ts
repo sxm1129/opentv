@@ -1,7 +1,9 @@
-import { writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { link, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { exportInteractiveStory } from '../interactive/exporter.ts';
+import { exportInteractiveStoryToFile } from '../interactive/exporter.ts';
 import {
   createSchema, exportSchema, importSchema, interactiveDirectory, InteractiveStoryService,
   projectIdSchema, simulationSchema, storyIdSchema, storySchema, validationSchema,
@@ -71,16 +73,31 @@ export function createInteractiveMcpTools(): McpToolDefinition[] {
     tool('export', 'Validate and export a self-contained offline HTML or ZIP player to this project',
       { ...item, ...exportSchema.shape }, false, async ({ projectId, storyId, ...options }, service, deps) => {
         const { story } = await service.getStory(projectId, storyId);
-        const { buffer, summary } = await exportInteractiveStory(deps.projectStore, story, options);
         if (deps.projectScope) {
-          const relativePath = await deps.projectScope.writeArchive(summary.filename, buffer);
-          return { relativePath, summary };
+          const dir = await mkdtemp(path.join(tmpdir(), 'opentv-interactive-export-'));
+          const tempPath = path.join(dir, 'bundle');
+          try {
+            const { summary } = await exportInteractiveStoryToFile(deps.projectStore, story, options, tempPath, deps.signal);
+            const buffer = await readFile(tempPath);
+            const relativePath = await deps.projectScope.writeArchive(summary.filename, buffer);
+            return { relativePath, summary };
+          } finally {
+            // fail-open: best-effort cleanup of temp export directory.
+            await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+          }
         }
         const root = await deps.projectStore.resolveProjectRoot(projectId);
         const directory = await interactiveDirectory(root, true, true);
-        deps.projectStore.onWrite?.(projectId);
-        await writeFile(path.join(directory, summary.filename), buffer, { flag: 'wx' });
-        return { relativePath: `exports/interactive/${summary.filename}`, summary };
+        const tempPath = path.join(directory, `.export-${randomUUID()}.tmp`);
+        try {
+          const { summary } = await exportInteractiveStoryToFile(deps.projectStore, story, options, tempPath, deps.signal);
+          deps.projectStore.onWrite?.(projectId);
+          await link(tempPath, path.join(directory, summary.filename));
+          return { relativePath: `exports/interactive/${summary.filename}`, summary };
+        } finally {
+          // fail-open: best-effort cleanup of temporary interactive export file.
+          await rm(tempPath, { force: true }).catch(() => undefined);
+        }
       }),
   ];
 }

@@ -1,5 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { PassThrough, Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import JSZip from 'jszip';
+import { compressedStream } from '../projects/archive-output.ts';
 import interactiveCopy from '../../shared/interactive-copy.json' with { type: 'json' };
 import {
   applyEffects, buildInitialVariables, clamp, createPlaySession, evaluateCondition,
@@ -135,30 +142,101 @@ export async function prepareInteractiveExport(
   };
 }
 
-export async function exportInteractiveStory(store: ProjectStore, story: InteractiveStoryDocument, opts: InteractiveExportOptions):
-Promise<{ buffer: Buffer; contentType: string; summary: InteractiveExportSummary }> {
+function buildInteractiveZip(prepared: PreparedInteractiveExport, html: string): JSZip {
+  const zip = new JSZip();
+  for (const [relativePath, bytes] of prepared.files) zip.file(relativePath, bytes, { createFolders: false });
+  zip.file('index.html', html);
+  zip.file('story.json', prepared.json);
+  zip.file('README.txt', copy.readme
+    + (prepared.external.size ? copy.online : copy.offline) + copy.saves);
+  return zip;
+}
+
+function makeExportSummary(
+  prepared: PreparedInteractiveExport,
+  format: InteractiveExportOptions['format'],
+  sizeBytes: number,
+): InteractiveExportSummary {
+  return {
+    format, filename: `${prepared.manifest.id}-${randomUUID().slice(0, 8)}.${format}`,
+    sizeBytes, referencedAssetCount: prepared.referencedAssetCount,
+    dedupedAssetCount: prepared.dedupedAssetCount, nodeCount: prepared.manifest.nodes.length,
+    endingCount: prepared.validation.stats.endingCount, validation: JSON.parse(portableJson(prepared.validation)),
+  };
+}
+
+export async function streamInteractiveStoryExport(
+  store: ProjectStore,
+  story: InteractiveStoryDocument,
+  opts: InteractiveExportOptions,
+  onProgress: (percent: number) => void = () => undefined,
+): Promise<{ stream: NodeJS.ReadableStream; contentType: string; summary: InteractiveExportSummary }> {
   const prepared = await prepareInteractiveExport(store, story, {
     allowPlaceholders: opts.allowPlaceholders, inlineAssets: opts.format === 'html',
   });
   const html = renderInteractivePlayerHtml(prepared.json, prepared.inline, prepared.external.size > 0);
-  let buffer: Buffer;
   if (opts.format === 'zip') {
-    const zip = new JSZip();
-    for (const [relativePath, bytes] of prepared.files) zip.file(relativePath, bytes, { createFolders: false });
-    zip.file('index.html', html);
-    zip.file('story.json', prepared.json);
-    zip.file('README.txt', copy.readme
-      + (prepared.external.size ? copy.online : copy.offline) + copy.saves);
-    buffer = await zip.generateAsync({ type: 'nodebuffer' });
-  } else buffer = Buffer.from(html);
+    const zip = buildInteractiveZip(prepared, html);
+    let approxBytes = Buffer.byteLength(html) + Buffer.byteLength(prepared.json) + Buffer.byteLength(copy.readme);
+    for (const bytes of prepared.files.values()) approxBytes += bytes.length;
+    // Wrap JSZip's legacy readable-stream in a native PassThrough so callers can use
+    // pipeline(), for-await, or Readable.toWeb() safely.
+    const zipStream = compressedStream(zip, onProgress);
+    const out = new PassThrough();
+    zipStream.on('error', (err) => out.destroy(err));
+    out.once('close', () => {
+      if (!out.writableEnded) (zipStream as { destroy?: () => void }).destroy?.();
+    });
+    zipStream.pipe(out);
+    return {
+      stream: out,
+      contentType: 'application/zip',
+      summary: makeExportSummary(prepared, 'zip', approxBytes),
+    };
+  }
+  const htmlBytes = Buffer.from(html);
   return {
-    buffer, contentType: opts.format === 'zip' ? 'application/zip' : 'text/html; charset=utf-8',
-    summary: {
-      format: opts.format, filename: `${prepared.manifest.id}-${randomUUID().slice(0, 8)}.${opts.format}`,
-      sizeBytes: buffer.length, referencedAssetCount: prepared.referencedAssetCount,
-      dedupedAssetCount: prepared.dedupedAssetCount, nodeCount: prepared.manifest.nodes.length,
-      endingCount: prepared.validation.stats.endingCount, validation: JSON.parse(portableJson(prepared.validation)),
-    },
+    stream: Readable.from([htmlBytes]),
+    contentType: 'text/html; charset=utf-8',
+    summary: makeExportSummary(prepared, 'html', htmlBytes.length),
+  };
+}
+
+export async function exportInteractiveStoryToFile(
+  store: ProjectStore,
+  story: InteractiveStoryDocument,
+  opts: InteractiveExportOptions,
+  outputPath: string,
+  signal?: AbortSignal,
+): Promise<{ contentType: string; summary: InteractiveExportSummary }> {
+  const exported = await streamInteractiveStoryExport(store, story, opts);
+  await pipeline(exported.stream, createWriteStream(outputPath, { flags: 'wx', mode: 0o600 }), { signal });
+  const { size } = await stat(outputPath);
+  return { contentType: exported.contentType, summary: { ...exported.summary, sizeBytes: size } };
+}
+
+export async function exportInteractiveStory(store: ProjectStore, story: InteractiveStoryDocument, opts: InteractiveExportOptions):
+Promise<{ buffer: Buffer; contentType: string; summary: InteractiveExportSummary }> {
+  if (opts.format === 'zip') {
+    const dir = await mkdtemp(path.join(tmpdir(), 'opentv-interactive-export-'));
+    const zipPath = path.join(dir, 'bundle.zip');
+    try {
+      const { contentType, summary } = await exportInteractiveStoryToFile(store, story, opts, zipPath);
+      const buffer = await readFile(zipPath);
+      return { buffer, contentType, summary };
+    } finally {
+      // fail-open: best-effort cleanup of temp export directory.
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    }
+  }
+  const prepared = await prepareInteractiveExport(store, story, {
+    allowPlaceholders: opts.allowPlaceholders, inlineAssets: true,
+  });
+  const buffer = Buffer.from(renderInteractivePlayerHtml(prepared.json, prepared.inline, prepared.external.size > 0));
+  return {
+    buffer,
+    contentType: 'text/html; charset=utf-8',
+    summary: makeExportSummary(prepared, 'html', buffer.length),
   };
 }
 

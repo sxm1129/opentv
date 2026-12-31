@@ -1,3 +1,8 @@
+import { createReadStream } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { hostedApiPrefix, standaloneApiPrefix } from '../../shared/api-prefix.ts';
@@ -6,7 +11,7 @@ import { sanitizeProviderErrorMessage } from '../../shared/provider-errors.ts';
 import type { ProjectStore } from '../projects/store.ts';
 import type { TemplateStore } from '../projects/templates.ts';
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
-import { exportInteractiveStory } from './exporter.ts';
+import { exportInteractiveStoryToFile } from './exporter.ts';
 import type { AccountStatus } from '../../shared/types.ts';
 import type { GetAccountStatusOptions } from '../providers/opendesign.ts';
 import type { InteractiveMediaProviders } from './production.ts';
@@ -277,15 +282,49 @@ export function registerInteractiveRoutes(app: Hono, opts: RegisterInteractiveRo
     const { projectId, storyId } = params.parse(context.req.param());
     const options = exportSchema.strict().parse(await body(context));
     const { story } = await service.getStory(projectId, storyId);
-    const { buffer, contentType, summary } = await exportInteractiveStory(opts.store, story, options);
-    const counts = { ...summary, validation: undefined };
-    const full = Buffer.from(JSON.stringify(summary)).toString('base64');
-    return context.body(new Uint8Array(buffer), 200, {
-      'Content-Type': contentType,
-      'Content-Disposition': `attachment; filename="${summary.filename}"`,
-      'X-Interactive-Export-Summary': full.length <= 8192 ? full : JSON.stringify(counts),
-      'Cache-Control': 'no-store',
-    });
+    const dir = await mkdtemp(path.join(tmpdir(), 'opentv-interactive-export-'));
+    const filePath = path.join(dir, 'bundle');
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      // fail-open: best-effort cleanup of temp export directory.
+      void rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    };
+    try {
+      const { contentType, summary } = await exportInteractiveStoryToFile(
+        opts.store, story, options, filePath, context.req.raw.signal,
+      );
+      const counts = { ...summary, validation: undefined };
+      const full = Buffer.from(JSON.stringify(summary)).toString('base64');
+      const fileStream = createReadStream(filePath);
+      const onAbort = () => {
+        if (!fileStream.destroyed) fileStream.destroy();
+      };
+      if (context.req.raw.signal.aborted) {
+        fileStream.destroy();
+        cleanup();
+        throw context.req.raw.signal.reason ?? new Error('Export aborted');
+      }
+      context.req.raw.signal.addEventListener('abort', onAbort, { once: true });
+      fileStream.once('close', () => {
+        context.req.raw.signal.removeEventListener('abort', onAbort);
+        cleanup();
+      });
+      const webStream = Readable.toWeb(fileStream) as ReadableStream<Uint8Array>;
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Content-Disposition': `attachment; filename="${summary.filename}"`,
+          'X-Interactive-Export-Summary': full.length <= 8192 ? full : JSON.stringify(counts),
+          'Cache-Control': 'no-store',
+        },
+      });
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   });
   api.get(`${item}/share`, async context => {
     const { projectId, storyId } = params.parse(context.req.param());

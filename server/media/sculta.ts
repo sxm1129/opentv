@@ -181,9 +181,14 @@ glass_dome = cyl(0.46, 0.78, segs=32, at=(0, 0, 1.57)) | mat("glass", color=(0.8
   },
 ];
 
-function isWindows(): boolean {
-  return process.platform === 'win32';
+function isWindows(): boolean { return process.platform === 'win32'; }
+function defaultEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv { return env ?? process.env; }
+function isNpxScultaDisabled(env: NodeJS.ProcessEnv): boolean {
+  return env.OPENTV_DISABLE_NPX_SCULTA === '1' || env.OPENTV_PROVIDER_MODE === 'maas-only';
 }
+
+const SCULTA_NPX_DISABLED_ERROR =
+  'Sculta native binary is unavailable and runtime npx download is disabled (OPENTV_DISABLE_NPX_SCULTA=1 or maas-only mode). Install the native sculta binary and set OPENTV_SCULTA_BIN (or SCULTA_BIN).';
 
 function slugifyModelName(raw?: string): string {
   const base = sanitizeFilename(raw?.trim() || 'sculta-model')
@@ -192,82 +197,52 @@ function slugifyModelName(raw?: string): string {
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  const stem = base || 'sculta-model';
-  return `${stem.slice(0, 48)}-${randomUUID().slice(0, 6)}`;
+  return `${(base || 'sculta-model').slice(0, 48)}-${randomUUID().slice(0, 6)}`;
 }
 
-async function resolveBinaryOnPath(name: string): Promise<string | undefined> {
+async function resolveBinaryOnPath(name: string, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
   const locator = isWindows() ? 'where' : 'which';
   try {
-    const { stdout } = await execFileAsync(locator, [name], { timeout: 4000 });
-    const first = stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean);
+    const { stdout } = await execFileAsync(locator, [name], { timeout: 4000, ...(env ? { env } : {}) });
+    const first = stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     return first && existsSync(first) ? first : undefined;
-  } catch {
-    return undefined;
-  }
+  } catch { return undefined; }
 }
 
-async function findNativeScultaBinary(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+async function findNativeScultaBinary(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const explicitBin = env.OPENTV_SCULTA_BIN?.trim();
+  if (explicitBin) return existsSync(explicitBin) ? explicitBin : undefined;
   const envBin = env.SCULTA_BIN?.trim();
-  if (envBin && existsSync(envBin)) {
-    return envBin;
-  }
-
+  if (envBin && existsSync(envBin)) return envBin;
   const exeName = isWindows() ? 'sculta.exe' : 'sculta';
-  const fromPath = await resolveBinaryOnPath(exeName);
-  if (fromPath) {
-    return fromPath;
-  }
-
+  const fromPath = await resolveBinaryOnPath(exeName, env);
+  if (fromPath) return fromPath;
   const home = os.homedir();
-  const candidates = [
-    path.join(home, '.cargo', 'bin', exeName),
-    path.join(home, '.local', 'bin', exeName),
-    '/opt/homebrew/bin/sculta',
-    '/usr/local/bin/sculta',
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return undefined;
+  const candidates = [path.join(home, '.cargo', 'bin', exeName), path.join(home, '.local', 'bin', exeName), '/opt/homebrew/bin/sculta', '/usr/local/bin/sculta'];
+  return candidates.find((candidate) => existsSync(candidate));
 }
 
-async function findNpxCommand(): Promise<string | undefined> {
+async function findNpxCommand(env?: NodeJS.ProcessEnv): Promise<string | undefined> {
   const npxName = isWindows() ? 'npx.cmd' : 'npx';
-  const resolved = await resolveBinaryOnPath(npxName);
+  const resolved = await resolveBinaryOnPath(npxName, env);
   if (resolved || isWindows()) return resolved;
   try {
-    await execFileAsync(npxName, ['--version'], { timeout: 4000 });
+    await execFileAsync(npxName, ['--version'], { timeout: 4000, ...(env ? { env } : {}) });
     return npxName;
-  } catch {
-    return undefined;
-  }
+  } catch { return undefined; }
 }
 
 async function resolveScultaCommand(env?: NodeJS.ProcessEnv): Promise<ScultaCommandSpec | null> {
-  const nativeBin = await findNativeScultaBinary(env);
-  if (nativeBin) {
-    return {
-      mode: 'native',
-      command: nativeBin,
-      prefixArgs: [],
-      binaryPath: nativeBin,
-    };
+  const activeEnv = defaultEnv(env);
+  const explicitBin = activeEnv.OPENTV_SCULTA_BIN?.trim();
+  if (explicitBin && !existsSync(explicitBin)) {
+    throw new Error('Configured OPENTV_SCULTA_BIN does not exist. Set it to a valid native sculta binary path.');
   }
-  const npxCmd = await findNpxCommand();
-  if (npxCmd) {
-    return {
-      mode: 'npx',
-      command: npxCmd,
-      prefixArgs: ['-y', '-p', 'sculta-3d', 'sculta'],
-      binaryPath: npxCmd,
-    };
-  }
+  const nativeBin = await findNativeScultaBinary(activeEnv);
+  if (nativeBin) return { mode: 'native', command: nativeBin, prefixArgs: [], binaryPath: nativeBin };
+  if (isNpxScultaDisabled(activeEnv)) throw new Error(SCULTA_NPX_DISABLED_ERROR);
+  const npxCmd = await findNpxCommand(activeEnv);
+  if (npxCmd) return { mode: 'npx', command: npxCmd, prefixArgs: ['-y', '-p', 'sculta-3d', 'sculta'], binaryPath: npxCmd };
   return null;
 }
 
@@ -279,6 +254,7 @@ async function runSubprocess(
     stdinText?: string;
     timeoutMs?: number;
     signal?: AbortSignal;
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<ExecResult> {
   const invocation = await agentInvocation(command, args);
@@ -289,7 +265,7 @@ async function runSubprocess(
     }
 
     const child = spawn(invocation.bin, invocation.args, {
-      env: buildExternalAgentEnv(process.env, undefined, invocation.spawnOptions?.env),
+      env: buildExternalAgentEnv(defaultEnv(opts.env), undefined, invocation.spawnOptions?.env),
       cwd: opts.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -408,10 +384,12 @@ function formatLintSummary(parsed: ScultaEvalJson | null, rawOut: string): strin
   return segments.length > 0 ? segments.join(' | ') : undefined;
 }
 
-export async function getScultaStatus(): Promise<ScultaStatus> {
+export async function getScultaStatus(env?: NodeJS.ProcessEnv): Promise<ScultaStatus> {
+  const activeEnv = defaultEnv(env);
+  const npxDisabled = isNpxScultaDisabled(activeEnv);
   const [nativeBin, npxCmd] = await Promise.all([
-    findNativeScultaBinary(),
-    findNpxCommand(),
+    findNativeScultaBinary(activeEnv),
+    npxDisabled ? Promise.resolve(undefined) : findNpxCommand(activeEnv),
   ]);
   const npxAvailable = Boolean(npxCmd);
 
@@ -421,21 +399,13 @@ export async function getScultaStatus(): Promise<ScultaStatus> {
       const invocation = await agentInvocation(nativeBin, ['--version']);
       const { stdout } = await execFileAsync(invocation.bin, invocation.args, {
         timeout: 5000, windowsHide: true,
-        env: buildExternalAgentEnv(process.env, undefined, invocation.spawnOptions?.env),
+        env: buildExternalAgentEnv(activeEnv, undefined, invocation.spawnOptions?.env),
       });
       version = stdout.trim() || undefined;
-    } catch {
-      version = undefined;
-    }
-    return {
-      available: true,
-      mode: 'native',
-      binaryPath: nativeBin,
-      version,
-      npxAvailable,
-      hint: 'Using native Rust sculta binary (fastest zero-GPU 3D generation).',
-    };
+    } catch { version = undefined; }
+    return { available: true, mode: 'native', binaryPath: nativeBin, version, npxAvailable, hint: 'Using native Rust sculta binary (fastest zero-GPU 3D generation).' };
   }
+  if (npxDisabled) return { available: false, mode: 'missing', npxAvailable: false, hint: SCULTA_NPX_DISABLED_ERROR };
 
   if (npxAvailable) {
     return {
@@ -535,6 +505,7 @@ export async function buildScultaAsset(
     let execResult = await runSubprocess(cmdSpec.command, buildEvalArgs(true), {
       cwd: project.rootDir,
       signal: opts.signal,
+      env,
     });
 
     // Compatibility fallback if an older native binary rejects `--critique`
@@ -545,6 +516,7 @@ export async function buildScultaAsset(
       execResult = await runSubprocess(cmdSpec.command, buildEvalArgs(false), {
         cwd: project.rootDir,
         signal: opts.signal,
+        env,
       });
     }
 
@@ -716,7 +688,7 @@ export async function renderScultaGlbView(
           '768',
           pairedScriptPath,
         ],
-        { cwd: project.rootDir, signal: opts.signal },
+        { cwd: project.rootDir, signal: opts.signal, env },
       );
     } else {
       const loadScript = `m = load(${JSON.stringify(absGlbPath)})\n`;
@@ -738,6 +710,7 @@ export async function renderScultaGlbView(
           cwd: project.rootDir,
           stdinText: loadScript,
           signal: opts.signal,
+          env,
         },
       );
     }
