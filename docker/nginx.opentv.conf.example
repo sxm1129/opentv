@@ -1,4 +1,16 @@
 # Place inside a fixed server_name HTTPS server block; reject unknown Hosts by default.
+# Keep Prometheus metrics internal-only even though the gateway also requires OPENTV_ADMIN_TOKEN.
+location = /api/cloud/metrics {
+    allow 127.0.0.1;
+    allow ::1;
+    deny all;
+    proxy_pass http://127.0.0.1:41730;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+
+# Serves app SPA, public /review/:token player, Range/206 /api/cloud/public/reviews/*/media,
+# /api/cloud/webhooks/stripe, and PAT-authenticated /mcp.
 location / {
     proxy_pass http://127.0.0.1:41730;
     proxy_http_version 1.1;
@@ -15,7 +27,7 @@ location / {
     client_max_body_size 513m;
     proxy_request_buffering off;
 
-    # 3. Keep SSE (/api/events and built-in agent streams) unbuffered.
+    # 3. Keep SSE (/api/events, agent streams) and Range video proxy unbuffered.
     proxy_buffering off;
     proxy_cache off;
     proxy_read_timeout 3600s;

@@ -312,6 +312,7 @@ const CLIENT_BAD_REQUEST_PREFIXES = [
   'Cannot add a duplicate provider.',
   'Cannot save changed provider settings.',
   'Cannot delete built-in workflow template',
+  'Cannot switch workspace:',
 ];
 
 export function formatUnhandledApiError(err: unknown, hosted: boolean): { status: 400 | 404 | 500; error: string } {
