@@ -1,17 +1,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
 import { prepareDesktopEnvironment } from './desktop-tools.ts';
 import { sessionProfile } from './mcp/session.ts';
-import { validateLoopbackMcpEndpoint } from './mcp/endpoint.ts';
 import { apiSession, listenerOrigin, matchesToken, mcpSession, sessionToken } from './local-auth.ts';
-import { GenerationTrace } from './generation-tracking.ts';
 import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
 import { deferDesktopNetwork, installDesktopNetwork } from './desktop-proxy.ts';
 import { installStandaloneNetwork } from './system-proxy.ts';
-import { cleanupLocalIntegrations } from './mcp/cleanup.ts';
 import { ChildProcessRegistry, withJobSignal } from './child-processes.ts';
 import { registerArchiveRoutes, registerPromptRoutes } from './routes/archive-prompt-routes.ts';
+import { registerScultaAndH3Routes } from './routes/sculta-h3.ts';
+import { registerMcpIntegrationRoutes, registerSkillMarketplaceRoutes } from './routes/skill-marketplace.ts';
+import { registerStaticSpaRoutes } from './routes/static-spa.ts';
 import { fileValidator } from './file-cache.ts';
 import { desktopRuntimeConfig, type RuntimeConfigStore } from './signed-config/store.ts';
 import { aliasAiapbotModelId } from '../shared/aiapbot-models.ts'; import { isMaasOnlyMode } from '../shared/maas-mode.ts';
@@ -29,13 +28,12 @@ import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
 import { desktopSecrets, KeychainUnavailableError } from './providers/desktop-secrets.ts';
-import { rendererPolicy } from './renderer-policy.ts';
 import { getRequestListener } from '@hono/node-server';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import { httpShutdown } from './http-shutdown.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { readFile, rm, stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -44,7 +42,7 @@ import { registerExamplePreviews, registerProductCovers } from './example-previe
 import { createLink } from './agent-models/link.ts';
 import { agentRoutes } from './agent-models/routes.ts';
 import { createAgentService } from './agent-models/service.ts';
-import { mcpArgs, REPO_ROOT } from './paths.ts';
+import { REPO_ROOT } from './paths.ts';
 import { Hono, type Context } from 'hono';
 import { basePath } from 'hono/route';
 import { bodyLimit } from 'hono/body-limit';
@@ -57,7 +55,6 @@ import {
   type DiagnosticSubsystems,
 } from './diagnostics.ts';
 import { OPENTV_STARS_REPOSITORY, readGithubStars } from './github-stars.ts';
-import { withApiEnvironment } from '../shared/api-environment.ts';
 import { markDownstreamStale } from '../shared/canvas-graph.ts';
 import type {
   AgentTurnFeedback,
@@ -92,15 +89,9 @@ import type { CreateSessionInput, UpdateAgentSessionPatch } from '../shared/agen
 import { AgentRuntime, readSwitchedAgentModel, type SendAgentMessageInput } from './agents/runtime.ts';
 import { closeEventStreamOnAbort, emitEvent, eventBus } from './events.ts';
 import { managedSessionRecovery, syncStartupIntegrations, waitForStartupMcpReady } from './mcp/startup.ts';
-import type { StdioMcpTransportConfig } from './mcp/doctor.ts';
 import {
-  inspectMcpHostStatuses,
   McpSetupError,
   OPENTV_INSTALLER_APP_VERSION,
-  resolveExternalNodeRuntime,
-  setupMcpHost,
-  syncInstalledMcpHosts,
-  uninstallMcpHost,
 } from './mcp/hosts.ts';
 import { startupMaintenance, announceDesktopReady, announceEmbeddedReady } from './desktop-startup.ts';
 import {
@@ -140,12 +131,10 @@ import {
 } from './projects/store.ts';
 import { normalizeCanvasMedia } from './projects/account-models.ts';
 import { ProjectSchemaError } from './projects/schema.ts';
-import { injectPrismBootstrapIntoHtml, type PrismTemplateCatalog, type PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
+import { type PrismTemplateCatalog, type PrismTemplateCatalogOptions } from './projects/prism-templates.ts';
 import { TemplateStore } from './projects/templates.ts';
 import { ProjectWatcher } from './projects/watcher.ts';
-import { cancelLocalH3, getLocalH3LaunchStatus, setLocalH3InstallPolicy, startLocalH3, stopLocalH3 } from './providers/h3-install.ts';
-import { connectLocalH3Provider, type ConnectLocalH3Input } from './providers/h3-connect.ts';
-import { runLocalH3Doctor } from './providers/local-video.ts';
+import { cancelLocalH3, setLocalH3InstallPolicy } from './providers/h3-install.ts';
 import {
   createWorkflowProviderAdapter, getProviderService, loadLocalEnvOnce, MissingProviderCredentialsError, ProviderService,
 } from './providers/store.ts';
@@ -155,24 +144,13 @@ import { VideoRecoveryAccessError } from './providers/errors.ts';
 import { cancelPendingLogin, getCachedAccountUserId } from './providers/opendesign.ts';
 import { SkillStore, SkillStoreError, type SkillStoreOptions } from './skills/store.ts';
 import {
-  ALLOWED_SKILL_TEXT_EXTENSIONS,
-  isSkillCategory,
-  isSkillExecutionBoundary,
-  isSkillMediaType,
-  type SkillCategory,
-  type SkillExecutionBoundary,
-  type SkillMediaType,
-  type SkillOrigin,
-} from '../shared/skill-catalog.ts';
-import {
   extractRequestTrackingContext,
   OpenTvTracker,
   type OpenTvTrackerOptions,
 } from './tracking.ts';
 import { inspectionResult, observeConnection } from './connection-tracking.ts';
 import { resolveProjectCreateTracking } from './tracking-inputs.ts';
-import { injectTrackingRuntimeConfigIntoHtml } from '../shared/tracking-config.ts';
-import { injectUiPreferencesIntoHtml, parseUiPreferenceSource } from '../shared/ui-preferences.ts';
+import { parseUiPreferenceSource } from '../shared/ui-preferences.ts';
 import { lazyRemake, mountLazyRemake } from './remake/lazy.ts';
 import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
 import { HttpJobs, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
@@ -180,27 +158,6 @@ import { editorDimensions, editorRenderSettings } from './workflows/editor-rende
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
 
 const __filename = fileURLToPath(import.meta.url);
-
-const STATIC_MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.map': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.txt': 'text/plain; charset=utf-8',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-};
 
 export interface ServerOptions {
   jobLimits?: JobLimits;
@@ -249,14 +206,6 @@ export interface OpenTvServerHandle {
   tracker: OpenTvTracker;
   listen: (port?: number, host?: string) => Promise<{ port: number; url: string }>;
   close: () => Promise<void>;
-}
-
-function resolveRequestOrigin(req: Request, fallbackUrl: string): string {
-  const host = req.headers.get('host');
-  if (!host) return fallbackUrl;
-  const rawProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
-  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'http';
-  return `${proto}://${host}`;
 }
 
 // The new asynchronous composer, queued follow-ups and the blocking API
@@ -386,7 +335,8 @@ export async function createServer(
         trackingContext: ctx,
         onTurnFinished: result => tracker.trackTurnFinished({ ...result, ctx }),
       };
-    } catch {
+    } catch (err) {
+      console.warn('[telemetry] failed to extract turn tracking context:', classifyDiagnosticError(err).category);
       return {};
     }
   }
@@ -478,7 +428,7 @@ export async function createServer(
         code = cloned?.code;
         errorText = cloned?.error;
       } catch {
-        // Ignore unparseable error payloads.
+        // fail-open: error response body may be empty or non-JSON
       }
     }
     const classified = classifyDiagnosticError(
@@ -706,7 +656,7 @@ export async function createServer(
 
   // A locked keychain must not hold up the canvas. Let any migration finish in the background.
   const startupDraftScope = (c: Context) => !options.canAccessProject && c.req.header('X-OpenTV-Draft-Scope') === '1'
-    ? Promise.race([providers.getCanvasDraftScope(), delay(400, undefined, { ref: false })]).catch(() => undefined)
+    ? Promise.race([providers.getCanvasDraftScope(), delay(400, undefined, { ref: false })]).catch(() => undefined) // fail-open: locked keychain or migration error must not block canvas load
     : undefined;
 
   api.get('/projects', async (c) => {
@@ -716,7 +666,7 @@ export async function createServer(
   });
 
   api.post('/projects', c => store.withProjectCreation(async () => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: request body is optional; default empty object creates unnamed project
       id?: string;
       name?: string;
       kind?: ProjectMetadata['kind'];
@@ -846,7 +796,7 @@ export async function createServer(
 
   api.post('/projects/:id/extract-entities', async (c) => {
     const projectId = c.req.param('id');
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: request body is optional; defaults extract from existing canvas
       text?: string;
       canvasId?: string;
       createCharacterNodes?: boolean;
@@ -895,7 +845,7 @@ export async function createServer(
 
   api.post('/projects/:id/canvases', async (c) => {
     const projectId = c.req.param('id');
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: request body is optional; defaults create an empty canvas
       name?: string;
       duplicateFromCanvasId?: string;
       nodes?: CanvasDocument['nodes'];
@@ -1027,7 +977,7 @@ export async function createServer(
   api.post('/projects/:id/canvases/:cid/duplicate', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
-    const body = (await c.req.json().catch(() => ({}))) as { name?: string };
+    const body = (await c.req.json().catch(() => ({}))) as { name?: string }; // fail-open: request body is optional; omit name to auto-generate duplicate title
     const canvas = await store.duplicateCanvas(projectId, canvasId, body.name);
     emitEvent({
       type: 'canvas:updated',
@@ -1044,8 +994,9 @@ export async function createServer(
     const result = await store.deleteCanvas(projectId, canvasId);
     try {
       await agentRuntime.stopCanvasSessions(projectId, canvasId);
-    } catch {
+    } catch (err) {
       // Canvas deletion already succeeded; keep cleanup failures non-fatal.
+      console.warn('[canvas] failed to stop sessions after delete:', classifyDiagnosticError(err).category);
     }
     const project = await store.getProject(projectId);
     emitEvent({
@@ -1256,7 +1207,7 @@ export async function createServer(
       const indexed = await store
         .listProjectAssets(projectId)
         .then((items) => items.find((item) => item.relativePath === relPath))
-        .catch(() => undefined);
+        .catch(() => undefined); // fail-open: optional asset index fallback when ffprobe fails
       return c.json({
         durationSec: indexed?.durationSec ?? 0,
         width: indexed?.width ?? 0,
@@ -1348,7 +1299,7 @@ export async function createServer(
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
     const nodeId = c.req.param('nid');
-    const rawBody = (await c.req.json().catch(() => ({}))) as Record<
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record< // fail-open: request body is optional for node run
       string,
       unknown
     >;
@@ -1418,7 +1369,7 @@ export async function createServer(
   api.post('/projects/:id/canvases/:cid/run', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: request body is optional; parseWorkflowScope validates required fields
       idempotencyKey?: string;
       confirmation?: RunConfirmation;
       nodeIds?: string[];
@@ -1466,7 +1417,7 @@ export async function createServer(
   api.post('/projects/:id/canvases/:cid/stitch', async (c) => {
     const projectId = c.req.param('id');
     const canvasId = c.req.param('cid');
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: request body is optional; handler validates clip availability
       nodeId?: string;
       clipPaths?: string[];
       audioPaths?: string[];
@@ -1827,7 +1778,10 @@ export async function createServer(
             nodeId: body.nodeId,
             source: 'generated',
           })
-          .catch(() => undefined);
+          .catch((err) => {
+            console.warn('[stitch] failed to register subtitle sidecar asset:', classifyDiagnosticError(err).category);
+            return undefined;
+          });
       }
 
       const asset = await store.registerExistingAsset(projectId, relativePath, {
@@ -2200,7 +2154,7 @@ export async function createServer(
   installMaasApiGuards(api, maasOnly);
 
   api.get('/providers/:id/text-target', async (c) => {
-    const target = await currentTextTarget(providers, c.req.param('id')).catch(() => null);
+    const target = await currentTextTarget(providers, c.req.param('id')).catch(() => null); // fail-open: unresolved text target returns null for settings view
     return c.json({ target }, 200, { 'Cache-Control': 'no-store' });
   });
 
@@ -2221,7 +2175,7 @@ export async function createServer(
   });
 
   api.post('/providers/:id/test', async (c) => {
-    const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null);
+    const body = hasEmptyBody(c) ? {} : await c.req.json<ProviderTestInput>().catch(() => null); // fail-open: malformed JSON yields 400 Invalid provider test input
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.apiKey !== undefined && typeof body.apiKey !== 'string') ||
       (body.baseUrl !== undefined && typeof body.baseUrl !== 'string') ||
@@ -2260,7 +2214,7 @@ export async function createServer(
   });
 
   api.post('/account/login', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
+    const body = (await c.req.json().catch(() => ({}))) as { // fail-open: attribution body is optional for account login
       hookId?: unknown;
       entryId?: unknown;
       entryOccurredAt?: unknown;
@@ -2284,7 +2238,7 @@ export async function createServer(
   });
 
   api.post('/account/login/cancel', async (c) => {
-    const body = await c.req.json<{ loginId?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ loginId?: unknown }>().catch(() => null); // fail-open: missing or malformed JSON yields 400 Missing login ID
     const loginId = body?.loginId;
     if (typeof loginId !== 'string' || !loginId.trim()) return c.json({ error: 'Missing login ID' }, 400);
     await cancelPendingLogin(loginId);
@@ -2299,7 +2253,7 @@ export async function createServer(
   });
 
   api.post('/account/workspace', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: unknown }; // fail-open: missing or malformed JSON yields 400 workspaceId is required
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
     if (!workspaceId) {
       return c.json({ error: 'workspaceId is required.' }, 400);
@@ -2309,157 +2263,10 @@ export async function createServer(
     return c.json({ account });
   });
 
-  // ==================== SCULTA 3D ENGINE ====================
-
-  api.get('/3d/sculta/status', async (c) => {
-    const { getScultaStatus } = await import('./media/sculta.ts');
-    const status = await getScultaStatus();
-    return c.json(status);
-  });
-
-  api.get('/3d/sculta/presets', async (c) => {
-    const { SCULTA_PRESETS } = await import('./media/sculta.ts');
-    return c.json({ presets: SCULTA_PRESETS });
-  });
-
-  api.post('/projects/:id/3d/sculta/build', async (c) => {
-    const projectId = c.req.param('id');
-    const body = (await c.req.json()) as {
-      name?: string;
-      code: string;
-      unit?: 'm' | 'mm';
-      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
-      strict?: boolean;
-      drawBlueprint?: boolean;
-      canvasId?: string;
-    };
-    if (!body?.code?.trim()) {
-      return c.json({ error: 'Sculta-Pipe code is required.' }, 400);
-    }
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'sculta-build', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      const trace = new GenerationTrace(tracker, {
-        workId: projectId,
-        nodeType: 'stage3d', ctx,
-        caller: 'ui',
-        runScope: 'single_node',
-      });
-      try {
-        const { buildScultaAsset } = await import('./media/sculta.ts');
-        const result = await buildScultaAsset(store, projectId, {
-          signal,
-          onPersist: () => { trace.move('save'); progress(90, '正在保存素材', false); },
-          name: body.name,
-          code: body.code,
-          unit: body.unit,
-          views: body.views,
-          strict: body.strict,
-          drawBlueprint: body.drawBlueprint,
-          canvasId: body.canvasId,
-        });
-        trace.finish({
-          model: 'sculta-3d',
-          modelProvider: 'sculta',
-          outcome: 'success',
-          estimatedCostUsd: 0,
-        });
-        return result;
-      } catch (error) {
-        trace.finish({
-          model: 'sculta-3d',
-          modelProvider: 'sculta',
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          estimatedCostUsd: 0,
-        });
-        throw error;
-      }
-    }, 201);
-  });
-
-  api.post('/projects/:id/3d/sculta/render', async (c) => {
-    const projectId = c.req.param('id');
-    const body = (await c.req.json()) as {
-      glbRelativePath: string;
-      views?: 'quad' | 'front' | 'back' | 'right' | 'left' | 'top' | 'iso';
-      outputName?: string;
-      canvasId?: string;
-    };
-    if (!body?.glbRelativePath?.trim()) {
-      return c.json({ error: 'glbRelativePath is required.' }, 400);
-    }
-    const ctx = extractRequestTrackingContext(c.req.raw);
-    return jobs.run(c, { kind: 'sculta-render', projectId, canvasId: body.canvasId, cancellable: true, message: '正在处理 3D 模型' }, async ({ signal, progress }) => {
-      const trace = new GenerationTrace(tracker, {
-        workId: projectId,
-        nodeType: 'stage3d', ctx,
-        caller: 'ui',
-        runScope: 'single_node',
-      });
-      try {
-        const { renderScultaGlbView } = await import('./media/sculta.ts');
-        const result = await renderScultaGlbView(store, projectId, {
-          signal,
-          onPersist: () => { trace.move('save'); progress(90, '正在保存素材', false); },
-          glbRelativePath: body.glbRelativePath,
-          views: body.views,
-          outputName: body.outputName,
-          canvasId: body.canvasId,
-        });
-        trace.finish({
-          model: 'sculta-3d',
-          modelProvider: 'sculta',
-          outcome: 'success',
-          estimatedCostUsd: 0,
-        });
-        return result;
-      } catch (error) {
-        trace.finish({
-          model: 'sculta-3d',
-          modelProvider: 'sculta',
-          outcome: signal.aborted ? 'cancelled' : 'failure',
-          error,
-          estimatedCostUsd: 0,
-        });
-        throw error;
-      }
-    });
-  });
-
-  // ==================== LOCAL MINIMAX H3 ====================
-
-  api.get('/local-h3/status', async (c) => {
-    const refresh = c.req.query('refresh') === 'true';
-    const report = await runLocalH3Doctor(REPO_ROOT, { refresh });
-    return c.json(report);
-  });
-
-  api.post('/local-h3/connect', async (c) => {
-    await initialPolicy;
-    if (!h3Enabled()) return unavailable(c);
-    const body = (await c.req.json().catch(() => ({}))) as ConnectLocalH3Input;
-    const outcome = await connectLocalH3Provider(providers, REPO_ROOT, body, h3Enabled);
-    if (!outcome.ok) return outcome.unavailable ? unavailable(c) : c.json({ error: outcome.error }, outcome.status);
-    return c.json({ provider: outcome.provider, report: outcome.report });
-  });
-
-  api.post('/local-h3/start', async (c) => {
-    await initialPolicy;
-    if (!h3Enabled()) return unavailable(c);
-    try {
-      const raw = await c.req.text();
-      return c.json(startLocalH3(providers, raw.trim() ? JSON.parse(raw) : {}));
-    } catch {
-      return c.json({ error: 'Cannot start H3 setup. Check installation options and directory access.' }, 400);
-    }
-  });
-
-  api.post('/local-h3/stop', async c => c.json({ stopped: await stopLocalH3(providers) }));
-  api.post('/local-h3/cancel', (c) => c.json({ cancelled: cancelLocalH3(providers) }));
-
-  api.get('/local-h3/logs', async (c) => {
-    const status = getLocalH3LaunchStatus(providers);
-    return c.json(status);
+  registerScultaAndH3Routes(api, {
+    repoRoot: REPO_ROOT, store, providers, jobs, tracker,
+    getInitialPolicy: () => initialPolicy, h3Enabled, unavailable,
+    messages: { processing3dModel: '正在处理 3D 模型', savingAsset: '正在保存素材' },
   });
 
   // ==================== USER SETTINGS & DIAGNOSTICS ====================
@@ -2470,7 +2277,7 @@ export async function createServer(
   });
 
   api.patch('/settings', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>;
+    const body = (await c.req.json().catch(() => ({}))) as Partial<UserSettingsConfig>; // fail-open: empty or malformed body falls back to no-op settings patch
     const source = c.req.header('X-OpenTV-Settings-Source');
     if (source === 'initial-locale' || source === 'legacy-locale') {
       return c.json({ settings: await providers.updateUserSettings({ locale: body.locale }, { uiPreferenceSource: source }) });
@@ -2529,8 +2336,8 @@ export async function createServer(
     const [media, agents, sculta, catalogStatus] = await Promise.all([
       getMediaToolStatus(),
       autoDetect() ? discoverLocalAgents({ refresh: false }) : [],
-      import('./media/sculta.ts').then(m => m.getScultaStatus()).catch(() => null),
-      templateStore.getCatalogStatus().catch(() => null),
+      import('./media/sculta.ts').then(m => m.getScultaStatus()).catch(() => null), // fail-open: diagnostics export succeeds when sculta probe fails
+      templateStore.getCatalogStatus().catch(() => null), // fail-open: diagnostics export succeeds when catalog status fails
     ]);
     const visible = executor.listJobs().filter(job =>
       job.kind !== 'import' && job.kind !== 'template-project' && allowed(c, job.projectId));
@@ -2673,7 +2480,7 @@ export async function createServer(
   });
 
   api.post('/projects/:id/agent/sessions', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as CreateSessionInput;
+    const body = (await c.req.json().catch(() => ({}))) as CreateSessionInput; // fail-open: request body is optional for creating a session
     const session = await agentRuntime.createSession(c.req.param('id'), body);
     return c.json({ session }, 201);
   });
@@ -2690,7 +2497,7 @@ export async function createServer(
   });
 
   api.patch('/projects/:id/agent/sessions/:sid', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as UpdateAgentSessionPatch;
+    const body = (await c.req.json().catch(() => ({}))) as UpdateAgentSessionPatch; // fail-open: empty or malformed patch body leaves session unchanged
     const session = await agentRuntime.updateSession(
       c.req.param('id'),
       c.req.param('sid'),
@@ -2913,7 +2720,7 @@ export async function createServer(
           try {
             push('session', { session: nextSession });
           } catch {
-            // stream closed
+            // fail-open: SSE client stream already closed before session push
           }
         });
         heartbeat = setInterval(() => {
@@ -2973,362 +2780,26 @@ export async function createServer(
     }, 200, asyncReceipt || stagePrompt ? async signal => {
       if (deferStart) return { sessionId, ...(reservedMessageId ? { messageId: reservedMessageId } : {}) };
       turn = await agentRuntime.startMessage(projectId, sessionId, { ...input, signal, stagePrompt });
-      // The job observes this same promise on the next event loop tick.
+      // fail-open: the job awaits this same completion promise on the next event loop tick.
       void turn.completion.catch(() => {});
       return { sessionId: turn.sessionId, messageId: turn.messageId };
     } : undefined);
   });
 
-  // ==================== SKILL MARKETPLACE ====================
-
-  api.get('/skills', async (c) => {
-    const q = c.req.query('q') || undefined;
-    const rawCat = c.req.query('category');
-    const rawMedia = c.req.query('mediaType');
-    const rawBoundary = c.req.query('boundary');
-    const rawOrigin = c.req.query('origin');
-    const enabledOnly = c.req.query('enabledOnly') === 'true';
-    const refresh = !options.canAccessProject && c.req.query('refresh') === 'true';
-
-    const category: SkillCategory | undefined =
-      rawCat && isSkillCategory(rawCat) ? rawCat : undefined;
-    const mediaType: SkillMediaType | undefined =
-      rawMedia && isSkillMediaType(rawMedia) ? rawMedia : undefined;
-    const boundary: SkillExecutionBoundary | undefined =
-      rawBoundary && isSkillExecutionBoundary(rawBoundary) ? rawBoundary : undefined;
-    const origin: SkillOrigin | undefined =
-      rawOrigin === 'official' || rawOrigin === 'hosted' || rawOrigin === 'custom'
-        ? rawOrigin
-        : undefined;
-
-    const result = await skillStore.listCatalog({
-      q,
-      category,
-      mediaType,
-      boundary,
-      origin,
-      enabledOnly,
-      refresh,
-    });
-    return c.json(result);
+  registerSkillMarketplaceRoutes(api, {
+    skillStore, canRefreshCatalog: !options.canAccessProject, getStartupMcpReady: () => startupMcpReady,
   });
-
-  api.post('/skills/sync', async (c) => {
-    const result = await skillStore.listCatalog({ refresh: true });
-    return c.json(result);
-  });
-
-  api.post('/skills/import', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      sourceDir?: string;
-      id?: string;
-      category?: SkillCategory;
-      mediaType?: SkillMediaType;
-      executionBoundary?: SkillExecutionBoundary;
-      force?: boolean;
-    };
-    if (!body.sourceDir || typeof body.sourceDir !== 'string') {
-      return c.json({ error: 'sourceDir is required' }, 400);
-    }
-    const skill = await skillStore.importCustomSkill({
-      sourceDir: body.sourceDir,
-      id: body.id,
-      category: body.category,
-      mediaType: body.mediaType,
-      executionBoundary: body.executionBoundary,
-      force: body.force,
-    });
-    return c.json({ skill }, 201);
-  });
-
-  api.post('/skills/install', async (c) => {
-    let rawBody: unknown;
-    try {
-      rawBody = await c.req.json();
-    } catch {
-      return c.json({ error: 'Invalid JSON request body' }, 400);
-    }
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-      return c.json({ error: 'JSON object body is required' }, 400);
-    }
-    const body = rawBody as {
-      skillIds?: unknown;
-      host?: unknown;
-      force?: unknown;
-    };
-    let skillIds: string[] | undefined;
-    if (body.skillIds !== undefined) {
-      if (
-        !Array.isArray(body.skillIds) ||
-        body.skillIds.some((id) => typeof id !== 'string' || !id.trim())
-      ) {
-        return c.json({ error: 'skillIds must be an array of non-empty strings' }, 400);
-      }
-      skillIds = body.skillIds.map((id) => id.trim());
-    }
-    if (body.host !== undefined && typeof body.host !== 'string') {
-      return c.json({ error: 'host must be a string' }, 400);
-    }
-    // Let startup finish any already-planned bundled copies before replacing an installation.
-    await startupMcpReady;
-    const result = await skillStore.installSkillsToHost({
-      skillIds,
-      host: body.host ?? 'agents',
-      force: Boolean(body.force),
-    });
-    return c.json(result);
-  });
-
-  api.get('/skills/:id', async (c) => {
-    const id = c.req.param('id');
-    const filePath = c.req.query('file') || 'SKILL.md';
-    const skill = await skillStore.getSkillDetail(id, filePath);
-    return c.json({ skill });
-  });
-
-  api.get('/skills/:id/files', async (c) => {
-    const id = c.req.param('id');
-    const relPath = c.req.query('path') || 'SKILL.md';
-    const { file, bytes } = await skillStore.readSkillFileBytes(id, relPath);
-    const ext = path.extname(file.path).toLowerCase();
-    const isBinary = !ALLOWED_SKILL_TEXT_EXTENSIONS.has(ext);
-    return c.json({
-      file,
-      isBinary,
-      content: isBinary
-        ? `[Binary asset: ${file.path} (${bytes.byteLength} bytes)]`
-        : bytes.toString('utf8'),
-    });
-  });
-
-  api.get('/skills/:id/asset', async (c) => {
-    const id = c.req.param('id');
-    const relPath = c.req.query('path') || '';
-    if (!relPath) {
-      return c.json({ error: 'Query param "path" is required' }, 400);
-    }
-    const { file, bytes, contentType } = await skillStore.readSkillImageAsset(id, relPath);
-    const etag = `"${file.sha256}"`;
-    if (c.req.header('if-none-match') === etag) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          ETag: etag,
-          'Cache-Control': 'public, max-age=86400',
-        },
-      });
-    }
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Content-Length': String(bytes.byteLength),
-        ETag: etag,
-        'Cache-Control': 'public, max-age=86400',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'; sandbox",
-      },
-    });
-  });
-
-  api.patch('/skills/:id', async (c) => {
-    const id = c.req.param('id');
-    const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
-    if (typeof body.enabled !== 'boolean') {
-      return c.json({ error: 'enabled boolean is required' }, 400);
-    }
-    const skill = await skillStore.setSkillEnabled(id, body.enabled);
-    return c.json({ skill });
-  });
-
-  api.post('/skills/:id/install', async (c) => {
-    const id = c.req.param('id');
-    const body = (await c.req.json().catch(() => ({}))) as {
-      host?: string;
-      force?: boolean;
-    };
-    // Let startup finish any already-planned bundled copies before replacing an installation.
-    await startupMcpReady;
-    const result = await skillStore.installSkillsToHost({
-      skillIds: id === 'all' ? undefined : [id],
-      host: body.host ?? 'agents',
-      force: Boolean(body.force),
-    });
-    return c.json(result);
-  });
-
-  api.delete('/skills/:id', async (c) => {
-    const id = c.req.param('id');
-    await skillStore.deleteCustomSkill(id);
-    return c.json({ ok: true });
-  });
-
-  api.get('/mcp/config', async (c) => {
-    if (shouldWriteRuntimeState) await initialPolicy;
-    await (mcpToken ? startupMcpReady : waitForStartupMcpReady(startupMcpReady));
-    const origin = mcpToken ? currentBaseUrl : resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const { listMcpResourceCatalogAsync } = await import('./mcp/tools.ts');
-    const { getClientConfigs } = await import('./mcp/http.ts');
-    const resources = await listMcpResourceCatalogAsync(skillStore);
-    const baseConfig = getClientConfigs(origin, REPO_ROOT, resources, session());
-    if (mcpToken) c.header('Cache-Control', 'no-store');
-    const statusReport = await inspectMcpHostStatuses({
-      ...mcpHostOptions(),
-      endpoint: baseConfig.endpoint,
-    });
-    return c.json({
-      ...baseConfig,
-      translocated: statusReport.translocated,
-      availableSkills: statusReport.availableSkills,
-      appVersion: statusReport.appVersion,
-      lastSyncedAt: statusReport.lastSyncedAt,
-      lastAutoConnectAt: statusReport.lastAutoConnectAt,
-      autoConnectedHosts: statusReport.autoConnectedHosts,
-      dismissedHosts: statusReport.dismissedHosts,
-      hostStatuses: statusReport.hosts,
-      failedHosts: failedMcpHosts,
-      newHosts: newMcpHosts.splice(0),
-      clients: baseConfig.clients.map((client) => ({
-        ...client,
-        connection: statusReport.hosts[client.hostId],
-      })),
-    });
-  });
-
-  // Only our own MCP probes need desktop catalog verification. Keep these
-  // settings out of external agent environments and persisted host entries.
-  const probeStdio = async (transport: StdioMcpTransportConfig) => {
-    const packaged = process.env.OPENTV_DESKTOP_APP === '1' && process.env.OPENTV_DESKTOP_PACKAGED === '1';
-    const env = {
-      ...(packaged && { OPENTV_DESKTOP_APP: '1', OPENTV_DESKTOP_PACKAGED: '1' }),
-      ...(process.env.OPENTV_SKILLS_SOURCE && { OPENTV_SKILLS_SOURCE: process.env.OPENTV_SKILLS_SOURCE }),
-      ...transport.env,
-    };
-    return (await import('./mcp/doctor.ts')).checkStdioMcpTransport({ ...transport, env }, {
-      hostedSkillsCatalogEnabled: config().featureFlags.hostedSkillsCatalogEnabled,
-    });
-  };
-
-  api.post('/mcp/check', async (c) => {
-    const origin = mcpToken ? currentBaseUrl : resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const body = (await c.req.json().catch(() => ({}))) as {
-      mode?: 'both' | 'http' | 'stdio';
-      endpoint?: string;
-    };
-    const mode = body.mode ?? 'both';
-    if (mode !== 'both' && mode !== 'http' && mode !== 'stdio') {
-      return c.json({ error: 'Invalid mode; expected both, http, or stdio' }, 400);
-    }
-    const defaultEndpoint = `${origin.replace(/\/+$/, '')}/mcp`;
-    const endpoint = body.endpoint?.trim()
-      ? validateLoopbackMcpEndpoint(body.endpoint.trim())
-      : defaultEndpoint;
-    const nodeRuntime = resolveExternalNodeRuntime();
-    const [httpCheck, stdioCheck] = await observeConnection(tracker, c.req.raw, 'mcp_check', () => Promise.all([
-      mode === 'stdio' ? Promise.resolve(null) : import('./mcp/doctor.ts').then(({ checkHttpMcpEndpoint }) => checkHttpMcpEndpoint(endpoint, { session: session() })),
-      mode === 'http'
-        ? Promise.resolve(null)
-        : probeStdio({
-            type: 'stdio',
-            command: nodeRuntime.command,
-            args: mcpArgs(),
-            cwd: REPO_ROOT,
-            env: {
-              ...(nodeRuntime.env ?? {}),
-              OPENTV_PROJECTS_DIR: store.projectsRoot,
-              ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
-            },
-          }),
-    ]), checks => checks.every(check => !check || check.ok));
-    const ok = (httpCheck ? httpCheck.ok : true) && (stdioCheck ? stdioCheck.ok : true);
-    return c.json({ ok, endpoint, http: httpCheck, stdio: stdioCheck, checkedAt: new Date().toISOString() });
-  });
-
-  api.post('/mcp/setup', async (c) => {
-    const origin = mcpToken ? currentBaseUrl : resolveRequestOrigin(c.req.raw, currentBaseUrl);
-    const body = (await c.req.json().catch(() => ({}))) as {
-      host?: string;
-      transport?: 'stdio' | 'http';
-      installSkills?: boolean;
-      dryRun?: boolean;
-      force?: boolean;
-      launcherOnly?: boolean;
-      verify?: boolean;
-    };
-    if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
-    }
-    if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
-      return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
-    }
-    await startupMcpReady;
-    const host = body.host;
-    const setup = async () => {
-      const result = await setupMcpHost({
-        session: session(),
-        host,
-        transport: body.transport ?? 'stdio',
-        endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
-        repoRoot: REPO_ROOT,
-        projectsDir: store.projectsRoot,
-        installSkills: body.installSkills ?? true,
-        dryRun: body.dryRun ?? false,
-        force: body.force ?? false,
-        launcherOnly: body.launcherOnly ?? false,
-      });
-      let verification = null;
-      if (body.verify !== false && !result.dryRun) {
-        verification =
-          result.transport === 'http'
-            ? await import('./mcp/doctor.ts').then(({ checkHttpMcpEndpoint }) => checkHttpMcpEndpoint(result.endpoint, { session: session() }))
-            : await probeStdio(result.transportConfig as any);
-      }
-      if (!result.dryRun && !body.launcherOnly && verification?.ok !== false) {
-        failedMcpHosts = failedMcpHosts.filter(host => host !== result.host);
-      }
-      return { setup: result, verification };
-    };
-    return c.json(await observeConnection(tracker, c.req.raw, body.dryRun ? undefined : 'mcp_setup', setup,
-      result => result.setup.ok && (result.verification?.ok ?? true)));
-  });
-
-  api.post('/mcp/uninstall', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      host?: string;
-      removeSkills?: boolean;
-      force?: boolean;
-    };
-    if (!body.host || typeof body.host !== 'string') {
-      return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
-    }
-    await startupMcpReady;
-    const uninstall = await uninstallMcpHost({
-      host: body.host,
-      repoRoot: REPO_ROOT,
-      removeSkills: body.removeSkills ?? true,
-      force: body.force ?? false,
-    });
-    failedMcpHosts = failedMcpHosts.filter(host => host !== uninstall.host);
-    newMcpHosts = newMcpHosts.filter(host => host !== uninstall.host);
-    return c.json({ ok: true, uninstall });
-  });
-
-  api.post('/mcp/cleanup', async (c) => {
-    if (process.env.OPENTV_DESKTOP_APP !== '1' || (await c.req.json<{ confirm?: boolean }>().catch(() => null))?.confirm !== true) {
-      return c.json({ error: 'Desktop cleanup confirmation required.' }, 403);
-    }
-    await startupMcpReady;
-    const result = await cleanupLocalIntegrations();
-    failedMcpHosts = result.failedHosts;
-    newMcpHosts = [];
-    return c.json(result);
-  });
-
-  api.post('/mcp/sync', async (c) => {
-    await startupMcpReady;
-    const sync = await observeConnection(tracker, c.req.raw, 'mcp_sync', () => syncInstalledMcpHosts(mcpHostOptions()), result => result.failedHosts?.length ? false : result.synced || undefined);
-    failedMcpHosts = sync.failedHosts ?? [];
-    return c.json({ ok: true, sync });
+  registerMcpIntegrationRoutes(api, {
+    repoRoot: REPO_ROOT, projectsRoot: store.projectsRoot, configPath: options.configPath, env,
+    skillStore, tracker, shouldWriteRuntimeState, mcpToken,
+    getInitialPolicy: () => initialPolicy, getStartupMcpReady: () => startupMcpReady,
+    getCurrentBaseUrl: () => currentBaseUrl,
+    getHostedSkillsCatalogEnabled: () => config().featureFlags.hostedSkillsCatalogEnabled,
+    session, mcpHostOptions,
+    getFailedMcpHosts: () => failedMcpHosts, setFailedMcpHosts: (hosts) => { failedMcpHosts = hosts; },
+    spliceNewMcpHosts: () => newMcpHosts.splice(0),
+    filterNewMcpHosts: (host) => { newMcpHosts = newMcpHosts.filter((h) => h !== host); },
+    clearNewMcpHosts: () => { newMcpHosts = []; },
   });
 
   registerProductCovers(api, webDistDir);
@@ -3367,7 +2838,10 @@ export async function createServer(
 
   const watchCreatedProject = async (projectId: string) => {
     if (options.enableWatcher !== false) {
-      const project = await store.getProject(projectId).catch(() => null);
+      const project = await store.getProject(projectId).catch((err) => {
+        console.warn('[watcher] failed to load newly created project:', classifyDiagnosticError(err).category);
+        return null;
+      });
       if (project) watcher.watchProject(project);
     }
   };
@@ -3393,135 +2867,12 @@ export async function createServer(
   }));
   registerExamplePreviews(app);
 
-  // ==================== STATIC WEB UI & SPA FALLBACK ====================
-
-  let packagedHtml: string | undefined;
-  app.get('*', async (c) => {
-    const reqPath = c.req.path;
-    if (
-      reqPath === standaloneApiPrefix ||
-      reqPath.startsWith(standaloneApiPrefix + '/') ||
-      reqPath === '/mcp' ||
-      reqPath.startsWith('/mcp/')
-    ) {
-      return c.json({ error: 'Not found' }, 404);
-    }
-
-    const safeRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
-    const isStaticAssetRequest =
-      safeRel.startsWith('assets/') && safeRel.length > 'assets/'.length;
-
-    const indexPath = path.join(webDistDir, 'index.html');
-    const hasDist = existsSync(webDistDir);
-
-    const publicOrigin = readPublicOrigin();
-    const hasPublicOrigin = Boolean(publicOrigin && /^https?:\/\//i.test(publicOrigin));
-
-    if (hasDist) {
-      if (safeRel !== 'index.html' && !safeRel.includes('..') && !safeRel.includes('\\')) {
-        const candidate = path.resolve(webDistDir, safeRel);
-        if (candidate.startsWith(webDistDir + path.sep) && existsSync(candidate)) {
-          try {
-            const info = await stat(candidate);
-            if (info.isFile()) {
-              const ext = path.extname(candidate).toLowerCase();
-              const mime = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
-              if (hasPublicOrigin && (safeRel === 'robots.txt' || safeRel === 'sitemap.xml')) {
-                const text = (await readFile(candidate, 'utf8')).replaceAll(
-                  BRAND.websiteUrl,
-                  publicOrigin!,
-                );
-                return new Response(text, {
-                  status: 200,
-                  headers: {
-                    'Content-Type': mime,
-                    'Cache-Control': 'no-cache',
-                  },
-                });
-              }
-              const validator = fileValidator(c.req.raw, info, safeRel.startsWith('assets/')
-                ? 'public, max-age=31536000, immutable' : 'no-cache');
-              if (validator.response) return validator.response;
-              const stream = c.req.method === 'HEAD' ? null
-                : Readable.toWeb(createReadStream(candidate), { strategy: { highWaterMark: 2 } }) as ReadableStream;
-              return new Response(stream, {
-                headers: { ...validator.headers, 'Content-Type': mime, 'Content-Length': String(info.size) },
-              });
-            }
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException | null)?.code;
-            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-              throw err;
-            }
-          }
-        }
-      }
-    }
-
-    if (isStaticAssetRequest) {
-      return c.text('Asset not found', 404, {
-        'Cache-Control': 'no-store',
-      });
-    }
-
-    const noStoreHtmlHeaders = {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': rendererPolicy(''),
-      'Cache-Control': 'no-store, no-cache, must-revalidate',
-    };
-    const escapedDistDir = webDistDir
-      .replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;')
-      .replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;');
-    const missingDistDetail = hasPublicOrigin
-      ? 'Web UI build not found.'
-      : `Web UI build not found at <code>${escapedDistDir}</code>. Run <code>npm run build</code> or <code>npm run dev</code>.`;
-    const missingDistHtml = `<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#0d0d0f;color:#eee"><h2>${BRAND.displayName} Server Running</h2><p>${missingDistDetail}</p></body></html>`;
-
-    if (!hasDist || !existsSync(indexPath)) {
-      return new Response(missingDistHtml, {
-        status: 200,
-        headers: noStoreHtmlHeaders,
-      });
-    }
-
-    let html: string;
-    try {
-      html = packagedHtml ?? await readFile(indexPath, 'utf8');
-      if (process.env.OPENTV_DESKTOP_PACKAGED === '1') packagedHtml = html;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        return new Response(missingDistHtml, {
-          status: 503,
-          headers: {
-            ...noStoreHtmlHeaders,
-            'Retry-After': '1',
-          },
-        });
-      }
-      throw err;
-    }
-    const localStudio = !options.canAccessProject && !hasPublicOrigin && !!localRequestPort(c.req.raw, peerSocket(c));
-    const trackingConfig = tracker.getBrowserRuntimeConfig({ includeDeviceId: localStudio && isDirectLoopback(c.req.raw), request: c.req.raw });
-    const dshEmbed = c.req.query('hostChrome') === '1' && localStudio;
-    noStoreHtmlHeaders['Content-Security-Policy'] = rendererPolicy(
-      html, trackingConfig.tracert?.endpoint, dshEmbed, localStudio ? asrWsUrl : undefined, options.cloud?.extraConnectSrc,
-    );
-    if (hasPublicOrigin) {
-      html = html.replaceAll(BRAND.websiteUrl, publicOrigin!);
-    }
-    const uiPreferencesBootstrap = await providers.getBootstrappedUiPreferences();
-    // Bootstrap the same public snapshot before the first route or promo can mount.
-    if (options.cloud?.cloudModeMarker) html = html.replace('<html ', '<html data-opentv-cloud="1" ');
-    if (runtime || cloudSnapshot || maasOnly) html = html.replace('<html ', `<html data-runtime-config="${encodeURIComponent(JSON.stringify(config()))}" `);
-    html = injectUiPreferencesIntoHtml(markPending(html), uiPreferencesBootstrap);
-    html = injectTrackingRuntimeConfigIntoHtml(injectPrismBootstrapIntoHtml(withApiEnvironment(html), undefined, templateStore.prismCatalog.mode === 'off'), trackingConfig);
-    return new Response(html, {
-      status: 200,
-      headers: noStoreHtmlHeaders,
-    });
+  registerStaticSpaRoutes(app, {
+    webDistDir, isPackagedDesktop: env.OPENTV_DESKTOP_PACKAGED === '1',
+    hasCanAccessProject: Boolean(options.canAccessProject),
+    hasRuntimeConfig: Boolean(runtime || cloudSnapshot || maasOnly),
+    asrWsUrl, cloud: options.cloud, providers, templateStore, tracker,
+    readPublicOrigin, isDirectLoopback, getConfig: config, markPending,
   });
 
   let closeTask: Promise<void> | undefined;
@@ -3600,7 +2951,10 @@ export async function createServer(
     stopHeap?.();
     const closeWatcher = Promise.all([maintenance.drain(), stopped]).finally(() => watcher.closeAll());
     cancelLocalH3(providers);
-    const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch(() => undefined);
+    const clearState = shouldWriteRuntimeState && clearRuntimeStateIfOwned(process.pid, runtimeStatePath).catch((err) => {
+      console.warn('[shutdown] failed to clear runtime state:', classifyDiagnosticError(err).category);
+      return undefined;
+    });
     const results = await Promise.allSettled([closeWatcher, clearState, cancelPendingLogin(), runtime?.close(), stopLocalModelProcesses(),
       children.close(), remake.close(), jobs.close(stopped), agentRuntime.close(), waitForStartupMcpReady(startupMcpReady)]);
     await providers.drainWrites();
@@ -3654,6 +3008,7 @@ if (entryArg && path.resolve(entryArg) === path.resolve(__filename)) {
   const starting = standaloneProxy.then(() => startServer({ initialProxy, writeRuntimeState: !embedded }));
   const desktopShutdown = desktop
     ? watchDesktopParent(async () => (await starting).close(), () => {
+      // fail-open: startup failure is already handled by starting.catch below
       void starting.then(handle => handle.watcher.refresh(), () => {});
     }) : undefined;
   starting
