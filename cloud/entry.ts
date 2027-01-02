@@ -89,6 +89,7 @@ import {
 } from './routes/billing-endpoints.ts';
 import { handlePublicReviewRoute, handleStudioCloudRoute } from './routes/studio-endpoints.ts';
 import { handleSyncAppsCloudRoute } from './routes/sync-apps-endpoints.ts';
+import { handleCollabCloudRoute } from './routes/collab-endpoints.ts';
 import { handleCloudOpsRoute, handleCloudV1Route } from './routes/enterprise-endpoints.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -498,6 +499,14 @@ export async function createCloudGateway(
     s3, mediaSigningSecret: config.otpPepper,
   };
   const syncAppsDeps = { pool, s3, apiPrefix: API, trustedOrigins, registry };
+  const collabDeps = {
+    pool,
+    apiPrefix: API,
+    trustedOrigins,
+    shutdownSignal: shutdownAbort.signal,
+    trackSse: (sessionId: string, userId: string, ctrl: AbortController) =>
+      trackAbortController(activeSseBySession, activeSseByUser, sessionId, userId, ctrl),
+  };
 
   outerApp.use('*', async (c, next) => {
     const reqId = sanitizeIncomingRequestId(c.req.raw.headers.get('x-request-id')) ?? randomUUID();
@@ -628,6 +637,7 @@ export async function createCloudGateway(
       if (decision.handler === 'cloud-billing') return handleBillingCloudRoute(c, billingDeps, session, pathname);
       if (decision.handler === 'cloud-studio') return handleStudioCloudRoute(c, studioDeps, session, pathname);
       if (decision.handler === 'cloud-sync' || decision.handler === 'cloud-apps') return handleSyncAppsCloudRoute(c, syncAppsDeps, session, pathname);
+      if (decision.handler === 'cloud-collab') return handleCollabCloudRoute(c, collabDeps, session, pathname);
       if (decision.handler === 'cloud-session') {
         if (pathname.startsWith(`${API}/cloud/workspaces`)) {
           if (c.req.method.toUpperCase() !== 'GET') {

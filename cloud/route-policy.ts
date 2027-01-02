@@ -36,6 +36,7 @@ export type RouteDecision =
         | 'cloud-public'
         | 'cloud-sync'
         | 'cloud-apps'
+        | 'cloud-collab'
         | 'cloud-ops'
         | 'cloud-v1'
         | 'mcp'
@@ -188,6 +189,16 @@ export function evaluateCloudRoute(
     )
   ) {
     return { action: 'allow', handler: 'cloud-apps' };
+  }
+  if (
+    pathname.startsWith(`${API}/`) &&
+    (
+      (/^\/cloud\/collab\/[^/]+\/[^/]+\/(?:state|events)$/.test(pathname.slice(API.length)) && upperMethod === 'GET') ||
+      (/^\/cloud\/collab\/[^/]+\/[^/]+\/ops$/.test(pathname.slice(API.length)) && upperMethod === 'POST') ||
+      (/^\/cloud\/collab\/[^/]+\/[^/]+\/presence$/.test(pathname.slice(API.length)) && (upperMethod === 'POST' || upperMethod === 'DELETE'))
+    )
+  ) {
+    return { action: 'allow', handler: 'cloud-collab' };
   }
   if (pathname === `${API}/cloud/ops/overview` && upperMethod === 'GET') {
     return { action: 'allow', handler: 'cloud-ops' };

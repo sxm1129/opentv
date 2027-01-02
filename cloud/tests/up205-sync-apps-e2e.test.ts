@@ -158,7 +158,7 @@ async function setupSyncAppsGateway(t: test.TestContext) {
 
 test('Migration 007 is idempotent, creates sync/apps tables and index, and grants DML to opentv', async (t) => {
   const db = await createIsolatedPg(t);
-  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '007_phase2_sync_and_apps.sql');
+  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '008_up301_crdt_collab.sql');
   const rerun = await migrateDatabase(db.bootstrapPool);
   assert.deepEqual(rerun.applied, []);
   assert.ok(rerun.skipped.includes('007_phase2_sync_and_apps.sql'));
