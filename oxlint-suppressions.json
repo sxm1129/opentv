@@ -2749,9 +2749,6 @@
     }
   },
   "web/src/components/workbenches/director3d/sceneBuilder.ts": {
-    "no-constant-condition": {
-      "count": 1
-    },
     "od/no-cjk-literal": {
       "count": 40
     },
@@ -2960,9 +2957,6 @@
   "web/src/utils/nodeVisuals.ts": {
     "od/no-cjk-literal": {
       "count": 5
-    },
-    "od/no-window-bus": {
-      "count": 1
     }
   },
   "web/src/utils/takeSpecs.ts": {

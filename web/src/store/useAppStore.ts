@@ -34,7 +34,7 @@ import { checkBrowserLoginOnce, pollBrowserLogin } from './login-poll';
 declare const __OPENTV_MOUNTED__: boolean;
 const mountedBuild = typeof __OPENTV_MOUNTED__ !== 'undefined' && __OPENTV_MOUNTED__;
 import { readLastAgentSelection, writeLastAgentSelection, type RememberedAgentSelection } from '../utils/agentSelectionMemory';
-import { isCloudAgentDisabled, isCloudViewer } from '../utils/cloudCapabilities';
+import { isCloudAgentDisabled, isCloudViewer } from '../utils/cloudCapabilities'; import { bootstrapCloudAccount } from './cloudSession';
 import { applyCloudStarterDag, defaultNodeLabels } from './starterDag';
 import {
   computeAlignedPositions,
@@ -1804,7 +1804,7 @@ function createAppStore(
       const accountAtStart = ++accountRequest;
       const billingAtStart = billingVersion;
       const settingsVersion = permissionVersion;
-      const account = cloudBoot ? import('./cloudSession').then(m => m.bootstrapCloudAccount(get().preferences)) : Promise.allSettled([accountSnapshot(capabilities)]);
+      const account = cloudBoot ? bootstrapCloudAccount(get().preferences) : Promise.allSettled([accountSnapshot(capabilities)]);
       const local = Promise.allSettled([api.getHealth(), api.getSettings(), api.listProviders()]).then(([healthR, settingsR, providersR]) => {
         set((state) => {
           const nextSettings = settingsR.status === 'fulfilled' ? settingsSnapshot(settingsR.value, settingsVersion) : state.userSettings;
@@ -3814,7 +3814,7 @@ function createAppStore(
     if (signal.aborted) return null;
     const version = ++accountRequest;
     const summary = billingVersion;
-    const result = !mountedBuild && isCloudDomMarker() ? ((await import('./cloudSession').then(m => m.bootstrapCloudAccount(get().preferences, () => version === accountRequest && !signal.aborted)))[0]?.value ?? { ok: false as const }) : await accountSnapshot(capabilities, refresh);
+    const result = !mountedBuild && isCloudDomMarker() ? ((await bootstrapCloudAccount(get().preferences, () => version === accountRequest && !signal.aborted))[0]?.value ?? { ok: false as const }) : await accountSnapshot(capabilities, refresh);
     if (version !== accountRequest) return get().accountStatus;
     if (!result.ok) return null;
     const { accountStatus, billing } = result.data;

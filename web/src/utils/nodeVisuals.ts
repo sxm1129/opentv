@@ -1,4 +1,4 @@
-import { useAppStore } from '@/store/useAppStore';
+import { createAppEventChannel } from '@/utils/appEvents';
 import type { CanvasNodeData, ModelDescriptor } from '@shared/types';
 
 export {
@@ -18,8 +18,10 @@ export interface MediaPreviewPayload {
   reviewCaptions?: boolean;
 }
 
+export const mediaPreviewEvents = createAppEventChannel<MediaPreviewPayload>();
+
 export function openMediaLightbox(payload: MediaPreviewPayload): void {
-  useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent<MediaPreviewPayload>('opentv:preview-media', { detail: payload }));
+  mediaPreviewEvents.emit(payload);
 }
 
 // Preserve saved node labels and prompt references in existing template projects.

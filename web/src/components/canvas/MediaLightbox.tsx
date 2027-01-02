@@ -8,7 +8,7 @@ import { getHost, mediaSave } from '@/host';
 import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useI18n } from '@/store/useI18n';
-import type { MediaPreviewPayload } from '@/utils/nodeVisuals';
+import { mediaPreviewEvents, type MediaPreviewPayload } from '@/utils/nodeVisuals';
 
 export const MediaLightbox: React.FC = () => {
   const t = useI18n();
@@ -16,15 +16,11 @@ export const MediaLightbox: React.FC = () => {
   const [payload, setPayload] = useState<MediaPreviewPayload | null>(null);
 
   useEffect(() => {
-    const onPreview = (ev: Event) => {
-      const detail = (ev as CustomEvent<MediaPreviewPayload>).detail;
+    return mediaPreviewEvents.subscribe((detail) => {
       if (detail?.url) {
         setPayload(detail);
       }
-    };
-    const { uiEvents } = useAppStore.getState();
-    uiEvents.addEventListener('opentv:preview-media', onPreview);
-    return () => uiEvents.removeEventListener('opentv:preview-media', onPreview);
+    });
   }, []);
 
   useEffect(() => {

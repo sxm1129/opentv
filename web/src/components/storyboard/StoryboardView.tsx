@@ -224,7 +224,7 @@ export const StoryboardView: React.FC = () => {
     switchView('canvas');
     if (activeProjectId) {
       window.setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('opentv:focus-node', { detail: { nodeId } }));
+        useAppStore.getState().uiEvents.dispatchEvent(new CustomEvent('opentv:focus-node', { detail: { nodeId } }));
       }, 120);
     }
   };

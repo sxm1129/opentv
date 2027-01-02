@@ -29,7 +29,12 @@
       }
     },
     {
-      "files": ["desktop/src/sidecar.ts", "server/providers/h3-tela.ts", "server/providers/safe-download.ts"],
+      "files": [
+        "desktop/src/sidecar.ts",
+        "server/providers/h3-tela.ts",
+        "server/providers/safe-download.ts",
+        ".github/scripts/contributor-avatars.ts"
+      ],
       "rules": {
         "od/no-raw-fetch": "off"
       }

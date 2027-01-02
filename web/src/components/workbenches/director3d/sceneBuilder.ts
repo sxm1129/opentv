@@ -567,7 +567,7 @@ export function buildSceneFromPrompt(
         color: '#475569',
       },
     );
-  } else if (isInterior || true) {
+  } else {
     lightingPreset = 'studio';
     suggestedScultaPresetId = isInterior ? 'interior-stage-room' : 'hero-prop-pedestal';
     props.push(
