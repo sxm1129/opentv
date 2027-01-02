@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import childProcess, { execFile, type SpawnOptions } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +26,7 @@ import {
   installManagedCliShim,
   shouldSyncCliShimOnStartup,
 } from '../server/mcp/cli-shim.ts';
-import { symlink } from 'node:fs/promises';
+const payloadData = <T>(res: { payload?: Record<string, unknown> }): T => { const data = res.payload?.data; assert.ok(data && typeof data === 'object'); return data as T; };
 import { writeRuntimeState } from '../server/mcp/runtime-state.ts';
 import { clearOpenDesignCaches } from '../server/providers/opendesign.ts';
 
@@ -274,7 +274,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
     // 6. Canvas summary view is compact and accurate
     const summaryRes = await run(['canvas', 'get', '--summary'], { cwd: nestedDir });
     assert.equal(summaryRes.exitCode, CLI_EXIT.OK);
-    const summaryCanvas = (summaryRes.payload?.data as { canvas: { nodeCount: number; edgeCount: number; nodes: unknown[] } }).canvas;
+    const summaryCanvas = payloadData<{ canvas: { nodeCount: number; edgeCount: number; nodes: unknown[] } }>(summaryRes).canvas;
     assert.equal(summaryCanvas.nodeCount, 3);
     assert.equal(summaryCanvas.edgeCount, 2);
     assert.equal(summaryCanvas.nodes.length, 3);
@@ -282,7 +282,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
     // 7. Node add, update, edge connect/disconnect, delete
     const addedNode = await run(['node', 'add', '--type', 'text', '--label', 'Extra Note', '--prompt', 'Hello']);
     assert.equal(addedNode.exitCode, CLI_EXIT.OK);
-    const extraNodeId = (addedNode.payload?.data as { node: { id: string } }).node.id;
+    const extraNodeId = payloadData<{ node: { id: string } }>(addedNode).node.id;
 
     const updatedNode = await run(['node', 'update', extraNodeId, '--prompt', 'Updated Hello', '--x', '120', '--y', '240']);
     assert.equal(updatedNode.exitCode, CLI_EXIT.OK);
@@ -310,29 +310,29 @@ describe('OpenDesign TV CLI (opentv)', () => {
 
     const impRes = await run(['project', 'import', exportPath, '--name', 'Imported Drama']);
     assert.equal(impRes.exitCode, CLI_EXIT.OK);
-    assert.equal((impRes.payload?.data as { project: { name: string } }).project.name, 'Imported Drama');
+    assert.equal(payloadData<{ project: { name: string } }>(impRes).project.name, 'Imported Drama');
 
     // 10. Universal tool escape hatch & --schema introspection
     const toolList = await run(['tool', 'list', '--query', 'doctor']);
     assert.equal(toolList.exitCode, CLI_EXIT.OK);
-    assert.ok(((toolList.payload?.data as { total: number }).total) >= 1);
+    assert.ok(payloadData<{ total: number }>(toolList).total >= 1);
 
     const toolSchema = await run(['tool', 'schema', 'opentv_batch_build_workflow']);
     assert.equal(toolSchema.exitCode, CLI_EXIT.OK);
-    assert.equal((toolSchema.payload?.data as { name: string }).name, 'opentv_batch_build_workflow');
+    assert.equal(payloadData<{ name: string }>(toolSchema).name, 'opentv_batch_build_workflow');
 
     const cmdSchema = await run(['workflow', 'build', '--schema']);
     assert.equal(cmdSchema.exitCode, CLI_EXIT.OK);
-    assert.equal((cmdSchema.payload?.data as { tool: string }).tool, 'opentv_batch_build_workflow');
+    assert.equal(payloadData<{ tool: string }>(cmdSchema).tool, 'opentv_batch_build_workflow');
 
     const rawCall = await run(['tool', 'call', 'opentv_list_projects', '--json', '{"limit":5}']);
     assert.equal(rawCall.exitCode, CLI_EXIT.OK);
-    assert.ok(Array.isArray((rawCall.payload?.data as { projects: unknown[] }).projects));
+    assert.ok(Array.isArray(payloadData<{ projects: unknown[] }>(rawCall).projects));
 
     // 11. project unuse removes .opentv.json
     const unuseRes = await run(['project', 'unuse']);
     assert.equal(unuseRes.exitCode, CLI_EXIT.OK);
-    assert.equal((unuseRes.payload?.data as { removed: boolean }).removed, true);
+    assert.equal(payloadData<{ removed: boolean }>(unuseRes).removed, true);
     assert.equal(existsSync(path.join(workDir, PROJECT_BINDING_FILENAME)), false);
   });
 
@@ -591,10 +591,10 @@ describe('OpenDesign TV CLI (opentv)', () => {
       { cwd: workDir, env: process.env },
     );
     assert.equal(dryVid.exitCode, CLI_EXIT.OK);
-    assert.equal((dryVid.payload?.data as { dryRun: boolean; mode?: string }).dryRun, true);
-    assert.equal((dryVid.payload?.data as { mode?: string }).mode, 'first_last_frame');
+    assert.equal(payloadData<{ dryRun: boolean; mode?: string }>(dryVid).dryRun, true);
+    assert.equal(payloadData<{ mode?: string }>(dryVid).mode, 'first_last_frame');
     const listedAfterDry = await runCli(['project', 'list'], { cwd: workDir, env: process.env });
-    assert.equal(((listedAfterDry.payload?.data as { projects: unknown[] }).projects).length, 0);
+    assert.equal(payloadData<{ projects: unknown[] }>(listedAfterDry).projects.length, 0);
 
     // 3. One-liner `opentv image` creates Quick Studio, generates PNG, copies to --out
     const outPng = path.join(workDir, 'hero.png');
@@ -643,7 +643,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       { cwd: workDir, env: process.env },
     );
     assert.equal(audRes.exitCode, CLI_EXIT.OK, audRes.stdout + audRes.stderr);
-    assert.equal((audRes.payload?.data as { projectId: string }).projectId, imgData.projectId);
+    assert.equal(payloadData<{ projectId: string }>(audRes).projectId, imgData.projectId);
     assert.equal(existsSync(outMp3), true);
     assert.equal(audioRequests[0].voice, 'bp2');
 
@@ -687,7 +687,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       { cwd: workDir, env: process.env },
     );
     assert.equal(httpDryRun.exitCode, CLI_EXIT.OK, httpDryRun.stdout + httpDryRun.stderr);
-    assert.equal((httpDryRun.payload?.data as { dryRun: boolean }).dryRun, true);
+    assert.equal(payloadData<{ dryRun: boolean }>(httpDryRun).dryRun, true);
 
     // 5c. Local-mode `opentv login --no-wait` fails fast with LOGIN_WAIT_REQUIRED
     const noWaitLocalLogin = await runCli(['login', '--no-wait', '--local'], { cwd: workDir, env: process.env });
@@ -708,7 +708,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       env: process.env,
     });
     assert.equal(openRes.exitCode, CLI_EXIT.OK);
-    assert.equal((openRes.payload?.data as { mode: string }).mode, 'in-place-sse');
+    assert.equal(payloadData<{ mode: string }>(openRes).mode, 'in-place-sse');
     assert.deepEqual(receivedOpenEvent, { projectId: imgData.projectId, canvasId: imgData.canvasId });
 
     // 7. DSH host returns dsh-panel mode without external browser pop
@@ -717,7 +717,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       env: { ...process.env, OPENTV_HOST: 'dsh' },
     });
     assert.equal(dshRes.exitCode, CLI_EXIT.OK);
-    assert.equal((dshRes.payload?.data as { mode: string }).mode, 'dsh-panel');
+    assert.equal(payloadData<{ mode: string }>(dshRes).mode, 'dsh-panel');
   });
 
   it('stages CLI-referenced local media outside default allowlisted roots for asset import and media inspect', async (t) => {
@@ -1024,7 +1024,7 @@ describe('OpenDesign TV CLI (opentv)', () => {
       configPath: path.join(tmpRoot, 'config.json'),
     });
     assert.equal(statusRes.exitCode, CLI_EXIT.OK);
-    const statusClient = (statusRes.payload?.data as { client?: { latestVersion: string; updateAvailable: boolean; cached: boolean } }).client;
+    const statusClient = payloadData<{ client?: { latestVersion: string; updateAvailable: boolean; cached: boolean } }>(statusRes).client;
     assert.equal(statusClient?.latestVersion, '9.9.9');
     assert.equal(statusClient?.updateAvailable, true);
     assert.equal(statusClient?.cached, true);

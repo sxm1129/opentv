@@ -294,7 +294,7 @@ test('single-project MCP cannot leave a new unregistered project through creatio
     const result = await callOpenTvMcpTool(name, args, deps);
     assert.equal(result.isError, true);
     assert.deepEqual(await readdir(store.projectsRoot), [project.id]);
-    const { projectScope, ...hosted } = deps;
+    const { projectScope: _projectScope, ...hosted } = deps;
     const success = await callOpenTvMcpTool(name, args, hosted);
     assert.ok(success.structuredContent?.project);
     await store.deleteProject((success.structuredContent.project as { id: string }).id);

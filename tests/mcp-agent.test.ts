@@ -13,7 +13,6 @@ import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts'
 import {
   createWorkflowProviderAdapter,
   MissingProviderCredentialsError,
-  ModelUnavailableError,
   NoAccountModelError,
   ProviderService,
 } from '../server/providers/store.ts';

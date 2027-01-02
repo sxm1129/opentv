@@ -557,7 +557,6 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
     let currentTime = 5_000_000;
     let calls = 0;
     let reloadCount = 0;
-    const Dummy = () => null;
 
     const LazyDummy = lazyWithRetry(
       async () => {
@@ -620,7 +619,6 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
     let currentTime = 9_000_000;
     let calls = 0;
     let reloadCount = 0;
-    const Dummy = () => null;
     storage.setItem(
       CHUNK_RELOAD_STORAGE_KEY,
       JSON.stringify({ path: '/settings', timestamp: currentTime }),

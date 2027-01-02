@@ -132,7 +132,7 @@ test('same-camera text takes use the prior observed ending and localize review i
   assert.equal(f.videos[1].videoPath, undefined);
   assert.equal(f.videos[1].firstFramePath, undefined);
   assert.deepEqual(canvas.edges, f.graph.edges);
-  assert.ok(f.reviews.every(r => /^data:video\/mp4;base64,/.test(r.video)));
+  assert.ok(f.reviews.every(r => r.video.startsWith('data:video/mp4;base64,')));
   assert.notEqual(f.reviews[0].video, f.reviews[1].video);
   assert.ok(f.reviews[0].duration < 1.4 && f.reviews[1].duration > 2);
   const timeline = JSON.parse(f.reviews[1].brief);

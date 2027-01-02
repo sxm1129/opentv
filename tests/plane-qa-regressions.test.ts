@@ -21,7 +21,6 @@ import {
 import {
   createWorkflowProviderAdapter,
   MissingProviderCredentialsError,
-  ModelUnavailableError,
   NoAccountModelError,
   ProviderService,
 } from '../server/providers/store.ts';

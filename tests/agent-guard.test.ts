@@ -559,8 +559,8 @@ test('OPEND-7249: external Studio MCP turns reuse videos and honor an explicit v
     assert.ok(turn);
     for (let i = 0; i < 3; i++) {
       const result = await mcp(turn, 'run_node', { nodeId: 'clip' });
-      assert.ok(!result.isError, String(result.structuredContent?.error));
-      jobs.push((result.structuredContent?.job as { id: string }).id);
+      assert.ok(!result.isError && result.structuredContent, String(result.structuredContent?.error));
+      jobs.push((result.structuredContent.job as { id: string }).id);
     }
   });
   for (const content of ['Generate one version', 'Generate two versions']) {
