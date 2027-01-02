@@ -1,0 +1,88 @@
+/* Shared responsive layout rules for ScultaStudio, VideoEditor, CanvasWorkspace, and ReviewPlayer.
+ * Strictly uses --otv-* and --od-* design tokens (zero hardcoded colors).
+ */
+
+.otv-sculta-grid {
+  display: grid;
+  grid-template-columns: minmax(350px, 430px) minmax(0, 1fr);
+  gap: var(--od-space-16);
+  overflow: hidden;
+  padding: var(--od-space-16);
+}
+
+@media (max-width: 780px) {
+  .otv-sculta-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+    overflow-x: hidden;
+    align-content: start;
+    padding: var(--od-space-12);
+    gap: var(--od-space-12);
+  }
+
+  .otv-sculta-grid > * {
+    min-width: 0;
+    overflow-y: visible;
+  }
+}
+
+/* VideoEditorWorkbench responsive collapse */
+.otv-responsive-ve {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+@media (max-width: 1024px) {
+  .otv-responsive-ve .otv-ve-main {
+    grid-template-columns: minmax(176px, 212px) minmax(0, 1fr) minmax(188px, 224px);
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .otv-responsive-ve .otv-ve-header-center {
+    display: none;
+  }
+
+  .otv-responsive-ve .otv-ve-bin,
+  .otv-responsive-ve .otv-ve-right {
+    min-width: 0;
+    overflow: hidden;
+  }
+}
+
+@media (max-width: 780px) {
+  .otv-responsive-ve .otv-ve-main {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+
+  .otv-responsive-ve .otv-ve-bin,
+  .otv-responsive-ve .otv-ve-right {
+    max-height: 240px;
+    border-right: none;
+    border-left: none;
+    border-top: 1px solid var(--otv-border);
+  }
+}
+
+/* CanvasWorkspace responsive rails & floating toolbars */
+.otv-responsive-canvas {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+@media (max-width: 1024px) {
+  .otv-responsive-canvas .otv-multiselect-bar {
+    max-width: calc(100vw - var(--od-space-16));
+    overflow-x: auto;
+  }
+
+  .otv-responsive-canvas .otv-spawn-picker {
+    max-width: calc(100% - var(--od-space-24));
+  }
+
+  .otv-responsive-canvas .otv-minimap {
+    width: 112px;
+    height: 84px;
+  }
+}

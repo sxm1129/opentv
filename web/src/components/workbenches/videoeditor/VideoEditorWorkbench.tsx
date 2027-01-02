@@ -53,6 +53,7 @@ import {
 } from './timelineUtils';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import videoEditorCss from './video-editor.css?inline';
+import responsiveStudioCss from '@/styles/responsive-studio.css?inline';
 
 export interface VideoEditorWorkbenchProps {
   nodeId?: string;
@@ -231,8 +232,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   // Check unique files on open and when sources change, not on every trim or drag.
   useEffect(() => {
-    void checkSources().catch(() => {
-      // Export retries the check and reports connectivity errors.
+    void checkSources().catch(() => { // fail-open: export retries check and reports errors
     });
     return () => sourceCheck.current?.abort();
   }, [checkSources, sourceSignature]);
@@ -260,8 +260,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         try {
           const probe = await api.probeMedia(clip.sourceProjectId || activeProjectId, clip.assetPath);
           if (probe.durationSec > 0) probedDurations.set(key, roundSec(probe.durationSec));
-        } catch {
-          // Leave unknown durations eligible for another probe on reopen.
+        } catch { // fail-open: leave unknown durations eligible for reprobe
         }
       }
       if (cancelled || !probedDurations.size) return;
@@ -558,8 +557,7 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
         if (probe.durationSec > 0) {
           probedDuration = probe.durationSec;
         }
-      } catch {
-        // Fallback cleanly to stored/default duration
+      } catch { // fail-open: fall back to stored or default duration
       }
     }
 
@@ -797,14 +795,10 @@ export const VideoEditorWorkbench: React.FC<VideoEditorWorkbenchProps> = ({ node
 
   return (
     <div
-      ref={setEditorRoot}
-      className="otv-ve-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isZh ? '多轨剪辑工作台' : 'Video Editor Workbench'}
-      data-testid="video-editor-workbench"
+      ref={setEditorRoot} className="otv-ve-overlay otv-responsive-ve" role="dialog" aria-modal="true"
+      aria-label={isZh ? '多轨剪辑工作台' : 'Video Editor Workbench'} data-testid="video-editor-workbench"
     >
-      <LazyStyle id="video-editor" css={videoEditorCss} />
+      <LazyStyle id="video-editor" css={videoEditorCss + responsiveStudioCss} />
       {/* Top Workbench Header */}
       <header
         className="otv-ve-header"

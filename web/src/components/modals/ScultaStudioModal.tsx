@@ -33,6 +33,8 @@ import {
 } from '@/components/canvas/GlbViewport';
 import { SelectDropdown } from '@/components/common/SelectDropdown';
 import { useAppStore } from '@/store/useAppStore';
+import { LazyStyle } from '@/components/common/LazyStyle';
+import responsiveStudioCss from '@/styles/responsive-studio.css?inline';
 import { trackUiClick } from '@/tracking/tracert';
 
 export interface ScultaStudioModalProps {
@@ -121,8 +123,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
     void (async () => {
       try {
         const [st, presetList] = await Promise.all([
-          api.getScultaStatus().catch(() => null),
-          api.listScultaPresets().catch(() => []),
+          api.getScultaStatus().catch(() => null), // fail-open: status badge reflects unavailable
+          api.listScultaPresets().catch(() => []), // fail-open: preset list degrades to empty
         ]);
         if (cancelled) return;
         if (st) setStatus(st);
@@ -134,8 +136,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
           setUnit(first.unit ?? 'm');
           setCode(first.code);
         }
-      } catch {
-        // Ignore initial load errors; status badge will reflect state
+      } catch { // fail-open: status badge reflects initial load error
       }
     })();
 
@@ -486,16 +487,8 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
         </div>
 
         {/* 2-Column Studio Body */}
-        <div
-          className="otv-modal-body"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(350px, 430px) minmax(0, 1fr)',
-            gap: 'var(--od-space-16)',
-            overflow: 'hidden',
-            padding: 'var(--od-space-16)',
-          }}
-        >
+        <LazyStyle id="responsive-studio" css={responsiveStudioCss} />
+        <div className="otv-modal-body otv-sculta-grid">
           {/* Left Column: Presets + Sculta-Pipe Editor + Build Controls */}
           <div
             style={{

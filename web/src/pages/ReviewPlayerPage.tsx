@@ -8,6 +8,7 @@ import RiErrorWarningLine from 'open-design-ui/icons/error-warning-line';
 import RiLockPasswordLine from 'open-design-ui/icons/lock-password-line';
 import RiPlayLine from 'open-design-ui/icons/play-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
+import RiSparkling2Line from 'open-design-ui/icons/sparkling-2-line';
 import RiTimeLine from 'open-design-ui/icons/time-line';
 import { Alert } from 'open-design-ui/alert';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
@@ -23,6 +24,7 @@ import {
   type ReviewComment,
 } from '../api/cloud-studio';
 import { LazyStyle } from '../components/common/LazyStyle';
+import { getCollabStudioCopy } from '../i18n/collab-studio';
 import { getReviewStudioCopy } from '../i18n/review-studio';
 import { useAppStore } from '../store/useAppStore';
 
@@ -84,7 +86,44 @@ const REVIEW_PLAYER_CSS = `
   .otv-review-main { grid-template-columns: 1fr; }
   .otv-review-sidebar { max-height: none; }
 }
+.otv-review-companion-tabs {
+  display: none; gap: var(--od-space-6); padding: var(--od-space-8) var(--od-space-16) 0;
+  border-bottom: 1px solid var(--otv-border-subtle); background: var(--otv-surface-1);
+}
+.otv-review-companion-tab {
+  flex: 1 1 0; justify-content: center; border-bottom: 2px solid transparent;
+  border-radius: var(--otv-radius-xs) var(--otv-radius-xs) 0 0;
+}
+.otv-review-companion-tab.is-active { border-bottom-color: var(--otv-accent); color: var(--otv-text-1); }
+.otv-review-details-card, .otv-review-storyboard-strip {
+  display: flex; flex-direction: column; gap: var(--od-space-10); padding: var(--od-space-14);
+  border-radius: var(--otv-radius-md); background: var(--otv-surface-1); border: 1px solid var(--otv-border-subtle);
+}
+.otv-review-storyboard-strip { gap: var(--od-space-6); padding: var(--od-space-10) var(--od-space-12); }
+.otv-review-details-meta, .otv-review-details-actions, .otv-review-storyboard-chips {
+  display: flex; flex-wrap: wrap; gap: var(--od-space-8);
+}
+.otv-review-storyboard-chips { gap: var(--od-space-6); }
+@media (max-width: 1024px) {
+  .otv-review-companion-tabs { display: flex; }
+  .otv-review-page .otv-review-main { grid-template-columns: minmax(0, 1fr); padding: var(--od-space-12) var(--od-space-16); }
+  .otv-review-page .otv-review-sidebar { max-height: none; }
+  .otv-review-page[data-active-tab='playback'] .otv-review-sidebar,
+  .otv-review-page[data-active-tab='playback'] .otv-review-details-card,
+  .otv-review-page[data-active-tab='annotations'] .otv-review-stage,
+  .otv-review-page[data-active-tab='details'] .otv-review-sidebar,
+  .otv-review-page[data-active-tab='details'] .otv-review-video-wrap,
+  .otv-review-page[data-active-tab='details'] .otv-review-bar,
+  .otv-review-page[data-active-tab='details'] .otv-review-storyboard-strip { display: none; }
+}
+@media (max-width: 768px) {
+  .otv-review-page .otv-review-header { padding: var(--od-space-10) var(--od-space-12); gap: var(--od-space-8); }
+  .otv-review-companion-tabs { padding: var(--od-space-6) var(--od-space-12) 0; }
+  .otv-review-page .otv-review-main { padding: var(--od-space-10) var(--od-space-12); gap: var(--od-space-12); }
+}
 `;
+
+export type ReviewCompanionTab = 'playback' | 'annotations' | 'details';
 
 export interface ReviewPlayerViewProps {
   token: string;
@@ -92,6 +131,7 @@ export interface ReviewPlayerViewProps {
   initialPasswordRequired?: boolean;
   initialNotFound?: boolean;
   initialTimecodeMs?: number;
+  initialTab?: ReviewCompanionTab;
 }
 
 export function ReviewPlayerView({
@@ -100,10 +140,13 @@ export function ReviewPlayerView({
   initialPasswordRequired = false,
   initialNotFound = false,
   initialTimecodeMs = 0,
+  initialTab = 'playback',
 }: ReviewPlayerViewProps) {
   const locale = useAppStore((s) => s.locale);
   const copy = getReviewStudioCopy(locale).reviewPlayer;
+  const companion = getCollabStudioCopy(locale).reviewCompanion;
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [activeTab, setActiveTab] = useState<ReviewCompanionTab>(initialTab);
 
   const [detail, setDetail] = useState<PublicReviewDetail | null>(initialDetail);
   const [loading, setLoading] = useState(!initialDetail && !initialPasswordRequired && !initialNotFound);
@@ -225,7 +268,7 @@ export function ReviewPlayerView({
         : 'otv-review-pill';
 
   return (
-    <main className="otv-review-page" data-testid="review-player-page">
+    <main className="otv-review-page" data-testid="review-player-page" data-active-tab={activeTab}>
       <LazyStyle id="review-player-page" css={REVIEW_PLAYER_CSS} />
       <header className="otv-review-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--od-space-12)', flexWrap: 'wrap' }}>
@@ -319,7 +362,55 @@ export function ReviewPlayerView({
       )}
 
       {!loading && !notFound && !passwordRequired && detail && (
-        <div className="otv-review-main">
+        <>
+          <nav
+            className="otv-review-companion-tabs"
+            role="tablist"
+            aria-label={companion.tabsAriaLabel}
+            data-testid="review-companion-tabs"
+          >
+            <Button
+              type="button"
+              role="tab"
+              size="sm"
+              variant="ghost"
+              aria-selected={activeTab === 'playback'}
+              className={`otv-review-companion-tab ${activeTab === 'playback' ? 'is-active' : ''}`}
+              icon={<RiPlayLine size={14} aria-hidden="true" />}
+              data-testid="review-tab-playback"
+              onClick={() => setActiveTab('playback')}
+            >
+              {companion.playbackTab}
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              size="sm"
+              variant="ghost"
+              aria-selected={activeTab === 'annotations'}
+              className={`otv-review-companion-tab ${activeTab === 'annotations' ? 'is-active' : ''}`}
+              icon={<RiChat3Line size={14} aria-hidden="true" />}
+              data-testid="review-tab-annotations"
+              onClick={() => setActiveTab('annotations')}
+            >
+              {companion.annotationsTab} ({detail.comments.length})
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              size="sm"
+              variant="ghost"
+              aria-selected={activeTab === 'details'}
+              className={`otv-review-companion-tab ${activeTab === 'details' ? 'is-active' : ''}`}
+              icon={<RiSparkling2Line size={14} aria-hidden="true" />}
+              data-testid="review-tab-details"
+              onClick={() => setActiveTab('details')}
+            >
+              {companion.detailsTab}
+            </Button>
+          </nav>
+
+          <div className="otv-review-main">
           <section className="otv-review-stage">
             {error && <Alert variant="error" compact>{error}</Alert>}
             {notice && <Alert variant="success" compact>{notice}</Alert>}
@@ -406,6 +497,74 @@ export function ReviewPlayerView({
                 )}
               </div>
             </div>
+
+            <section className="otv-review-storyboard-strip" data-testid="review-storyboard-strip" aria-label={companion.storyboardHeading}>
+              <div className="otv-review-comment-head">
+                <span className="otv-review-label" style={{ color: 'var(--otv-text-1)' }}>{companion.storyboardHeading}</span>
+                <span className="otv-review-label">{companion.timelineSummary}: {currentTimecode}</span>
+              </div>
+              {detail.comments.length === 0 ? (
+                <p className="otv-review-comment-body">{companion.storyboardHint}</p>
+              ) : (
+                <div className="otv-review-storyboard-chips">
+                  {detail.comments.map((comment) => {
+                    const tc = formatReviewTimecode(comment.timecodeMs);
+                    return (
+                      <Button
+                        key={`marker-${String(comment.id)}`}
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        aria-label={copy.seekLabel(tc)}
+                        onClick={() => handleSeek(comment)}
+                      >
+                        {tc}
+                      </Button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="otv-review-details-card" data-testid="review-details-card" aria-label={companion.remixHeading}>
+              <div className="otv-review-comment-head">
+                <span className="otv-review-label" style={{ color: 'var(--otv-text-1)' }}>
+                  {companion.remixHeading}
+                </span>
+                <span className="otv-review-pill">
+                  {companion.commentsCountLabel(detail.comments.length)}
+                </span>
+              </div>
+              <p className="otv-review-comment-body">{companion.remixDescription}</p>
+              <div className="otv-review-details-meta">
+                <span className="otv-review-pill">
+                  {companion.statusSummaryLabel}: {copy.statusLabels[detail.review.status]}
+                </span>
+                <span className="otv-review-pill">
+                  {detail.review.allowDownload ? companion.downloadReadyLabel : companion.downloadDisabledLabel}
+                </span>
+                <span className="otv-review-pill">
+                  {companion.expiresLabel}: {detail.review.expiresAt ? detail.review.expiresAt.slice(0, 10) : companion.noExpiryLabel}
+                </span>
+              </div>
+              <div className="otv-review-details-actions">
+                <a
+                  href="/apps"
+                  className={buttonClasses('primary', buttonSizes.sm)}
+                  data-testid="review-remix-apps-link"
+                >
+                  <RiSparkling2Line size={14} aria-hidden="true" />
+                  <span>{companion.remixCta}</span>
+                </a>
+                <a
+                  href="/"
+                  className={buttonClasses('secondary', buttonSizes.sm)}
+                  data-testid="review-open-studio-link"
+                >
+                  <span>{companion.openStudioCta}</span>
+                </a>
+              </div>
+            </section>
           </section>
 
           <aside className="otv-review-sidebar" aria-label={copy.commentsTitle}>
@@ -486,6 +645,7 @@ export function ReviewPlayerView({
             </div>
           </aside>
         </div>
+        </>
       )}
     </main>
   );

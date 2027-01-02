@@ -1,5 +1,5 @@
 import { useScopedTimeout } from '../common/useScopedTimeout';
-import { useIsCloudViewer } from '../../utils/cloudCapabilities';
+import { useIsCloudViewer } from '../../utils/cloudCapabilities'; import { useCloudSession } from '../../store/cloudSession';
 import { useI18n } from '../../store/useI18n';
 import { EmptyCanvasOverlay } from './EmptyCanvasOverlay';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -74,7 +74,7 @@ import type {
   MaterialPreset,
   NodeType,
 } from '@shared/types';
-import { api } from '@/api/client'; import { apiFetch } from '@/api/transport';
+import { api } from '@/api/client'; import { apiFetch, isCloudDomMarker } from '@/api/transport';
 import { navigateApp } from '@/router/navigation';
 import { buildWorkspacePath } from '@/router/paths';
 import { confirmCanvasLeave, isCanvasDraftChecking, previewDefaultNodeAspectRatio, useAppStore } from '@/store/useAppStore';
@@ -125,7 +125,8 @@ import { TextNode } from './nodes/TextNode';
 import { VideoNode } from './nodes/VideoNode';
 import { LazyStyle } from '../common/LazyStyle';
 import canvasEnhancementsCss from './canvas-enhancements.css?inline';
-import dockSemanticsCss from './dock-semantics.css?inline';
+import dockSemanticsCss from './dock-semantics.css?inline'; import responsiveStudioCss from '@/styles/responsive-studio.css?inline';
+const CollabPresenceBar = React.lazy(() => import('./CollabPresenceBar'));
 
 const NODE_TYPES: NodeTypes = {
   text: TextNode,
@@ -229,7 +230,7 @@ function getPointerClientCoords(ev: MouseEvent | TouchEvent): { clientX: number;
 
 const CanvasInner: React.FC = () => {
   const t = useI18n();
-  const isViewer = useIsCloudViewer();
+  const isViewer = useIsCloudViewer(); const cloudMode = useCloudSession((s) => s.session?.cloudMode === true);
   const locale = useAppStore((s) => s.locale);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
@@ -1262,8 +1263,7 @@ const CanvasInner: React.FC = () => {
               rawText = await resp.text();
             }
           }
-        } catch {
-          // Fall back to asset prompt metadata
+        } catch { // fail-open: fall back to asset prompt metadata
         }
         const textData = buildTextNodeDataFromContent(rawText, asset.name);
         addNode(textData.nodeType, {
@@ -1358,8 +1358,7 @@ const CanvasInner: React.FC = () => {
         try {
           const parsed = JSON.parse(rawAsset) as AssetItem;
           void spawnDroppedInternalAsset(parsed, flowPos, targetNodeId);
-        } catch {
-          // Ignore malformed drag payload
+        } catch { // fail-open: ignore malformed asset drag payload
         }
         return;
       }
@@ -1385,8 +1384,7 @@ const CanvasInner: React.FC = () => {
               presets: addNodeStylePreset(undefined, preset.category, preset.id).presets,
             },
           });
-        } catch {
-          // Ignore malformed preset payload
+        } catch { // fail-open: ignore malformed preset drag payload
         }
         return;
       }
@@ -2041,17 +2039,11 @@ const CanvasInner: React.FC = () => {
       <RunReviewDialog />
       <LazyStyle id="react-flow" css={reactFlowCss} />
       <LazyStyle id="dock-semantics" css={dockSemanticsCss} />
-      <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss} />
-      <div
-        ref={stageRef}
-        className={`otv-flow-wrap ${isPanMode ? 'otv-space-panning' : ''}`}
-        data-connect-channel={activeConnect?.channel ?? undefined}
-        data-connecting={activeConnect ? 'true' : undefined}
+      <LazyStyle id="canvas-enhancements" css={canvasEnhancementsCss + responsiveStudioCss} />
+      <div ref={stageRef} className={`otv-flow-wrap otv-responsive-canvas ${isPanMode ? 'otv-space-panning' : ''}`}
+        data-connect-channel={activeConnect?.channel ?? undefined} data-connecting={activeConnect ? 'true' : undefined}
         data-draft-connecting={quickConnect?.origin === 'drag-blank' ? 'true' : undefined}
-        onDragEnter={handleCanvasDragEnter}
-        onDragOver={handleCanvasDragOver}
-        onDragLeave={handleCanvasDragLeave}
-        onDrop={handleCanvasDrop}
+        onDragEnter={handleCanvasDragEnter} onDragOver={handleCanvasDragOver} onDragLeave={handleCanvasDragLeave} onDrop={handleCanvasDrop}
         onDoubleClick={(e) => {
           const el = e.target as HTMLElement;
           if (
@@ -2413,6 +2405,7 @@ const CanvasInner: React.FC = () => {
 
         {/* Full-Resolution Media Lightbox */}
         <MediaLightbox />
+        {isCloudDomMarker() && cloudMode && activeProjectId && activeCanvasId && <React.Suspense fallback={null}><CollabPresenceBar projectId={activeProjectId} canvasId={activeCanvasId} /></React.Suspense>}
 
         {/* Canvas File / Asset Drop Overlay */}
         {isDragOver && (
