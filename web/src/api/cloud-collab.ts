@@ -39,13 +39,27 @@ export interface CollabStateResponse {
   doc?: Record<string, unknown>;
   canvas?: Record<string, unknown>;
   presence: CollabPresencePeer[];
+  lastCompactedSeq?: number;
+  opsReplayed?: number;
 }
 
 export interface CollabOpsResult {
   accepted: number;
+  duplicated?: number;
+  acceptedOpIds?: string[];
   serverSeq: number;
   stateVector: Record<string, number>;
   presence?: CollabPresencePeer[];
+  lastCompactedSeq?: number;
+  opsReplayed?: number;
+}
+
+export interface CollabCompactResult {
+  projectId: string;
+  canvasId: string;
+  compacted: boolean;
+  lastSeq: number;
+  opsReplayed: number;
 }
 
 export interface CollabPresenceInput {
@@ -158,7 +172,7 @@ export function sanitizeClientPresencePeer(raw: unknown): CollabPresencePeer | n
 export function buildCollabPath(
   projectId: string,
   canvasId: string,
-  suffix: 'state' | 'ops' | 'presence' | 'events',
+  suffix: 'state' | 'ops' | 'presence' | 'events' | 'compact',
 ): string {
   return `/cloud/collab/${encodeURIComponent(projectId)}/${encodeURIComponent(canvasId)}/${suffix}`;
 }
@@ -229,6 +243,12 @@ export async function getCollabState(
     ...(data.doc && typeof data.doc === 'object' ? { doc: data.doc as Record<string, unknown> } : {}),
     ...(data.canvas && typeof data.canvas === 'object' ? { canvas: data.canvas as Record<string, unknown> } : {}),
     presence: normalizePresenceList(data.presence),
+    ...(typeof data.lastCompactedSeq === 'number' && Number.isFinite(data.lastCompactedSeq)
+      ? { lastCompactedSeq: data.lastCompactedSeq }
+      : {}),
+    ...(typeof data.opsReplayed === 'number' && Number.isFinite(data.opsReplayed)
+      ? { opsReplayed: data.opsReplayed }
+      : {}),
   };
 }
 
@@ -248,12 +268,42 @@ export async function postCollabOps(
   const data = (await res.json()) as Record<string, unknown>;
   return {
     accepted: typeof data.accepted === 'number' && Number.isFinite(data.accepted) ? data.accepted : ops.length,
+    ...(typeof data.duplicated === 'number' && Number.isFinite(data.duplicated) ? { duplicated: data.duplicated } : {}),
+    ...(Array.isArray(data.acceptedOpIds)
+      ? { acceptedOpIds: data.acceptedOpIds.filter((id): id is string => typeof id === 'string') }
+      : {}),
     serverSeq: typeof data.serverSeq === 'number' && Number.isFinite(data.serverSeq) ? data.serverSeq : 0,
     stateVector:
       data.stateVector && typeof data.stateVector === 'object' && !Array.isArray(data.stateVector)
         ? (data.stateVector as Record<string, number>)
         : {},
     ...(Array.isArray(data.presence) ? { presence: normalizePresenceList(data.presence) } : {}),
+    ...(typeof data.lastCompactedSeq === 'number' && Number.isFinite(data.lastCompactedSeq)
+      ? { lastCompactedSeq: data.lastCompactedSeq }
+      : {}),
+    ...(typeof data.opsReplayed === 'number' && Number.isFinite(data.opsReplayed)
+      ? { opsReplayed: data.opsReplayed }
+      : {}),
+  };
+}
+
+export async function compactCollabCanvas(
+  projectId: string,
+  canvasId: string,
+  signal?: AbortSignal,
+): Promise<CollabCompactResult> {
+  const res = await apiFetch(buildCollabPath(projectId, canvasId, 'compact'), {
+    method: 'POST',
+    signal,
+  });
+  if (!res.ok) throw await readCollabError(res, 'Failed to compact collab canvas');
+  const data = (await res.json()) as Record<string, unknown>;
+  return {
+    projectId: typeof data.projectId === 'string' ? data.projectId : projectId,
+    canvasId: typeof data.canvasId === 'string' ? data.canvasId : canvasId,
+    compacted: data.compacted === true,
+    lastSeq: typeof data.lastSeq === 'number' && Number.isFinite(data.lastSeq) ? data.lastSeq : 0,
+    opsReplayed: typeof data.opsReplayed === 'number' && Number.isFinite(data.opsReplayed) ? data.opsReplayed : 0,
   };
 }
 

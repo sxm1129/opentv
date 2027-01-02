@@ -3,10 +3,10 @@ import RiEyeLine from 'open-design-ui/icons/eye-line';
 import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { IconButton } from 'open-design-ui/icon-button';
 import {
-  CollabApiError,
   deleteCollabPresence,
   getCollabState,
   openCollabEventStream,
+  postCollabOps,
   upsertCollabPresence,
   type CollabPresencePeer,
   type CollabSyncStatus,
@@ -14,9 +14,15 @@ import {
 import { isCloudDomMarker } from '../../api/transport';
 import { getCollabStudioCopy } from '../../i18n/collab-studio';
 import type { Locale } from '../../i18n/locale';
+import { rememberCanvasBase } from '../../store/canvasBase';
 import { useCloudSession } from '../../store/cloudSession';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
+import {
+  createCollabSyncController,
+  type CollabSyncController,
+  type CollabSyncSnapshot,
+} from './collabSyncController';
 import collabPresenceCss from './collab-presence.css?inline';
 
 export interface CollabPresenceViewProps {
@@ -24,9 +30,11 @@ export interface CollabPresenceViewProps {
   peers: readonly CollabPresencePeer[];
   syncStatus: CollabSyncStatus;
   isViewer?: boolean;
+  pendingCount?: number;
   maxVisible?: number;
   visible?: boolean;
   onRetry?: () => void;
+  containerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 export interface CollabCursorOverlayProps {
@@ -98,9 +106,11 @@ export const CollabPresenceView: React.FC<CollabPresenceViewProps> = ({
   peers,
   syncStatus,
   isViewer = false,
+  pendingCount = 0,
   maxVisible = 4,
   visible = true,
   onRetry,
+  containerRef,
 }) => {
   if (!visible) return null;
   const copy = getCollabStudioCopy(locale).presence;
@@ -118,6 +128,7 @@ export const CollabPresenceView: React.FC<CollabPresenceViewProps> = ({
     <>
       <LazyStyle id="collab-presence" css={collabPresenceCss} />
       <div
+        ref={containerRef}
         className="otv-collab-bar"
         role="status"
         aria-live="polite"
@@ -134,6 +145,16 @@ export const CollabPresenceView: React.FC<CollabPresenceViewProps> = ({
           <span className="otv-collab-status-text">{statusText}</span>
         </span>
 
+        {pendingCount > 0 && (
+          <span
+            className="otv-collab-pending"
+            title={copy.pendingOps(pendingCount)}
+            data-testid="collab-pending-count"
+          >
+            {copy.pendingOps(pendingCount)}
+          </span>
+        )}
+
         {shownPeers.length > 0 && (
           <div
             className="otv-collab-avatars"
@@ -142,12 +163,17 @@ export const CollabPresenceView: React.FC<CollabPresenceViewProps> = ({
           >
             {shownPeers.map((peer) => {
               const name = peer.displayName || copy.defaultPeerName;
+              const selectedCount = peer.selectedNodeIds?.length ?? 0;
+              const label =
+                selectedCount > 0
+                  ? copy.peerSelectedCount(name, selectedCount)
+                  : copy.peerActiveLabel(name);
               return (
                 <span
                   key={peer.actorId}
                   className="otv-collab-avatar"
-                  title={copy.peerActiveLabel(name)}
-                  aria-label={copy.peerActiveLabel(name)}
+                  title={label}
+                  aria-label={label}
                   data-testid={`collab-avatar-${peer.actorId}`}
                   style={{ borderColor: peer.color }}
                 >
@@ -194,6 +220,15 @@ export const CollabPresenceView: React.FC<CollabPresenceViewProps> = ({
   );
 };
 
+const INITIAL_SNAPSHOT: CollabSyncSnapshot = {
+  syncStatus: 'syncing',
+  peers: [],
+  pendingCount: 0,
+  readOnly: false,
+  unavailable: false,
+  lastSeq: 0,
+};
+
 export const CollabPresenceBar: React.FC<CollabPresenceBarProps> = ({
   projectId,
   canvasId,
@@ -205,110 +240,75 @@ export const CollabPresenceBar: React.FC<CollabPresenceBarProps> = ({
   const cloudActive = isCloudDomMarker() && session?.cloudMode === true;
   const isViewer = session?.user.role === 'viewer';
   const selfActorId = session?.user.id || undefined;
+  const displayName = session?.user.displayName || undefined;
 
-  const [unavailable, setUnavailable] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<CollabSyncStatus>('syncing');
-  const [peers, setPeers] = useState<CollabPresencePeer[]>([]);
-  const [retryTick, setRetryTick] = useState(0);
-  const lastSeqRef = useRef(0);
+  const [snapshot, setSnapshot] = useState<CollabSyncSnapshot>({
+    ...INITIAL_SNAPSHOT,
+    readOnly: isViewer,
+  });
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<CollabSyncController | null>(null);
 
   const handleRetry = useCallback(() => {
-    setUnavailable(false);
-    setSyncStatus('syncing');
-    setRetryTick((n) => n + 1);
+    controllerRef.current?.retry();
   }, []);
 
   useEffect(() => {
     if (!cloudActive || !projectId || !canvasId) return;
-    const ctrl = new AbortController();
-    let closeStream: (() => void) | null = null;
-    let announced = false;
+    const stageElement =
+      barRef.current?.closest('.otv-responsive-canvas, .otv-flow-wrap, .otv-canvas-stage') ??
+      (typeof document !== 'undefined'
+        ? document.querySelector('.otv-responsive-canvas, .otv-flow-wrap, .otv-canvas-stage')
+        : null);
 
-    void (async () => {
-      try {
-        const state = await getCollabState(projectId, canvasId, ctrl.signal);
-        if (ctrl.signal.aborted) return;
-        lastSeqRef.current = state.serverSeq;
-        setPeers(state.presence);
-        setUnavailable(false);
-        setSyncStatus('connected');
-
-        if (selfActorId) {
-          announced = true;
-          void upsertCollabPresence(
-            projectId,
-            canvasId,
-            {
-              actorId: selfActorId,
-              displayName: session?.user.displayName || undefined,
-            },
-            ctrl.signal,
-          )
-            .then((nextPresence) => {
-              if (!ctrl.signal.aborted) setPeers(nextPresence);
-            })
-            .catch(() => { // fail-open: initial state already populated presence without heartbeat write.
-              return;
-            });
-        }
-
-        closeStream = openCollabEventStream(projectId, canvasId, {
-          sinceSeq: state.serverSeq,
-          signal: ctrl.signal,
-          onOpen: () => {
-            if (!ctrl.signal.aborted) setSyncStatus('connected');
-          },
-          onOps: ({ serverSeq }) => {
-            if (typeof serverSeq === 'number' && serverSeq > lastSeqRef.current) {
-              lastSeqRef.current = serverSeq;
-            }
-          },
-          onPresence: (nextPresence) => {
-            if (!ctrl.signal.aborted) setPeers(nextPresence);
-          },
-          onError: () => {
-            if (!ctrl.signal.aborted) setSyncStatus('offline');
-          },
-        });
-      } catch (err) {
-        if (ctrl.signal.aborted) return;
-        if (err instanceof CollabApiError && (err.status === 404 || err.status === 403 || err.status === 501)) {
-          setUnavailable(true);
-          return;
-        }
-        setUnavailable(false);
-        setSyncStatus('offline');
-      }
-    })();
+    const controller = createCollabSyncController({
+      projectId,
+      canvasId,
+      actorId: selfActorId,
+      displayName,
+      isViewer,
+      store: useAppStore,
+      client: {
+        getState: getCollabState,
+        postOps: postCollabOps,
+        upsertPresence: upsertCollabPresence,
+        deletePresence: deleteCollabPresence,
+        openStream: openCollabEventStream,
+      },
+      rememberBase: rememberCanvasBase,
+      stageElement,
+      onSnapshot: setSnapshot,
+    });
+    controllerRef.current = controller;
+    controller.start();
 
     return () => {
-      ctrl.abort();
-      closeStream?.();
-      if (selfActorId && announced) {
-        void deleteCollabPresence(projectId, canvasId).catch(() => { // fail-open: presence TTL prunes stale actors on unmount.
-          return;
-        });
+      controller.stop();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
       }
     };
-  }, [cloudActive, projectId, canvasId, selfActorId, session?.user.displayName, retryTick]);
+  }, [cloudActive, projectId, canvasId, selfActorId, displayName, isViewer]);
 
-  if (!cloudActive || unavailable || !projectId || !canvasId) return null;
+  if (!cloudActive || snapshot.unavailable || !projectId || !canvasId) return null;
 
   return (
     <>
       <CollabPresenceView
         locale={locale}
-        peers={peers}
-        syncStatus={syncStatus}
-        isViewer={isViewer}
+        peers={snapshot.peers}
+        syncStatus={snapshot.syncStatus}
+        isViewer={isViewer || snapshot.readOnly}
+        pendingCount={snapshot.pendingCount}
         maxVisible={maxVisible}
         visible
         onRetry={handleRetry}
+        containerRef={barRef}
       />
       {showCursors && (
         <CollabCursorOverlay
           locale={locale}
-          peers={peers}
+          peers={snapshot.peers}
           selfActorId={selfActorId}
         />
       )}

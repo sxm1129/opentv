@@ -287,6 +287,7 @@ test('responsive CSS tokens, breakpoints, monolith caps, and lazy collab wiring 
   const ve = readFileSync('web/src/components/workbenches/videoeditor/VideoEditorWorkbench.tsx', 'utf8');
   const canvas = readFileSync('web/src/components/canvas/CanvasWorkspace.tsx', 'utf8');
   const collabTsx = readFileSync('web/src/components/canvas/CollabPresenceBar.tsx', 'utf8');
+  const collabCtrl = readFileSync('web/src/components/canvas/collabSyncController.ts', 'utf8');
   const collabApi = readFileSync('web/src/api/cloud-collab.ts', 'utf8');
 
   const reviewSrc = readFileSync('web/src/pages/ReviewPlayerPage.tsx', 'utf8');
@@ -303,8 +304,9 @@ test('responsive CSS tokens, breakpoints, monolith caps, and lazy collab wiring 
   assert.equal(HEX_COLOR_RE.test(responsiveCss), false);
   assert.equal(HEX_COLOR_RE.test(collabCss), false);
   assert.match(collabCss, /prefers-reduced-motion:\s*reduce/);
-  assert.match(collabTsx, /if\s*\(selfActorId\s*&&\s*announced\)/);
-  assert.match(collabTsx, /setUnavailable\(false\);\s*setSyncStatus\('offline'\)/);
+  assert.match(collabCtrl, /if\s*\(actorId\s*&&\s*announced\)/);
+  assert.match(collabCtrl, /unavailable\s*=\s*false;\s*needsCatchUp\s*=\s*true;[\s\S]{0,40}syncStatus\s*=\s*'offline'/);
+  assert.match(collabTsx, /createCollabSyncController/);
 
   assert.equal(sculta.includes("gridTemplateColumns: 'minmax(350px, 430px)"), false);
   assert.match(sculta, /otv-sculta-grid/);

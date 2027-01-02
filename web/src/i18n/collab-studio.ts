@@ -10,6 +10,8 @@ export interface CollabStudioCopy {
     overflowLabel: (count: number) => string;
     collaboratorCount: (count: number) => string;
     peerActiveLabel: (name: string) => string;
+    peerSelectedCount: (name: string, count: number) => string;
+    pendingOps: (count: number) => string;
     defaultPeerName: string;
     cursorLabel: (name: string) => string;
     retryLabel: string;
@@ -46,6 +48,8 @@ const COLLAB_STUDIO_COPY: Record<'zh-CN' | 'en-US', CollabStudioCopy> = {
       overflowLabel: (count) => `还有 ${count} 位协作者`,
       collaboratorCount: (count) => `${count} 人在线`,
       peerActiveLabel: (name) => `${name} 正在查看`,
+      peerSelectedCount: (name, count) => `${name} 正在查看（已选中 ${count} 个节点）`,
+      pendingOps: (count) => `待同步 ${count}`,
       defaultPeerName: '协作者',
       cursorLabel: (name) => `${name} 的光标`,
       retryLabel: '重试连接',
@@ -80,6 +84,8 @@ const COLLAB_STUDIO_COPY: Record<'zh-CN' | 'en-US', CollabStudioCopy> = {
       overflowLabel: (count) => `${count} more collaborators`,
       collaboratorCount: (count) => `${count} online`,
       peerActiveLabel: (name) => `${name} is viewing`,
+      peerSelectedCount: (name, count) => `${name} selected ${count} ${count === 1 ? 'node' : 'nodes'}`,
+      pendingOps: (count) => `${count} pending`,
       defaultPeerName: 'Collaborator',
       cursorLabel: (name) => `${name}'s cursor`,
       retryLabel: 'Reconnect',

@@ -89,6 +89,19 @@
   white-space: nowrap;
 }
 
+.otv-collab-pending {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--od-space-2) var(--od-space-6);
+  border-radius: var(--otv-radius-pill);
+  border: 1px solid var(--otv-border-subtle);
+  background: var(--otv-surface-2);
+  color: var(--otv-text-2);
+  font-size: var(--od-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .otv-collab-cursors {
   position: absolute;
   inset: 0;
