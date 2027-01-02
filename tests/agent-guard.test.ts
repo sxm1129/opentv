@@ -144,7 +144,7 @@ test('OPEND-7254: signing out revokes a running turn and old cards stay with the
   assert.equal(logout.status, 200);
   assert.equal(signal?.aborted, true);
   release.resolve();
-  await inFlight.catch(() => undefined);
+  await inFlight.catch(() => undefined); // fail-open: expected abort rejection after logout
   for (identity of [undefined, { owner: 'B/one', login: 'other' }, { owner: 'A/two', login: 'workspace' }]) {
     assert.equal(await runtime.getSession(projectId, old.id), null);
     assert.ok(!(await runtime.listSessions(projectId)).some(s => s.id === old.id));
@@ -172,7 +172,7 @@ test('changing workspace after model resolution blocks dispatch without another 
     sent = true;
     return { content: 'must not send', modelId: 'test' };
   });
-  await server.agentRuntime.sendMessage(projectId, session.id, { content: 'first' }).catch(() => undefined);
+  await server.agentRuntime.sendMessage(projectId, session.id, { content: 'first' }).catch(() => undefined); // fail-open: expected rejection when workspace changes before dispatch
   assert.equal(owner, 'A/two');
   assert.equal(sent, false);
 });

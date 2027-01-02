@@ -37,7 +37,7 @@ export function canvasGuard(sdk: ShellSdk, locale: string) {
             return;
           }
         } catch {
-          // A rejected bridge call may still have changed the host guard.
+          // fail-open: a rejected bridge call may still have changed the host guard.
         }
         applied = undefined;
         if (desired !== dirty) return;

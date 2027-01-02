@@ -90,7 +90,7 @@ export async function availableReader(providers: ProviderService): Promise<boole
     // Use the current workspace's filtered catalog. Plan names are not a capability check.
     const models = await providers.listModels({ modality: 'text', signal: AbortSignal.timeout(12_000) });
     return models.some(m => m.id === 'opendesign:' + READER && m.available !== false);
-  } catch {
+  } catch { // fail-open: closed capability check returns false if model listing fails
     return false;
   }
 }

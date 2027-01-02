@@ -69,7 +69,7 @@ export async function reserveH3(mode: 'use' | 'clean' | 'openskydive' | 'logs', 
         if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
           // A crashed worker can leave its lease behind. Retire its empty
           // marker before a later process can inherit the same PID.
-          const info = await lstat(file).catch(() => null);
+          const info = await lstat(file).catch(() => null); // fail-open: vanished or inaccessible lease marker skips unlink
           if (info?.isFile() && info.nlink === 1 && info.size === 0) await unlink(file).catch(() => undefined);
           continue;
         }
@@ -109,7 +109,7 @@ export async function pruneCache(current: string, kind: 'vision' | 'templates',
   for (const name of await readdir(dir)) {
     if (!managedNames[kind].test(name)) continue;
     const file = path.join(dir, name);
-    const info = await lstat(file).catch(() => null);
+    const info = await lstat(file).catch(() => null); // fail-open: vanished or inaccessible cache entry is excluded from pruning
     if (info?.isFile() && info.nlink === 1) files.push({ file, size: info.size, time: info.mtimeMs });
   }
   let remaining = budget - (files.find(entry => entry.file === current)?.size ?? 0);

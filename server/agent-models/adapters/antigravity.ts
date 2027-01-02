@@ -33,7 +33,7 @@ function version(value: unknown): string | undefined {
 async function readMetadata(ctx: AgentContext, file: string) {
   try {
     return JSON.parse((await ctx.readText(file) ?? 'null').replace(/^\uFEFF/, ''));
-  } catch {
+  } catch { // fail-open: missing or malformed metadata JSON returns null
     return null;
   }
 }
@@ -45,7 +45,7 @@ async function managedGateway(ctx: AgentContext, file: string) {
     const policy = JSON.parse(text.replace(/^\uFEFF/, ''));
     return !policy || typeof policy !== 'object' || Array.isArray(policy)
       || Object.hasOwn(policy, 'gateway') || Object.hasOwn(policy, 'models');
-  } catch {
+  } catch { // fail-open: closed fallback treats unreadable or invalid policy as managed
     return true;
   }
 }
@@ -77,7 +77,7 @@ async function nativeVersion(ctx: AgentContext, file: string) {
       return version(stdout);
     }
   } catch {
-    // Native metadata may be unavailable on managed systems. Use existing files below.
+    // fail-open: native metadata unavailable on managed systems; fall back to files
   }
   return undefined;
 }
@@ -93,7 +93,7 @@ async function desktop(ctx: AgentContext): Promise<Installation | undefined> {
       const file = path.join(contents, 'Info.plist');
       if (!await ctx.exists(file)) continue;
       // The context decodes strict UTF-8. Binary plists still identify an installation.
-      const plist = await ctx.readText(file).catch(() => null);
+      const plist = await ctx.readText(file).catch(() => null); // fail-open: binary plist cannot decode as UTF-8; fall back to native version
       const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(plist ?? '');
       return { version: version(match?.[1]) ?? await nativeVersion(ctx, file) };
     }
@@ -145,7 +145,7 @@ async function cli(ctx: AgentContext, probeVersion: boolean): Promise<Installati
         timeout: 3000, maxBuffer: 16384, windowsHide: true,
       });
       return { version: /\bv?(\d+\.\d+\.\d+)\b/.exec(stdout + '\n' + stderr)?.[1] };
-    } catch {
+    } catch { // fail-open: failing version probe returns empty metadata
       return {};
     }
   }

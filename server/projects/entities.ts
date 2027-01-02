@@ -166,7 +166,7 @@ export async function extractProjectEntities(
   const hasLibrary = !!store.userDataRoot;
   if (opts.createMaterialPresets && !hasLibrary) throw new Error('Material library not found');
   const targetCanvasId = opts.canvasId ?? project.activeCanvasId;
-  let canvas = await store.getCanvas(project.id, targetCanvasId).catch(() => undefined);
+  let canvas = await store.getCanvas(project.id, targetCanvasId).catch(() => undefined); // fail-open: missing canvas resolves to undefined (expectedRevision check still fails closed)
 
   if (opts.expectedRevision && canvas?.revision !== opts.expectedRevision) {
     throw new CanvasRevisionConflictError(opts.expectedRevision, canvas?.revision ?? '');
@@ -209,7 +209,7 @@ export async function extractProjectEntities(
     sourceText, opts.model, opts.conversationKey, canvas?.revision, entities,
   ])).digest('hex');
   if (receipt && project.entities?.length) {
-    const last = await readJsonFile<string>(receipt).catch(() => undefined);
+    const last = await readJsonFile<string>(receipt).catch(() => undefined); // fail-open: missing or corrupt retry receipt skips dedup shortcut
     opts.signal?.throwIfAborted();
     if (last === fingerprint(project.entities)) {
       return { entities: project.entities, project, canvas, createdNodes: [] };
@@ -275,7 +275,7 @@ ${sourceText}
     const characters = merged.filter((e) => e.kind === 'character');
     const charImgBinding = await providers
       .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
-      .catch(() => undefined);
+      .catch(() => undefined); // fail-open: optional default image binding leaves character node unbound if lookup fails
     const newNodes: CanvasNode[] = [];
     for (let i = 0; i < characters.length; i++) {
       const char = characters[i];
@@ -353,7 +353,7 @@ ${sourceText}
   });
   if (receipt && modelSucceeded) {
     // A missing retry receipt must never turn a committed extraction into an error.
-    await writeJsonAtomic(receipt, fingerprint(merged)).catch(() => undefined);
+    await writeJsonAtomic(receipt, fingerprint(merged)).catch(() => undefined); // fail-open: retry receipt write failure must not fail committed extraction
   }
   emitEvent({
     type: 'project:updated',

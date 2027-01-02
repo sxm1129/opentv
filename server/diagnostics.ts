@@ -16,7 +16,7 @@ function homeMarker(file: unknown) {
     if (!home || !path.isAbsolute(home)) return undefined;
     const relative = path.relative(home, file);
     return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative) ? '~' : undefined;
-  } catch {
+  } catch { // fail-open: unavailable homedir cannot be redacted as ~, so return undefined
     return undefined;
   }
 }

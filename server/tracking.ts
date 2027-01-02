@@ -604,7 +604,7 @@ export class OpenTvTrackingClient {
         properties: cleanedProps,
       });
     } catch {
-      // Telemetry must never break business logic.
+      // fail-open: telemetry must never break business logic
     }
   }
 
@@ -612,7 +612,7 @@ export class OpenTvTrackingClient {
     if (!this.isActive() || !this.client) return null;
     try {
       return await this.client.flush({ timeoutMs });
-    } catch {
+    } catch { // fail-open: closed fallback returns null when telemetry flush fails
       return null;
     }
   }

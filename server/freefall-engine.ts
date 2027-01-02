@@ -191,7 +191,7 @@ export async function probeLocalOllamaModels(locale?: string): Promise<FreefallM
       running: true,
       note: isZh ? '检测到运行中的 Ollama 视觉模型' : 'Detected running Ollama vision model',
     }));
-  } catch {
+  } catch { // fail-open: Ollama unreachable or invalid response returns no local models
     return [];
   }
 }
@@ -209,8 +209,8 @@ export async function listAvailableVisionModels(
     try {
       const [providerList, accountStatus, textModels] = await Promise.all([
         providers.listProviders(),
-        providers.getAccountStatus().catch(() => null),
-        providers.listModels({ modality: 'text' }).catch(() => []),
+        providers.getAccountStatus().catch(() => null), // fail-open: optional account status lookup failure defaults to signed out
+        providers.listModels({ modality: 'text' }).catch(() => []), // fail-open: optional text model catalog failure defaults to empty list
       ]);
       const signedIn = Boolean(accountStatus?.signedIn); const maasOnly = providers.isMaasOnly?.() === true;
 
@@ -325,7 +325,7 @@ export async function listAvailableVisionModels(
         }
       }
     } catch {
-      // Keep fallback options working even if provider catalog is temporarily unreachable.
+      // fail-open: keep fallback options when provider catalog is unreachable
     }
   }
 
@@ -1166,7 +1166,7 @@ export function createFreefallCommandStream(input: FreefallStreamInput): Readabl
               const delta = chunk.choices?.[0]?.delta?.content;
               if (delta) feedDelta(delta);
             } catch {
-              // Ignore partial SSE frames.
+              // fail-open: ignore partial SSE frames while streaming deltas
             }
           }
         }

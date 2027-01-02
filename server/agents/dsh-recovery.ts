@@ -279,7 +279,7 @@ function tryParseJsonObject(candidate: string): Record<string, unknown> | null {
         }
       }
     } catch {
-      // Try next repair strategy.
+      // fail-open: invalid JSON candidate falls through to next repair strategy
     }
   }
 

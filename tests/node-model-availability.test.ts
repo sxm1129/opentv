@@ -1658,7 +1658,7 @@ describe('OPEND-7183 node model availability & catalog state guard', () => {
     await page.setViewport({ width: 1440, height: 900 });
     page.setDefaultTimeout(12_000);
     page.on('dialog', (dialog) => {
-      void dialog.accept().catch(() => undefined);
+      void dialog.accept().catch(() => undefined); // fail-open: dialog may already be dismissed during teardown
     });
     await page.evaluateOnNewDocument(() => {
       localStorage.setItem('opentv.locale', 'zh-CN');

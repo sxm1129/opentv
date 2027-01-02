@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   });
   const deps = createDefaultMcpDeps({ transport: 'stdio', tracker });
   const server = createOpenTvMcpServer(deps, async () => {
-    if (await requiresDesktop(configPath).catch(() => true)) throw new Error(desktopRequired);
+    if (await requiresDesktop(configPath).catch(() => true)) throw new Error(desktopRequired); // fail-open: closed fallback treats unreadable desktop policy as requiring desktop
   });
   const transport = new StdioServerTransport();
 

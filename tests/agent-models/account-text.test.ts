@@ -1530,7 +1530,7 @@ test('browser: account recovery on H3 vs HappyWan, disabled Atlas text nodes and
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 960 });
   page.setDefaultTimeout(12_000);
-  page.on('dialog', dialog => { void dialog.accept().catch(() => undefined); });
+  page.on('dialog', dialog => { void dialog.accept().catch(() => undefined); }); // fail-open: dialog may already be dismissed during teardown
   await isolateAccountPicker(page, url);
   const capture = async (name: string) => {
     if (screenshots) {

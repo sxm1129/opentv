@@ -8,7 +8,7 @@ export function modelDirectory(installDir) {
   try {
     const { directory } = JSON.parse(readFileSync(receiptPath(installDir), 'utf8'));
     if (path.isAbsolute(directory)) return directory;
-  } catch { /* First install */ }
+  } catch { /* fail-open: first install has no receipt, fall back to default directory */ }
   return path.join(installDir, 'models', 'MiniMax-H3');
 }
 
@@ -55,7 +55,7 @@ export function verifiedWeights(installDir, directory) {
     checkInventory(root);
     return manifest.files.every((item) =>
       fingerprint(weightSource(root, item.path), item) === receipt.files[item.path]);
-  } catch {
+  } catch { // fail-open: closed fallback treats unreadable or mismatched weights as unverified
     return false;
   }
 }

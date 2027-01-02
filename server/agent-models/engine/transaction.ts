@@ -173,7 +173,7 @@ export class Transaction {
         for (const field of file.fields) if (field.backup) keep.add(field.backup);
       }
     }
-    for (const name of await readdir(this.backup('')).catch(() => [])) {
+    for (const name of await readdir(this.backup('')).catch(() => [])) { // fail-open: missing or unreadable backup directory skips orphan pruning
       if (!keep.has(name) && snapshotId.safeParse(name).success && !invalidRecords.includes(name)) {
         assertLocked();
         await rm(this.backup(name), { force: true }).catch(() => undefined);

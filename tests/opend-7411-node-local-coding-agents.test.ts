@@ -627,7 +627,7 @@ describe('OPEND-7411: Local Coding Agents in Canvas Director & Text Nodes', () =
           return;
         }
       } catch {
-        // ignore malformed URL
+        // fail-open: ignore malformed request URL and continue interception
       }
       void req.continue();
     });

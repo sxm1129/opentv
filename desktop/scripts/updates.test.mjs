@@ -1182,7 +1182,7 @@ describe('desktop update entry points', () => {
       });
     }
     for (let i = 0; i < 100; i++) {
-      const bytes = await readFile(filePath).catch(() => undefined);
+      const bytes = await readFile(filePath).catch(() => undefined); // fail-open: poll until recovery ZIP appears
       if (bytes?.length) {
         assert.equal(saves, 1);
         const zip = await JSZip.loadAsync(bytes);

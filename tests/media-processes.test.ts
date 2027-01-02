@@ -67,7 +67,7 @@ test('command cancellation waits for process closure and preserves the abort rea
   const command = runCommand(process.execPath, ['-e', code], { signal: controller.signal, cwd: dir });
   const rejected = assert.rejects(command, /cancel test/);
   let pid: number;
-  while (!(pid = Number(await readFile(path.join(dir, 'pid'), 'utf8').catch(() => '')))) {
+  while (!(pid = Number(await readFile(path.join(dir, 'pid'), 'utf8').catch(() => '')))) { // fail-open: poll until child process creates pid file
     await delay(20, undefined, { signal: t.signal });
   }
   controller.abort(new Error('cancel test'));

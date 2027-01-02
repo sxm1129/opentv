@@ -138,7 +138,7 @@ export function turnAuthorization(text: string, selected: string[], nodes: Canva
     if (args.canvasId && args.canvasId !== canvasId) return false;
     if (name === 'opentv_run_workflow' && scopedRun) {
       let targets;
-      try { targets = parseWorkflowScope(args); } catch { return false; }
+      try { targets = parseWorkflowScope(args); } catch { return false; } // fail-open: closed fallback rejects unparseable workflow scope
       if (scopedRun === 'selected' && ('all' in targets || targets.nodeIds.some(id => !selected.includes(id)))) return false;
       scopedRun = false;
       remaining.clear();

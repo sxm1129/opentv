@@ -59,7 +59,7 @@ export async function computeUsageAnalytics(
   let estimatedSeedanceBaselineUsd = 0;
 
   for (const project of projects) {
-    const canvasRefs = await store.listCanvases(project.id).catch(() => []);
+    const canvasRefs = await store.listCanvases(project.id).catch(() => []); // fail-open: skip canvas aggregation when project canvas listing fails
     let rawLocalCost = 0;
     let projNodeCost = 0;
     let projGenerations = 0;
@@ -119,7 +119,7 @@ export async function computeUsageAnalytics(
     for (const take of project.archivedTakeUsage ?? []) addTake(take);
 
     for (const ref of canvasRefs) {
-      const canvas = await store.getCanvas(project.id, ref.id).catch(() => null);
+      const canvas = await store.getCanvas(project.id, ref.id).catch(() => null); // fail-open: skip unreadable canvas while aggregating project usage
       if (!canvas) continue;
 
       for (const node of canvas.nodes) {

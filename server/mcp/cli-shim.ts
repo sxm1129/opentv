@@ -241,7 +241,7 @@ async function readExistingCliState(cliStatePath: string): Promise<ExistingCliSt
     if (appVersion) state.appVersion = appVersion;
     return state;
   } catch {
-    // Ignore corrupt state
+    // fail-open: ignore corrupt CLI shim state and return empty state
     return {};
   }
 }

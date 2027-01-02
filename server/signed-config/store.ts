@@ -67,7 +67,7 @@ export class RuntimeConfigStore {
       for (const id of state.revoked) this.revoked.add(id);
       if (state.envelope) this.apply(state.envelope, true);
     } catch {
-      // Absent, corrupt, expired or tampered snapshots never enable a feature.
+      // fail-open: closed fallback leaves snapshot unset when absent, corrupt, expired, or tampered
     }
   }
 
@@ -127,7 +127,7 @@ export class RuntimeConfigStore {
       await this.persist();
       this.dirty = false;
     }).catch(() => {
-      // Keep serving the verified snapshot on transport or disk failure.
+      // fail-open: keep serving verified snapshot on transport or disk failure
     }).finally(() => { this.pending = undefined; });
     return this.pending;
   }

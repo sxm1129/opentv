@@ -174,7 +174,7 @@ export async function send(card: ReturnType<typeof buildCard>, webhook: string, 
     method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
     body: JSON.stringify({ ...card, ...signature }), signal: AbortSignal.timeout(15_000),
   }).catch(() => { throw new Error('Feishu request failed'); });
-  const result = await response.json().catch(() => null);
+  const result = await response.json().catch(() => null); // fail-open: closed fallback treats non-JSON response as rejected card
   if (!response.ok || (result?.code ?? result?.StatusCode) !== 0) {
     throw new Error(`Feishu rejected card (HTTP ${response.status})`);
   }

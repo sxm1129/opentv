@@ -404,11 +404,11 @@ describe('OPEND-7383: Featured templates refresh feedback, cache bypass, and err
             const held = gateHolder.current;
             gateHolder.current = null;
             held.started.resolve();
-            void held.release.promise.then(() => req.continue().catch(() => undefined));
+            void held.release.promise.then(() => req.continue().catch(() => undefined)); // fail-open: gated request may already be settled on teardown
             return;
           }
         }
-        void req.continue().catch(() => undefined);
+        void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on navigation or close
       };
       await page.setRequestInterception(true);
       page.on('request', onRequest);
@@ -587,7 +587,7 @@ describe('OPEND-7383: Featured templates refresh feedback, cache bypass, and err
         gateHolder.current = null;
         if (onRequest) {
           page.off('request', onRequest);
-          await page.setRequestInterception(false).catch(() => undefined);
+          await page.setRequestInterception(false).catch(() => undefined); // fail-open: page may already be closing during teardown
         }
         await page.close().catch(() => undefined);
         await context.close().catch(() => undefined);

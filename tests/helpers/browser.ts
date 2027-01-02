@@ -121,7 +121,7 @@ export async function launchBrowser(t: TestContext, options: LaunchOptions) {
       return page;
     };
     if (artifacts) context.on('targetcreated', target => {
-      void target.page().then(page => { if (page) observe(page, errors); }).catch(() => {});
+      void target.page().then(page => { if (page) observe(page, errors); }).catch(() => {}); // fail-open: target may close before its page handle resolves
     });
     return context;
   }

@@ -56,14 +56,14 @@ export class DesktopLogger {
     this.dir = dir;
     this.limit = limit;
     this.threshold = levels.includes(level as Level) ? levels.indexOf(level as Level) : 1;
-    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { /* read-only profile */ }
+    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { /* fail-open: read-only profile */ }
     for (const stream of streams) this.previous(stream);
   }
 
   private previous(stream: Stream) {
     try {
       renameSync(path.join(this.dir, stream + '.log'), path.join(this.dir, previousLog(stream)));
-    } catch { /* Missing or locked. Keep appending to the original file. */ }
+    } catch { /* fail-open: missing or locked; keep appending to original file */ }
   }
 
   state(file: 'session-state.json' | 'crash-marker.json' | 'gpu-info.json', value: unknown) {
@@ -71,7 +71,7 @@ export class DesktopLogger {
       const target = path.join(this.dir, file);
       if (existsSync(target) && !lstatSync(target).isFile()) return;
       writeFileSync(target, JSON.stringify(value), { mode: 0o600 });
-    } catch { /* Diagnostics must survive ENOSPC/EMFILE. */ }
+    } catch { /* fail-open: diagnostics must survive ENOSPC/EMFILE */ }
   }
 
   // Only internal event labels and already validated metadata belong here.
@@ -93,7 +93,7 @@ export class DesktopLogger {
         }
       }
       appendFileSync(file, line, { mode: 0o600 });
-    } catch { /* Never turn a logging failure into a process failure. */ }
+    } catch { /* fail-open: never turn a logging failure into a process failure */ }
   }
 
   output(stream: 'sidecar' | 'updater', level: Level, value: unknown) {
@@ -104,7 +104,7 @@ export class DesktopLogger {
       if (this.recent.size >= 128) this.recent.clear();
       this.recent.set(key, Date.now());
       this.log(stream, level, 'output', fields);
-    } catch { /* Ignore malformed log arguments. */ }
+    } catch { /* fail-open: ignore malformed log arguments */ }
   }
 
   updater = {

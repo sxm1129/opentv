@@ -82,7 +82,7 @@ export async function stageSkill(src: string, target: string, marker: object) {
 
 // Only prune empty directories. Files appearing after the plan are untouched.
 export async function pruneSkill(root: string) {
-  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) { // fail-open: missing or unreadable skill directory skips recursive prune
     if (entry.isDirectory()) await pruneSkill(path.join(root, entry.name));
   }
   await rmdir(root).catch(() => {});

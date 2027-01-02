@@ -207,7 +207,7 @@ export async function drifted(files: SavedFile[]) {
       if (fields.some(f => fingerprint(lookup(parsed, f.path)) !== f.written)) return true;
     }
     return false;
-  } catch {
+  } catch { // fail-open: closed fallback treats unreadable or invalid config as drifted
     return true;
   }
 }
@@ -220,7 +220,7 @@ export async function readCommittedModel(home: string, id: AgentId): Promise<str
     if (state.pending || !saved?.files?.length || typeof saved.model !== 'string' || !saved.model.trim()) return;
     if (!await drifted(saved.files)) return saved.model.trim();
   } catch {
-    // Missing or malformed state must not block ordinary local CLI use.
+    // fail-open: missing or malformed state must not block ordinary local CLI use
     return;
   }
 }

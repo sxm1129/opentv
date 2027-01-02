@@ -129,10 +129,10 @@ describe('AgentPanel composer toolbar layout regressions (OPEND-7093)', () => {
           if (reqUrl.includes('/api/agents') && req.method() === 'GET') {
             void req
               .respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ agents: MOCK_AGENTS }) })
-              .catch(() => undefined);
+              .catch(() => undefined); // fail-open: intercepted mock response may fail if page closed or navigated
             return;
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on navigation or close
         });
 
         await page.evaluateOnNewDocument((loc: string) => localStorage.setItem('opentv.locale', loc), locale);

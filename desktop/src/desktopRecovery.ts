@@ -208,7 +208,7 @@ export function desktopRecovery(options: {
     });
 
     if (splash) {
-      // A close can interrupt the data URL. The splash has no editor to flush.
+      // fail-open: a close can interrupt the data URL; the splash has no editor to flush.
       await win.loadURL(splash).catch(() => {});
       if (!live() || paused) return;
     }

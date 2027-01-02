@@ -83,7 +83,7 @@ export async function readScreenCaptions(ffmpeg: string, video: string, tmp: str
     });
     return groupCaptions(JSON.parse(stdout), ends, step);
   } catch {
-    // Vision may be unavailable on older hosts. Do not discard visual evidence.
+    // fail-open: vision OCR may be unavailable on older hosts; preserve visual evidence
     return [];
   }
 }

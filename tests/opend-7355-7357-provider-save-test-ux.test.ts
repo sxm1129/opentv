@@ -399,10 +399,10 @@ describe('OPEND-7355 & OPEND-7357: provider save responsiveness and friendly con
         if (req.method() === 'POST' && req.url().endsWith('/api/providers')) {
           postProviderCount += 1;
           postStarted.resolve();
-          void postGate.promise.then(() => req.continue().catch(() => undefined));
+          void postGate.promise.then(() => req.continue().catch(() => undefined)); // fail-open: gated request may already be settled on teardown
           return;
         }
-        void req.continue().catch(() => undefined);
+        void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on navigation or close
       };
       await page.setRequestInterception(true);
       page.on('request', onRequest);

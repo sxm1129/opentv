@@ -205,7 +205,7 @@ async function addWorkflowRecords(
   const privateFields = new Set(['messages', 'accountOwner', 'queuedMessages', 'localDraft', 'billing', 'turnError', 'textTarget']);
   for (const rel of ['sessions/adapt/snapshot.json', 'sessions/remake/remake.json']) {
     const file = path.join(root, rel);
-    if (await realpath(file).catch(() => null) !== file || !(await stat(file)).isFile()) continue;
+    if (await realpath(file).catch(() => null) !== file || !(await stat(file)).isFile()) continue; // fail-open: closed fallback skips missing or unresolvable session snapshot file
     const raw = await readFile(file, 'utf8');
     let record;
     try {
@@ -288,9 +288,9 @@ async function projectArchive(
     if (!isCanonicalProjectId(ref.sourceProjectId) || (canAccessProject && !canAccessProject(ref.sourceProjectId))) {
       throw new MissingArchiveAssetsError([{ ...location, relativePath: ref.relativePath }]);
     }
-    const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, ref.relativePath).catch(() => null);
+    const sourceAbs = await store.resolveAssetAbsolutePath(ref.sourceProjectId, ref.relativePath).catch(() => null); // fail-open: unresolved shared asset keeps original ref unchanged
     if (!sourceAbs) return ref;
-    const info = await stat(sourceAbs).catch(() => null);
+    const info = await stat(sourceAbs).catch(() => null); // fail-open: missing shared asset file keeps original ref unchanged
     if (!info?.isFile()) return ref;
 
     const stripped = ref.relativePath.replace(/^assets\//, '');

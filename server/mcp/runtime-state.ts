@@ -52,7 +52,7 @@ export async function readRuntimeState(
       return null;
     }
     return parsed as OpenTvRuntimeState;
-  } catch {
+  } catch { // fail-open: closed fallback treats unreadable or corrupt runtime state as absent
     return null;
   }
 }

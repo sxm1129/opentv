@@ -803,11 +803,11 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                   headers: { 'Cache-Control': 'no-store' },
                   body: 'Transient chunk failure',
                 })
-                .catch(() => undefined);
+                .catch(() => undefined); // fail-open: simulated chunk error response may settle after navigation or close
               return;
             }
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -891,11 +891,11 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                   headers: { 'Cache-Control': 'no-store' },
                   body: 'Asset not found',
                 })
-                .catch(() => undefined);
+                .catch(() => undefined); // fail-open: simulated 404 response may settle after navigation or close
               return;
             }
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -998,11 +998,11 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                   headers: { 'Cache-Control': 'no-store' },
                   body: 'CSS asset not found',
                 })
-                .catch(() => undefined);
+                .catch(() => undefined); // fail-open: simulated CSS 404 response may settle after navigation or close
               return;
             }
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -1051,7 +1051,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                 headers: { 'Cache-Control': 'no-store' },
                 body: 'CSS asset not found',
               })
-              .catch(() => undefined);
+              .catch(() => undefined); // fail-open: simulated CSS 404 response may settle after navigation or close
             return;
           }
           if (
@@ -1061,7 +1061,7 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
           ) {
             settingsJsRequests += 1;
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -1138,12 +1138,12 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                     headers: { 'Cache-Control': 'no-store' },
                     body: 'Delayed transient error',
                   })
-                  .catch(() => undefined);
+                  .catch(() => undefined); // fail-open: delayed simulated error may fire after navigation or close
               }, 120);
               return;
             }
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -1271,11 +1271,11 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                   headers: { 'Cache-Control': 'no-store' },
                   body: 'throw new Error("Unable to preload CSS for /assets/CommunityPage-test.css");',
                 })
-                .catch(() => undefined);
+                .catch(() => undefined); // fail-open: simulated preload failure response may settle after navigation or close
               return;
             }
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -1357,11 +1357,11 @@ describe('OPEND-7125: Lazy chunk retry & preload error recovery', () => {
                   headers: { 'Cache-Control': 'no-store' },
                   body: 'Asset not found',
                 })
-                .catch(() => undefined);
+                .catch(() => undefined); // fail-open: delayed simulated 404 may fire after navigation or close
             }, 150);
             return;
           }
-          void req.continue().catch(() => undefined);
+          void req.continue().catch(() => undefined); // fail-open: intercepted request may already be settled on reload or close
         });
 
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });

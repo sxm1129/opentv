@@ -16,18 +16,12 @@
     "od/no-process-env": {
       "count": 1
     },
-    "od/no-swallowed-catch": {
-      "count": 4
-    },
     "unicorn/no-useless-spread": {
       "count": 2
     }
   },
   "cli/context.ts": {
     "od/no-process-env": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -39,26 +33,15 @@
   "cli/open.ts": {
     "od/no-process-env": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "cli/update-check.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "desktop/e2e/canvas.spec.mjs": {
     "od/no-process-env": {
-      "count": 1
-    }
-  },
-  "desktop/e2e/close.mjs": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -161,15 +144,7 @@
     "od/no-error-message-match": {
       "count": 1
     },
-    "od/no-swallowed-catch": {
-      "count": 1
-    },
     "unicorn/no-thenable": {
-      "count": 1
-    }
-  },
-  "desktop/src/activation.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -178,18 +153,8 @@
       "count": 1
     }
   },
-  "desktop/src/desktopRecovery.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "desktop/src/desktopTracking.ts": {
     "od/no-process-env": {
-      "count": 1
-    }
-  },
-  "desktop/src/extra-ca.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -206,36 +171,15 @@
   "desktop/src/logger.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 5
     }
   },
   "desktop/src/main.ts": {
     "od/no-process-env": {
       "count": 4
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
-    }
-  },
-  "desktop/src/memory-sampler.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "desktop/src/observability.ts": {
     "od/no-error-message-match": {
-      "count": 1
-    }
-  },
-  "desktop/src/permissionGuide.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "desktop/src/preferences.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -247,49 +191,20 @@
   "desktop/src/prewarm.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "desktop/src/proxy-env.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "desktop/src/secret-bridge.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "desktop/src/sentry-session.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "desktop/src/sentry.ts": {
     "od/no-api-path-literal": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "desktop/src/sessionHealth.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "desktop/src/sidecar-network.ts": {
     "od/no-raw-fetch": {
-      "count": 1
-    }
-  },
-  "desktop/src/sidecar-process.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -302,14 +217,6 @@
     },
     "od/no-process-env": {
       "count": 9
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
-    }
-  },
-  "desktop/src/sidecarSupervisor.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "desktop/src/updatePolicy.ts": {
@@ -317,21 +224,8 @@
       "count": 1
     }
   },
-  "desktop/src/updates.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "desktop/src/window-security.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
   "desktop/src/windowsUpdateToast.ts": {
     "od/no-process-env": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -346,9 +240,6 @@
     },
     "od/no-raw-fetch": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     },
     "react-hooks/exhaustive-deps": {
       "count": 2
@@ -366,9 +257,6 @@
     "od/no-raw-fetch": {
       "count": 6
     },
-    "od/no-swallowed-catch": {
-      "count": 15
-    },
     "od/no-window-bus": {
       "count": 1
     }
@@ -376,9 +264,6 @@
   "integrations/dsh/plugin/src/editing.tsx": {
     "od/no-cjk-literal": {
       "count": 6
-    },
-    "od/no-swallowed-catch": {
-      "count": 5
     },
     "od/no-window-bus": {
       "count": 1
@@ -393,9 +278,6 @@
     },
     "od/no-raw-fetch": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 12
     }
   },
   "integrations/dsh/start.ts": {
@@ -404,9 +286,6 @@
     },
     "od/no-process-env": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "mcp/desktop-bridge.ts": {
@@ -420,26 +299,10 @@
   "mcp/index.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "mcp/turn-bridge.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "packages/opentv/src/host.ts": {
     "od/no-cjk-literal": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "packages/opentv/src/preferences.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -455,9 +318,6 @@
     },
     "od/no-raw-fetch": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "scripts/build-architecture-diagram.mjs": {
@@ -511,14 +371,6 @@
     },
     "od/no-raw-fetch": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "scripts/local-h3/weights.mjs": {
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "scripts/publish-skills-r2.ts": {
@@ -534,9 +386,6 @@
       "count": 9
     },
     "od/no-raw-fetch": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -638,9 +487,6 @@
   "server/agent-models/adapters/antigravity.ts": {
     "od/no-cjk-literal": {
       "count": 20
-    },
-    "od/no-swallowed-catch": {
-      "count": 5
     }
   },
   "server/agent-models/adapters/claude.ts": {
@@ -663,11 +509,6 @@
       "count": 12
     }
   },
-  "server/agent-models/engine/index.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
   "server/agent-models/engine/io.ts": {
     "no-unsafe-finally": {
       "count": 1
@@ -676,22 +517,9 @@
       "count": 2
     }
   },
-  "server/agent-models/engine/transaction.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "server/agent-models/routes.ts": {
-    "od/no-swallowed-catch": {
-      "count": 3
-    }
-  },
   "server/agent-models/service.ts": {
     "od/no-process-env": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/agents/adapters.ts": {
@@ -721,9 +549,6 @@
   "server/agents/dsh-recovery.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/agents/environment.ts": {
@@ -733,9 +558,6 @@
   },
   "server/agents/invocation.ts": {
     "od/no-process-env": {
-      "count": 3
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -780,17 +602,9 @@
       "count": 4
     }
   },
-  "server/agents/turn-guard.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "server/agents/turn-policy.ts": {
     "od/no-cjk-literal": {
       "count": 8
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/child-processes.ts": {
@@ -801,9 +615,6 @@
   "server/config-path.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/desktop-diagnostics.ts": {
@@ -812,22 +623,11 @@
     },
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/desktop-extra-ca.ts": {
     "od/no-process-env": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "server/desktop-startup.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/desktop-watchdog.ts": {
@@ -838,26 +638,10 @@
   "server/diagnostics.ts": {
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "server/events.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "server/example-previews.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/executables.ts": {
     "od/no-process-env": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -873,9 +657,6 @@
     },
     "od/no-raw-fetch": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 5
     }
   },
   "server/github-stars.ts": {
@@ -900,9 +681,6 @@
     },
     "od/no-process-env": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/mcp/account.ts": {
@@ -921,17 +699,11 @@
   "server/mcp/cli-shim.ts": {
     "od/no-process-env": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/mcp/doctor.ts": {
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 5
     }
   },
   "server/mcp/hosts.ts": {
@@ -939,19 +711,9 @@
       "count": 18
     }
   },
-  "server/mcp/install-transaction.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "server/mcp/runtime-path.ts": {
     "od/no-process-env": {
       "count": 2
-    }
-  },
-  "server/mcp/runtime-state.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/mcp/tools.ts": {
@@ -996,35 +758,16 @@
   "server/projects/account-models.ts": {
     "od/no-cjk-literal": {
       "count": 6
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "server/projects/analytics.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "server/projects/archive-upload.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/projects/archive.ts": {
     "od/no-cjk-literal": {
       "count": 4
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "server/projects/entities.ts": {
     "od/no-cjk-literal": {
       "count": 13
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1
@@ -1033,9 +776,6 @@
   "server/projects/prism-templates.ts": {
     "od/no-process-env": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 6
     }
   },
   "server/projects/schema.ts": {
@@ -1060,15 +800,9 @@
     },
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/projects/watcher.ts": {
-    "od/no-swallowed-catch": {
-      "count": 3
-    },
     "unicorn/no-useless-spread": {
       "count": 1
     }
@@ -1082,9 +816,6 @@
     },
     "od/no-locale-branch": {
       "count": 29
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/providers/atlascloud.ts": {
@@ -1109,9 +840,6 @@
   "server/providers/desktop-account.ts": {
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/providers/desktop-secrets.ts": {
@@ -1120,14 +848,6 @@
     },
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "server/providers/error-body.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/providers/errors.ts": {
@@ -1138,9 +858,6 @@
   "server/providers/fal.ts": {
     "od/no-raw-fetch": {
       "count": 4
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     },
     "unicorn/no-useless-fallback-in-spread": {
       "count": 1
@@ -1253,15 +970,7 @@
     "od/no-process-env": {
       "count": 3
     },
-    "od/no-swallowed-catch": {
-      "count": 3
-    },
     "unicorn/no-useless-spread": {
-      "count": 1
-    }
-  },
-  "server/remake/caption-evidence.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -1276,9 +985,6 @@
     },
     "od/no-error-message-match": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "server/remake/keyframe-review.ts": {
@@ -1318,9 +1024,6 @@
   "server/remake/routes.ts": {
     "od/no-cjk-literal": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/remake/scene-plan.ts": {
@@ -1380,9 +1083,6 @@
   "server/signed-config/store.ts": {
     "od/no-process-env": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/skills/store.ts": {
@@ -1399,22 +1099,11 @@
   "server/storage-maintenance.ts": {
     "od/no-process-env": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "server/toolchain.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/tracking.ts": {
     "od/no-process-env": {
       "count": 4
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "server/voice-companion.ts": {
@@ -1487,9 +1176,6 @@
     },
     "od/no-locale-branch": {
       "count": 56
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "shared/api-environment.ts": {
@@ -1513,9 +1199,6 @@
     },
     "od/no-locale-branch": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "shared/canvas-port-specs.ts": {
@@ -1531,16 +1214,6 @@
   "shared/canvas-quick-spawn.ts": {
     "od/no-cjk-literal": {
       "count": 99
-    }
-  },
-  "shared/desktop-fault.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "shared/external-urls.ts": {
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "shared/image-scenarios.ts": {
@@ -1581,11 +1254,6 @@
       "count": 1
     }
   },
-  "shared/prism-templates.ts": {
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
   "shared/prompt-mentions.ts": {
     "od/no-cjk-literal": {
       "count": 8
@@ -1603,14 +1271,6 @@
     },
     "od/no-locale-branch": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "shared/runtime-config.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "shared/scene-dialogue.ts": {
@@ -1650,9 +1310,6 @@
     },
     "od/no-locale-branch": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "shared/ui-preferences.ts": {
@@ -1699,9 +1356,6 @@
     },
     "od/no-raw-storage": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "tests/agent-guard.test.ts": {
@@ -1710,9 +1364,6 @@
     },
     "od/no-process-env": {
       "count": 7
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "tests/agent-hermes.test.ts": {
@@ -1727,26 +1378,13 @@
     "od/no-raw-storage": {
       "count": 1
     },
-    "od/no-swallowed-catch": {
-      "count": 1
-    },
     "od/no-window-bus": {
-      "count": 2
-    }
-  },
-  "tests/agent-models/antigravity.test.ts": {
-    "od/no-swallowed-catch": {
       "count": 2
     }
   },
   "tests/agent-models/catalog-api.test.ts": {
     "od/no-process-env": {
       "count": 3
-    }
-  },
-  "tests/agent-models/codex-claude.test.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "tests/agent-models/engine.test.ts": {
@@ -1757,11 +1395,6 @@
   "tests/agent-models/integration.test.ts": {
     "od/no-process-env": {
       "count": 4
-    }
-  },
-  "tests/agent-models/opencode-hermes.test.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "tests/agent-models/service.test.ts": {
@@ -1938,9 +1571,6 @@
   "tests/helpers/browser.ts": {
     "od/no-process-env": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "tests/host.test.ts": {
@@ -1960,9 +1590,6 @@
     },
     "od/no-raw-storage": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 14
     },
     "od/no-window-bus": {
       "count": 3
@@ -1989,11 +1616,6 @@
       "count": 2
     }
   },
-  "tests/media-processes.test.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "tests/media-thumbnail-cases.ts": {
     "od/no-cjk-literal": {
       "count": 1
@@ -2015,16 +1637,10 @@
     },
     "od/no-raw-storage": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "tests/node-param-dock-popovers.test.ts": {
     "od/no-process-env": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -2054,9 +1670,6 @@
       "count": 5
     },
     "od/no-raw-storage": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     },
     "od/no-window-bus": {
@@ -2120,9 +1733,6 @@
     },
     "od/no-raw-storage": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "tests/opend-7383-featured-refresh.test.ts": {
@@ -2131,9 +1741,6 @@
     },
     "od/no-raw-storage": {
       "count": 4
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "tests/opend-7406-desktop-theme-persistence.test.ts": {
@@ -2142,9 +1749,6 @@
     },
     "od/no-raw-storage": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     },
     "od/no-window-bus": {
       "count": 1
@@ -2157,9 +1761,6 @@
   },
   "tests/opend-7411-node-local-coding-agents.test.ts": {
     "od/no-process-env": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -2190,9 +1791,6 @@
     },
     "od/no-raw-storage": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "tests/openskydive-browser.test.ts": {
@@ -2209,9 +1807,6 @@
   "tests/openskydive-hardening.test.ts": {
     "od/no-process-env": {
       "count": 7
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "tests/pi-agent-browser.test.ts": {
@@ -2407,11 +2002,6 @@
       "count": 1
     }
   },
-  "web/src/api/client.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "web/src/api/remake.ts": {
     "od/no-api-path-literal": {
       "count": 15
@@ -2423,9 +2013,6 @@
     }
   },
   "web/src/api/sse.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    },
     "od/no-window-bus": {
       "count": 2
     }
@@ -2433,9 +2020,6 @@
   "web/src/api/transport.ts": {
     "od/no-raw-fetch": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "web/src/components/ProjectDownload.tsx": {
@@ -2455,9 +2039,6 @@
     },
     "od/no-locale-branch": {
       "count": 43
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "web/src/components/agent/AgentPanel.tsx": {
@@ -2469,9 +2050,6 @@
     },
     "od/no-locale-branch": {
       "count": 102
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     },
     "react-hooks/exhaustive-deps": {
       "count": 4
@@ -2548,9 +2126,6 @@
     },
     "od/no-locale-branch": {
       "count": 6
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "web/src/components/agent/TextService.tsx": {
@@ -2559,16 +2134,10 @@
     },
     "od/no-locale-branch": {
       "count": 32
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/agent/useReadTaskResults.ts": {
     "od/no-raw-storage": {
-      "count": 2
-    },
-    "od/no-swallowed-catch": {
       "count": 2
     }
   },
@@ -2578,11 +2147,6 @@
     },
     "od/no-locale-branch": {
       "count": 14
-    }
-  },
-  "web/src/components/canvas/CanvasScrollbars.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/canvas/CanvasWorkspace.tsx": {
@@ -2597,9 +2161,6 @@
     },
     "od/no-raw-fetch": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     },
     "od/no-window-bus": {
       "count": 2
@@ -2641,9 +2202,6 @@
     },
     "od/no-locale-branch": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     },
     "react-hooks/exhaustive-deps": {
       "count": 2
@@ -2719,9 +2277,6 @@
     },
     "od/no-locale-branch": {
       "count": 14
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/canvas/nodes/DirectorNode.tsx": {
@@ -2767,9 +2322,6 @@
   "web/src/components/canvas/nodes/RecoverableMedia.tsx": {
     "od/no-cjk-literal": {
       "count": 17
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     },
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -2893,16 +2445,8 @@
       "count": 1
     }
   },
-  "web/src/components/common/InlineVideo.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "web/src/components/common/ModelPicker.tsx": {
     "od/no-raw-storage": {
-      "count": 2
-    },
-    "od/no-swallowed-catch": {
       "count": 2
     }
   },
@@ -2920,11 +2464,6 @@
     },
     "od/no-locale-branch": {
       "count": 13
-    }
-  },
-  "web/src/components/common/SkillMarkdownView.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/common/WorkspaceBillingActions.tsx": {
@@ -2965,9 +2504,6 @@
       "count": 30
     },
     "od/no-raw-fetch": {
-      "count": 1
-    },
-    "od/no-swallowed-catch": {
       "count": 1
     },
     "od/no-window-bus": {
@@ -3012,11 +2548,6 @@
       "count": 1
     }
   },
-  "web/src/components/home/CardCover.tsx": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "web/src/components/home/CommunityView.tsx": {
     "od/no-cjk-literal": {
       "count": 40
@@ -3055,9 +2586,6 @@
     },
     "od/no-locale-branch": {
       "count": 31
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     },
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -3108,9 +2636,6 @@
     "od/no-raw-fetch": {
       "count": 1
     },
-    "od/no-swallowed-catch": {
-      "count": 5
-    },
     "react-hooks/exhaustive-deps": {
       "count": 1
     },
@@ -3131,9 +2656,6 @@
       "count": 55
     },
     "od/no-raw-storage": {
-      "count": 2
-    },
-    "od/no-swallowed-catch": {
       "count": 2
     }
   },
@@ -3181,9 +2703,6 @@
     "od/no-locale-branch": {
       "count": 51
     },
-    "od/no-swallowed-catch": {
-      "count": 3
-    },
     "unicorn/no-useless-spread": {
       "count": 1
     }
@@ -3202,9 +2721,6 @@
     },
     "od/no-error-message-match": {
       "count": 20
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "web/src/components/remake/AdaptStudio.tsx": {
@@ -3214,9 +2730,6 @@
     "od/no-raw-storage": {
       "count": 3
     },
-    "od/no-swallowed-catch": {
-      "count": 5
-    },
     "react-hooks/exhaustive-deps": {
       "count": 2
     }
@@ -3224,11 +2737,6 @@
   "web/src/components/remake/ProductionSettings.tsx": {
     "od/no-cjk-literal": {
       "count": 55
-    }
-  },
-  "web/src/components/remake/adapt-input.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/remake/cast-portraits.ts": {
@@ -3252,9 +2760,6 @@
   "web/src/components/remake/production-scope.ts": {
     "od/no-cjk-literal": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/settings/AgentManagerPanel.tsx": {
@@ -3290,9 +2795,6 @@
     },
     "od/no-locale-branch": {
       "count": 41
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/settings/LocalIntegrationCleanup.tsx": {
@@ -3334,9 +2836,6 @@
     },
     "od/no-raw-storage": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 4
     }
   },
   "web/src/components/settings/SettingsCenter.tsx": {
@@ -3348,9 +2847,6 @@
     },
     "od/no-locale-branch": {
       "count": 160
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/settings/SettingsNavRail.tsx": {
@@ -3374,9 +2870,6 @@
     },
     "od/no-locale-branch": {
       "count": 5
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/components/storyboard/StoryboardView.tsx": {
@@ -3413,9 +2906,6 @@
     "od/no-locale-branch": {
       "count": 64
     },
-    "od/no-swallowed-catch": {
-      "count": 16
-    },
     "od/no-window-bus": {
       "count": 6
     },
@@ -3440,9 +2930,6 @@
     },
     "od/no-locale-branch": {
       "count": 9
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     },
     "react-hooks/exhaustive-deps": {
       "count": 2
@@ -3492,9 +2979,6 @@
     },
     "od/no-locale-branch": {
       "count": 26
-    },
-    "od/no-swallowed-catch": {
-      "count": 10
     }
   },
   "web/src/components/workbenches/videoeditor/EditorTimeline.tsx": {
@@ -3511,9 +2995,6 @@
     },
     "od/no-locale-branch": {
       "count": 47
-    },
-    "od/no-swallowed-catch": {
-      "count": 3
     }
   },
   "web/src/components/workbenches/videoeditor/timelinePreflight.ts": {
@@ -3537,9 +3018,6 @@
   "web/src/diagnostics/clientDiagnostics.ts": {
     "od/no-error-message-match": {
       "count": 1
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "web/src/layouts/RootLayout.tsx": {
@@ -3548,9 +3026,6 @@
     },
     "od/no-locale-branch": {
       "count": 9
-    },
-    "od/no-swallowed-catch": {
-      "count": 5
     },
     "react-hooks/exhaustive-deps": {
       "count": 1
@@ -3583,14 +3058,6 @@
   "web/src/platform/models.ts": {
     "od/no-raw-storage": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
-  "web/src/router/paths.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/seo/useDocumentMeta.ts": {
@@ -3609,11 +3076,6 @@
       "count": 3
     }
   },
-  "web/src/store/login-poll.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
-    }
-  },
   "web/src/store/preferences.ts": {
     "od/no-raw-storage": {
       "count": 3
@@ -3625,9 +3087,6 @@
     },
     "od/no-locale-branch": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/store/useAppStore.ts": {
@@ -3646,15 +3105,7 @@
     "od/no-raw-storage": {
       "count": 1
     },
-    "od/no-swallowed-catch": {
-      "count": 39
-    },
     "unicorn/no-useless-fallback-in-spread": {
-      "count": 1
-    }
-  },
-  "web/src/store/useRuntimeConfig.ts": {
-    "od/no-swallowed-catch": {
       "count": 1
     }
   },
@@ -3674,9 +3125,6 @@
   "web/src/tracking/tracert.ts": {
     "od/no-raw-storage": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 16
     }
   },
   "web/src/utils/accountBilling.ts": {
@@ -3690,14 +3138,6 @@
   "web/src/utils/agentSelectionMemory.ts": {
     "od/no-raw-storage": {
       "count": 4
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
-    }
-  },
-  "web/src/utils/animateSpinner.ts": {
-    "od/no-swallowed-catch": {
-      "count": 1
     }
   },
   "web/src/utils/errorDisplay.ts": {
@@ -3714,9 +3154,6 @@
     },
     "od/no-raw-storage": {
       "count": 2
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "web/src/utils/importFilesToCanvas.ts": {
@@ -3725,15 +3162,9 @@
     },
     "od/no-locale-branch": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "web/src/utils/lazyWithRetry.ts": {
-    "od/no-swallowed-catch": {
-      "count": 7
-    },
     "unicorn/no-useless-spread": {
       "count": 2
     }
@@ -3775,9 +3206,6 @@
   "web/src/utils/workspaceLayoutPrefs.ts": {
     "od/no-raw-storage": {
       "count": 3
-    },
-    "od/no-swallowed-catch": {
-      "count": 2
     }
   },
   "web/vite.config.ts": {

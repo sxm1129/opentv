@@ -50,7 +50,7 @@ export async function sealVerified(box: SecretBox, value: string) {
     const encrypted = await box('seal', value);
     if (encrypted && await box('open', encrypted) === value) return encrypted;
   } catch {
-    // Native errors can contain secret material.
+    // fail-open: closed fallback throws KeychainUnavailableError; native errors can contain secret material
   }
   throw new KeychainUnavailableError();
 }

@@ -14,7 +14,7 @@ export function startupMaintenance(store: ProjectStore, watcher: ProjectWatcher 
     await store.ensureRoot();
     if (!watcher) return;
     watcher.watchProjectsRoot(store);
-    await watcher.syncProjects(store).catch(() => undefined);
+    await watcher.syncProjects(store).catch(() => undefined); // fail-open: initial project sync failure is retried by watcher events
   }
   return {
     recoverOnce,
@@ -25,7 +25,7 @@ export function startupMaintenance(store: ProjectStore, watcher: ProjectWatcher 
       });
     },
     async drain() {
-      await pending?.catch(() => {});
+      await pending?.catch(() => {}); // fail-open: drain waits for startup settlement; start() already surfaces failure
     },
   };
 }

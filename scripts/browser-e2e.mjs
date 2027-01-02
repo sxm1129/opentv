@@ -869,7 +869,7 @@ async function main() {
         drawers: [...document.querySelectorAll('.otv-drawer')].map((d) => d.getAttribute('aria-label')),
       }));
       console.error('DEBUG FAIL INFO:', JSON.stringify({ infoDump, consoleErrors, pageErrors, http500s }, null, 2));
-    } catch {}
+    } catch { /* fail-open: best-effort debug dump before rethrowing original error */ }
     throw err;
   } finally {
     await browser.close();

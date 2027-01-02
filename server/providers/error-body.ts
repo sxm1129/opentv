@@ -14,7 +14,7 @@ export async function readErrorBody(response: Response): Promise<unknown> {
       size += part.length;
     }
     return JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
-  } catch {
+  } catch { // fail-open: unreadable or non-JSON error body returns undefined
     return undefined;
   } finally {
     void reader.cancel().catch(() => {});

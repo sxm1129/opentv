@@ -61,7 +61,7 @@ export async function augmentDesktopPath(
 ): Promise<string> {
   const delimiter = platform === 'win32' ? ';' : path.delimiter;
   const candidates = await asyncToolchainDirs(env, platform);
-  const available = await Promise.all(candidates.map(dir => access(dir).then(() => true, () => false)));
+  const available = await Promise.all(candidates.map(dir => access(dir).then(() => true, () => false))); // fail-open: skip inaccessible PATH candidate
   const existing = basePath.split(delimiter).filter(Boolean);
   const seen = new Set(existing.map(dir => (platform === 'win32' ? dir.toLowerCase() : dir)));
   const merged = [...existing];
@@ -477,7 +477,7 @@ export class DesktopSidecarManager {
             child.kill('SIGTERM');
           }
         } catch {
-          // The process may already be exiting.
+          // fail-open: the process may already be exiting.
         }
       };
       if (child.connected) {
@@ -495,7 +495,7 @@ export class DesktopSidecarManager {
         try {
           force('shutdown_deadline');
         } catch {
-          // Process already exited.
+          // fail-open: process already exited.
         }
         if (!settled) killTimer = setTimeout(() => {
           if (child.exitCode !== null || child.signalCode != null) return done();

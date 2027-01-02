@@ -29,7 +29,7 @@ export async function ownsUpdateProtocol(
     if (handler.path.toLowerCase() !== executable.toLowerCase()) return false;
     if (client.isDefaultProtocolClient(updateProtocol, executable, ['--'])) return true;
     return (await mergedCommand(updateProtocol)).toLowerCase() === `"${executable}" -- "%1"`.toLowerCase();
-  } catch {
+  } catch { // fail-open: protocol lookup failure returns false (unverified)
     return false;
   }
 }

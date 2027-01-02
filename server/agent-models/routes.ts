@@ -43,7 +43,7 @@ export function agentRoutes(service: ReturnType<typeof createAgentService>) {
     return c.json(await service.models(id.data));
   });
   app.post('/restore', async c => {
-    const body = restore.safeParse(await c.req.json().catch(() => null));
+    const body = restore.safeParse(await c.req.json().catch(() => null)); // fail-open: closed fallback passes null to safeParse so invalid JSON throws invalid_request
     if (!body.success) throw new SwitchError('invalid_request');
     return c.json(await service.restore(body.data.agent));
   });
@@ -53,12 +53,12 @@ export function agentRoutes(service: ReturnType<typeof createAgentService>) {
     return app;
   }
   app.post('/preview', async c => {
-    const body = selection.safeParse(await c.req.json().catch(() => null));
+    const body = selection.safeParse(await c.req.json().catch(() => null)); // fail-open: closed fallback passes null to safeParse so invalid JSON throws invalid_request
     if (!body.success) throw new SwitchError('invalid_request');
     return c.json(await service.preview(body.data.agent, body.data.model));
   });
   app.post('/enable', async c => {
-    const body = activation.safeParse(await c.req.json().catch(() => null));
+    const body = activation.safeParse(await c.req.json().catch(() => null)); // fail-open: closed fallback passes null to safeParse so invalid JSON throws invalid_request
     if (!body.success) throw new SwitchError('invalid_request');
     return c.json(await service.enable(body.data.agent, body.data.model, body.data.previewId));
   });

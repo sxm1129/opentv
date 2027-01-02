@@ -29,7 +29,7 @@ export class EventBus {
       try {
         listener(fullEvent);
       } catch {
-        // Ignore individual subscriber delivery errors so other listeners continue receiving events.
+        // fail-open: ignore individual subscriber delivery errors so other listeners continue
       }
     }
     return fullEvent;

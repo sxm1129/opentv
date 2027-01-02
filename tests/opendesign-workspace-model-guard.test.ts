@@ -2217,7 +2217,7 @@ test('OPEND-7191 browser E2E: Plus -> Free -> Reload -> Plus, Free agent reopen,
   assert.equal(freeDockState.hasSwitchWsBtn, true);
 
   // Attempt clicking disabled run button & pressing Cmd+Enter -> 0 /run and 0 outbound video submits.
-  await page.click('[data-testid="dock-run-btn"]').catch(() => undefined);
+  await page.click('[data-testid="dock-run-btn"]').catch(() => undefined); // fail-open: disabled run button may ignore or reject click
   await page.keyboard.down('Meta');
   await page.keyboard.press('Enter');
   await page.keyboard.up('Meta');

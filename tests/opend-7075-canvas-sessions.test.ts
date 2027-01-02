@@ -735,7 +735,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
         try {
           localStorage.setItem('opentv.locale', 'zh-CN');
         } catch {
-          // ignore
+          // fail-open: localStorage may be unavailable before document navigation
         }
       });
 

@@ -279,7 +279,7 @@ export async function optimizeNodePrompt(
         };
       }
     } catch {
-      // Fall back gracefully when no text model/provider is configured or reachable.
+      // fail-open: fall back when no text model/provider is configured or reachable
     }
   }
 
@@ -358,7 +358,7 @@ export async function translateNodePrompt(
         };
       }
     } catch {
-      // Surface unavailable gracefully so the UI does not overwrite the user's draft with an identical string.
+      // fail-open: leave draft untouched when translation provider is unavailable
     }
   }
 

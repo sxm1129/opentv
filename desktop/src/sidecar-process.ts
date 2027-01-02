@@ -32,7 +32,7 @@ export function killSidecarTree(child: ChildProcess) {
         return process.kill(-child.pid, 'SIGKILL');
       }
       return true;
-    } catch { /* Fall back to the child handle. */ }
+    } catch { /* fail-open: fall back to the child handle. */ }
   }
   return child.kill('SIGKILL');
 }

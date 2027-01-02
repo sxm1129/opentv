@@ -13,7 +13,7 @@ export function endpoints(dsn: string) {
         url.password || url.search || url.hash || !/\/\d+$/.test(url.pathname)) return;
     const base = url.origin + url.pathname.replace(/\/(\d+)$/, '/api/$1');
     return { envelope: base + '/envelope/', key: url.username, minidump: base + '/minidump/?sentry_key=' + url.username };
-  } catch { return; }
+  } catch { return; } // fail-open: invalid DSN disables reporter (returns undefined)
 }
 
 export type Role = 'main' | 'sidecar' | 'renderer' | 'gpu' | 'child';
@@ -79,7 +79,7 @@ export function createReporter(options: {
           signal: AbortSignal.any([AbortSignal.timeout(3000), controller.signal]),
         });
         if (response.status >= 500 || [407, 408, 429].includes(response.status)) return;
-      } catch { return; }
+      } catch { return; } // fail-open: failed send leaves item queued for retry
       queue = queue.filter(entry => entry !== item);
       save();
     }

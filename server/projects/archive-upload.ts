@@ -235,7 +235,7 @@ export async function receiveArchive(request: Request, maxBytes: number, incomin
     }
     return { file, name, filename, dispose };
   } catch (error) {
-    await writing?.catch(() => {});
+    await writing?.catch(() => {}); // fail-open: preserve original error after waiting for pending write before dispose
     await dispose();
     throw error;
   }

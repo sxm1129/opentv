@@ -158,7 +158,7 @@ export async function checkStdioMcpTransport(
   }
 
   const target = [transport.command, ...transport.args].join(' ');
-  const command = await agentInvocation(transport.command, transport.args).catch(() => null);
+  const command = await agentInvocation(transport.command, transport.args).catch(() => null); // fail-open: closed fallback returns MCP_CONFIG_INVALID when launcher cannot be resolved
   if (!command) return {
     ok: false, transport: 'stdio', target, latencyMs: Date.now() - startedAt,
     code: 'MCP_CONFIG_INVALID', error: 'Unsupported or unreadable stdio launcher.',
@@ -188,7 +188,7 @@ export async function checkStdioMcpTransport(
       try {
         child.stdin?.end();
       } catch {
-        // Ignore
+        // fail-open: best-effort stdin close while terminating doctor subprocess
       }
       if (child.exitCode !== null) return;
       try {
@@ -300,7 +300,7 @@ export async function checkStdioMcpTransport(
         };
         if (typeof parsed.totalCount === 'number') projectCount = parsed.totalCount;
       } catch {
-        // Non-fatal
+        // fail-open: optional project count probe failure does not fail stdio health check
       }
 
       finish({
@@ -551,7 +551,7 @@ export async function checkHttpMcpEndpoint(
       };
       if (typeof parsed.totalCount === 'number') projectCount = parsed.totalCount;
     } catch {
-      // Non-fatal
+      // fail-open: optional project count probe failure does not fail HTTP health check
     }
 
     return {
@@ -581,7 +581,7 @@ export async function checkHttpMcpEndpoint(
         method: 'DELETE',
         headers: { ...auth, 'Mcp-Session-Id': sessionId },
         signal: AbortSignal.timeout(3_000),
-      }).catch(() => undefined);
+      }).catch(() => undefined); // fail-open: best-effort DELETE of diagnostic MCP session
     }
   }
 }

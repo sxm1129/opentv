@@ -12,7 +12,7 @@ export async function readableExtraCa(env: NodeJS.ProcessEnv): Promise<string | 
     await access(file, constants.R_OK);
     return file;
   } catch {
-    // A missing, inaccessible or stale PEM must not prevent offline startup.
+    // fail-open: a missing, inaccessible or stale PEM must not prevent offline startup.
     return;
   }
 }

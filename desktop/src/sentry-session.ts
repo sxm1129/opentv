@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import path from 'node:path';
 
 export function readRecord(file: string) {
-  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
+  try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } // fail-open: missing or corrupt record
 }
 
 export function persist(file: string, data: unknown) {
@@ -19,7 +19,7 @@ export function persist(file: string, data: unknown) {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file + '.tmp', JSON.stringify(data), { mode: 0o600 });
     renameSync(file + '.tmp', file);
-  } catch { /* Never block startup or shutdown. */ }
+  } catch { /* fail-open: never block startup or shutdown. */ }
 }
 
 export function sessionHealth(dir: string, release: string, channel: string, send: (item: object) => void) {

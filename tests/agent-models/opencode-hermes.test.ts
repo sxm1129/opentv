@@ -36,7 +36,7 @@ async function fixture(t: TestContext): Promise<AgentContext> {
         throw error;
       }
     },
-    exists: async file => file.startsWith(home + sep) && await access(file).then(() => true, () => false),
+    exists: async file => file.startsWith(home + sep) && await access(file).then(() => true, () => false), // fail-open: missing local file reports as non-existent
   };
 }
 

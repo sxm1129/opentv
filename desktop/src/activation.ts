@@ -21,7 +21,7 @@ export function findActivation(args: string[], candidate: boolean, cwd = process
     try {
       if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) return { file };
     } catch {
-      // A removable volume or another user's file can be inaccessible.
+      // fail-open: a removable volume or another user's file can be inaccessible.
     }
   }
 }

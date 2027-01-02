@@ -39,7 +39,7 @@ export function superviseSidecar(manager: Manager, events: {
         attempts = attempts.filter(at => now - at < 60_000);
         if (failures >= 3 || attempts.length >= 3) break;
         await timers.setTimeout(1_000 * 2 ** Math.max(failures, attempts.length), undefined,
-          { signal: shutdown.signal }).catch(() => {});
+          { signal: shutdown.signal }).catch(() => {}); // fail-open: abort wakes backoff sleep; checked on next line
         if (shutdown.signal.aborted) return;
         attempts.push(Date.now());
       }

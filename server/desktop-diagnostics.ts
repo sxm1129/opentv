@@ -62,6 +62,6 @@ export async function desktopRequest(port: number, message: unknown, apiToken?: 
         return;
       }
     }
-  } catch { /* The shell can still export its own evidence. */ }
+  } catch { /* fail-open: shell can still export its own diagnostics evidence */ }
   send({ type: 'archive', id: request.id });
 }

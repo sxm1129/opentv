@@ -12,7 +12,7 @@ function bundledMedia(root: string, file: string): Handler {
   const serve = serveStatic({ path: filename });
   return async (c, next) => {
     // Refuse links in the media directory or the file itself.
-    const actual = await realpath(filename).catch(() => null);
+    const actual = await realpath(filename).catch(() => null); // fail-open: closed fallback treats missing or unresolvable preview path as not found
     if (!actual || actual !== path.join(await realpath(root), file)) return c.notFound();
     if (!(await stat(actual)).isFile()) return c.notFound();
     c.header('Accept-Ranges', 'bytes');

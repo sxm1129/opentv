@@ -67,7 +67,7 @@ function safeExec(cmd, args, timeoutMs = 2000) {
       timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-  } catch {
+  } catch { // fail-open: missing or failing diagnostic command returns empty output
     return '';
   }
 }
@@ -95,7 +95,7 @@ function detectFreeDiskGb(targetPath) {
         return round1(availBytes / 1024 ** 3);
       }
     } catch {
-      /* try next candidate */
+      /* fail-open: inaccessible candidate path tries next disk probe candidate */
     }
   }
   return 0;

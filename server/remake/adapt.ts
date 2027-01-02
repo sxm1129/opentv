@@ -1035,7 +1035,7 @@ export class AdaptService {
     const shotCount = input.shotCount ?? 'auto';
     const aspectRatio = input.aspectRatio ?? analysis.aspectRatio ?? '9:16';
     const liveAction = input.targetStyle === LIVE_ACTION_STYLE;
-    const videoModels = await this.providers.listModels?.({ modality: 'video' }).catch(() => []);
+    const videoModels = await this.providers.listModels?.({ modality: 'video' }).catch(() => []); // fail-open: video model listing failure defaults to empty list for fallback selection
     const automatic = liveAction && shotCount === 'auto';
     if (input.videoModelMode === 'fixed' && !input.videoModel?.trim()) {
       throw new RemakeError(422, 'VIDEO_UNAVAILABLE', '请先指定视频模型。');
@@ -1285,7 +1285,7 @@ export class AdaptService {
         const imgPath = await this.remake.libraryImage(char.libraryItemId);
         return { buffer: await readFile(imgPath), filename: `${char.id}.png`, source: 'generated' };
       } catch {
-        // Fall through to photoUrl resolution if library lookup fails.
+        // fail-open: fall through to photoUrl resolution when library lookup fails
       }
     }
     if (char.photoUrl) {
@@ -1294,7 +1294,7 @@ export class AdaptService {
         try {
           const { absPath } = await this.resolveMediaFile(analysisId, decodeURIComponent(m[2]));
           return { buffer: await readFile(absPath), filename: `${char.id}.png`, source: 'uploaded' };
-        } catch {
+        } catch { // fail-open: unreadable or missing uploaded photo returns null
           return null;
         }
       }

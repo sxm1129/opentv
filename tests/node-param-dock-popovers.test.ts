@@ -873,7 +873,7 @@ describe('NodeParamDock popover positioning & dismissal regressions (OPEND-7065,
                 contentType: 'application/json',
                 body: JSON.stringify({ error: 'simulated run response' }),
               })
-              .catch(() => undefined);
+              .catch(() => undefined); // fail-open: deferred simulated run response may fire after page close
           };
           return;
         }

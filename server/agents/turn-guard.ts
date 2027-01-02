@@ -339,7 +339,7 @@ export class TurnGuard {
       if (name === 'open_project') return result;
       const revision = output?.canvasRevision ?? output?.canvas?.revision;
       if (revision && revision !== b.revision) {
-        const after = output.canvas ?? await store.getCanvas(b.projectId, b.canvasId).catch(() => undefined);
+        const after = output.canvas ?? await store.getCanvas(b.projectId, b.canvasId).catch(() => undefined); // fail-open: optional post-commit canvas read falls back to undefined snapshot
         this.recordCommit(revision, after?.id === b.canvasId && after.revision === revision ? after : undefined);
         if (this.onReceipt && canvasWrites.has(name) && !executeTools.has(name)) {
           // Report committed graph changes only. A later writer must never be credited to this turn.

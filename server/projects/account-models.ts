@@ -481,7 +481,7 @@ export async function prepareAudioModelUpdate(
   const canvas = await getCanvas();
   const node = canvas.nodes.find(node => node.id === nodeId);
   const models = node?.type === 'audio' && service.listModels
-    ? await service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => [])
+    ? await service.listModels({ modality: 'audio', providerId: patch.providerId }).catch(() => []) // fail-open: optional audio model listing failure falls back to empty list
     : [];
   return { canvasId: canvas.id, models };
 }

@@ -219,7 +219,7 @@ async function resolveBestMirror(request: typeof fetch, signal: AbortSignal): Pr
         return { endpoint, label, ms: performance.now() - t0 };
       }
       return null;
-    } catch {
+    } catch { // fail-open: unreachable mirror endpoint probe returns null
       return null;
     }
   };

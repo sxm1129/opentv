@@ -35,5 +35,5 @@ export async function prewarmAppImage(root: string) {
       }
     };
     await Promise.all([worker(), worker()]);
-  } catch { /* A missing manifest or inaccessible mount must never prevent launch. */ }
+  } catch { /* fail-open: a missing manifest or inaccessible mount must never prevent launch. */ }
 }

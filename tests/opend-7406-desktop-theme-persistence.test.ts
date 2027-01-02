@@ -954,7 +954,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
             persisted = JSON.parse(await readFile(configPath, 'utf8')) as { settings?: { theme?: string } };
             if (persisted.settings?.theme === 'light') break;
           } catch {
-            // Wait for atomic rename.
+            // fail-open: retry polling until atomic config rename completes
           }
           await new Promise((r) => setTimeout(r, 50));
         }
@@ -1063,7 +1063,7 @@ describe('OPEND-7406: cross-port UI preference persistence & legacy migration', 
             };
             if (backfilled.settings?.theme === 'light' && backfilled.settings?.locale === 'en-US') break;
           } catch {
-            // Wait for backfill PATCH.
+            // fail-open: retry polling until backfill PATCH persists valid JSON
           }
           await new Promise((r) => setTimeout(r, 50));
         }

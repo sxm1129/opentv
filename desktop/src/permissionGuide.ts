@@ -490,7 +490,7 @@ export async function openPermissionGuideWindow(options: {
   if (guideWindow && !guideWindow.isDestroyed()) {
     void guideWindow.webContents
       .executeJavaScript(`window.__SET_GUIDE_PANE__ && window.__SET_GUIDE_PANE__(${JSON.stringify(pane)}); true;`)
-      .catch(() => undefined);
+      .catch(() => undefined); // fail-open: guide window may close before script runs
     guideWindow.showInactive();
     guideWindow.moveTop?.();
     return readNativeMacPermissions(systemPreferences);
@@ -566,7 +566,7 @@ export async function openPermissionGuideWindow(options: {
     const view = { accessibility: st.accessibility, screenCapture: st.screenCapture, returning };
     void guideWindow.webContents
       .executeJavaScript(`window.__UPDATE_GUIDE_STATUS__ && window.__UPDATE_GUIDE_STATUS__(${JSON.stringify(view)}); true;`)
-      .catch(() => undefined);
+      .catch(() => undefined); // fail-open: guide window may close before status update runs
     if (returning && !autoCloseTimer) {
       autoCloseTimer = setTimeout(() => {
         autoCloseTimer = null;

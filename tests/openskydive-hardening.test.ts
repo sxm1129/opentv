@@ -210,7 +210,7 @@ async function fakePython(file: string, pidFile: string) {
 
 async function readPids(pidFile: string) {
   return waitFor(async () => {
-    const text = (await readFile(pidFile, 'utf8').catch(() => '')).trim();
+    const text = (await readFile(pidFile, 'utf8').catch(() => '')).trim(); // fail-open: poll until child process writes pid file
     const pids = text.split(/\s+/).map(Number);
     return pids.length === 2 && pids.every(pid => pid > 1) ? pids : undefined;
   }, pidFile);

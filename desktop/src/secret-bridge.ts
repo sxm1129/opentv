@@ -27,7 +27,7 @@ export function attachSecretBridge(child: ChildProcess, storage: DesktopStorage)
         if (plaintext.startsWith(namespace)) result = plaintext.slice(namespace.length);
       }
     } catch {
-      // Never send native errors or key material in diagnostics.
+      // fail-open: never send native errors or key material in diagnostics.
     }
     if (child.connected) child.send({ type: 'opentv:secret-result', id, result }, () => {});
   });

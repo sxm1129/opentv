@@ -27,7 +27,7 @@ export async function shellPreferences(storage: ShellSdk['storage']): Promise<Pr
         }
       }
     } catch {
-      // A damaged session draft must not prevent the product from mounting.
+      // fail-open: a damaged session draft must not prevent the product from mounting.
     }
   }
   return {

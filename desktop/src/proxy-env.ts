@@ -25,7 +25,7 @@ function httpProxyEndpoint(raw: string): string | undefined {
     decodeURIComponent(url.username);
     decodeURIComponent(url.password);
     return url.username || url.password ? url.href : url.origin;
-  } catch {
+  } catch { // fail-open: malformed inherited proxy URL is ignored without logging
     return;
   }
 }
@@ -132,7 +132,7 @@ export async function resolveSystemProxyEnv(): Promise<NodeJS.ProcessEnv> {
       return parseWindowsInternetSettingsProxyOutput(stdout);
     }
   } catch {
-    // Chromium may still resolve a working proxy without access to OS tools.
+    // fail-open: Chromium may still resolve a working proxy without access to OS tools.
   }
   return {};
 }

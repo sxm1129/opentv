@@ -445,7 +445,7 @@ export async function readMultipartWithLimit(
     req.signal.removeEventListener('abort', onAbort);
     // fail-open: wait for pending stream writes to settle before deleting temp files.
     await Promise.allSettled(writes);
-    const createdDir = tempDir ?? await tempDirPromise?.catch(() => undefined);
+    const createdDir = tempDir ?? await tempDirPromise?.catch(() => undefined); // fail-open: temp dir creation failed so no created directory exists to remove
     if (createdDir) {
       // fail-open: best-effort cleanup of temp upload directory.
       await rm(createdDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
@@ -613,7 +613,7 @@ export function registerRemakeRoutes(app: Hono, opts: RegisterRemakeRoutesOption
       caller: 'ui',
       ctx: extractRequestTrackingContext(c.req.raw),
     });
-    await Promise.resolve(opts.onProjectCreated?.(workflow.projectId)).catch(() => {});
+    await Promise.resolve(opts.onProjectCreated?.(workflow.projectId)).catch(() => {}); // fail-open: post-create project hook failure must not fail created workflow response
     return c.json({ workflow }, 201);
   });
   app.route(`${standaloneApiPrefix}/remake`, api);

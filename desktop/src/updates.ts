@@ -163,8 +163,8 @@ export function createDesktopUpdates(options: UpdateOptions, loadEngine = () => 
   function start(monitor: Pick<typeof import('electron').powerMonitor, 'on' | 'removeListener'>) {
     if (!enabled) return () => {};
     started = true;
-    startup = setTimeout(() => { void check('startup').catch(() => {}); }, 12_000);
-    const recheck = () => { void check('scheduled').catch(() => {}); };
+    startup = setTimeout(() => { void check('startup').catch(() => {}); }, 12_000); // fail-open: check handles its own errors
+    const recheck = () => { void check('scheduled').catch(() => {}); }; // fail-open: check handles its own errors
     const schedule = (): ReturnType<typeof setTimeout> => setTimeout(() => {
       interval = schedule();
       recheck();

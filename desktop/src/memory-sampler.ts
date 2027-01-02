@@ -14,7 +14,7 @@ export function startMemorySampler(
       if (!active()) return;
       const { sampleMemory } = await load();
       if (active()) await sampleMemory(tracker, metrics, sidecar, active);
-    } catch { /* A missing chunk or disappearing process skips only this tick. */ }
+    } catch { /* fail-open: a missing chunk or disappearing process skips only this tick. */ }
     finally {
       // Space reports from completion so a slow import or RSS read cannot bunch them up.
       if (!stopped) schedule(60_000);

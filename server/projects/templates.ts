@@ -535,7 +535,7 @@ export class TemplateStore {
       return Array.isArray(parsed)
         ? parsed.map((t) => ({ ...t, builtin: false, source: 'custom' as const }))
         : [];
-    } catch {
+    } catch { // fail-open: missing or malformed custom templates file returns empty list
       return [];
     }
   }
@@ -701,7 +701,7 @@ export class TemplateStore {
     const existing = await this.readCustomTemplates();
     const filtered = existing.filter((t) => t.id !== id);
     if (filtered.length === existing.length) {
-      const repoTemplates = await this.prismCatalog.getRepositoryTemplates().catch(() => []);
+      const repoTemplates = await this.prismCatalog.getRepositoryTemplates().catch(() => []); // fail-open: repository catalog lookup failure falls back to empty built-in list
       if (repoTemplates.some((t) => t.id === id)) {
         throw new Error('Cannot delete built-in workflow template');
       }

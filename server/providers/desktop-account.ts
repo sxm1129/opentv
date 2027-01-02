@@ -44,7 +44,7 @@ export class DesktopAccount<T> {
       await (this.ready ??= this.initialize().catch(error => { this.ready = undefined; throw error; }));
       return task();
     });
-    this.queue = result.then(() => {}, () => {});
+    this.queue = result.then(() => {}, () => {}); // fail-open: keep queue chain alive; caller receives rejection via returned result
     return result;
   }
 

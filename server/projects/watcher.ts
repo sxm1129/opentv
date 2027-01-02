@@ -63,7 +63,7 @@ export class ProjectWatcher {
         return;
       }
       running = true;
-      const changed = await this.syncProjects(store).catch(() => false);
+      const changed = await this.syncProjects(store).catch(() => false); // fail-open: failed reconcile treats sync as unchanged until next event or poll
       running = false;
       if (pending) {
         pending = false;
@@ -98,7 +98,7 @@ export class ProjectWatcher {
       });
       this.rootWatcher = watcher;
     } catch {
-      // ignore unsupported fs watch
+      // fail-open: ignore unsupported fs watch and rely on polling fallback
     }
 
     if (pollIntervalMs > 0) {
@@ -159,7 +159,7 @@ export class ProjectWatcher {
         watcher,
       });
     } catch {
-      // Ignore recursive watch unsupported errors on exotic filesystems
+      // fail-open: ignore unsupported recursive watch errors on exotic filesystems
     }
   }
 

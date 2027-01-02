@@ -119,7 +119,7 @@ export function createSessionHealth(
         }
         capture(previous, 'desktop_session_ended', sessionEnd(previous, userData, start));
       }
-    } catch { /* First launch, invalid or unavailable record. */ }
+    } catch { /* fail-open: first launch, invalid or unavailable record. */ }
   }
 
   const recovered = consumePrevious();

@@ -42,7 +42,7 @@ export async function findExecutable(candidates: (string | undefined)[]): Promis
       await access(candidate, constants.X_OK);
       return candidate;
     } catch {
-      // Missing or inaccessible. Try the next local candidate.
+      // fail-open: missing or inaccessible candidate tries next local executable
     }
   }
   return undefined;

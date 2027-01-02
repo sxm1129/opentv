@@ -74,7 +74,7 @@ export async function closePackagedApp(app, page, timeout = 8000, executablePath
       throw error;
     }
   } else if (page && !page.isClosed()) {
-    void page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); }).catch(() => {});
+    void page.evaluate(() => { void window.__OPENTV_DESKTOP__.windowClose(); }).catch(() => {}); // fail-open: page may close mid-evaluate before kill timer fires
   } else {
     app.kill();
   }

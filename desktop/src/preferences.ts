@@ -29,7 +29,7 @@ export function readPersistedDesktopPreferences(options: {
     const parsed = JSON.parse(raw) as unknown;
     return extractConfigUiPreferences(parsed);
   } catch {
-    // Missing or corrupt config falls back to the renderer defaults.
+    // fail-open: missing or corrupt config falls back to the renderer defaults.
     return {};
   }
 }

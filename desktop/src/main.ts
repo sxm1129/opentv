@@ -311,7 +311,7 @@ shutdown = createShutdown(
 // open() joins this supervised launch and handles any failure with the window.
 void recovery.start().then(started => {
   if (started) timing.mark('sidecar_ready');
-}, () => {});
+}, () => { /* fail-open: open() joins recovery.start() and handles launch failure */ });
 
 let afterCanvasSave: ReturnType<typeof guardCanvasLeave>;
 async function requestRelaunch(win: BrowserWindow | null, beforeRelaunch?: () => void) {
@@ -390,7 +390,7 @@ function syncUpdateBanner() {
     });
     app.on('will-quit', updateBanner.dispose);
   });
-  void loadingBanner.then(syncUpdateBanner, () => {});
+  void loadingBanner.then(syncUpdateBanner, () => { /* fail-open: update banner is optional */ });
 }
 
 function checkForUpdates() {
@@ -425,7 +425,7 @@ function registerIpc(): void {
     const { origin, apiToken }: import('./saveMedia.ts').MediaService = sidecar;
     const session = { origin, apiToken, sidecar, trusted: recheck(win) };
     return import('./saveMedia.ts').then(m => m.saveMedia(win, source, title, session, diagnostics.logger))
-      .catch(() => false);
+      .catch(() => false); // fail-open: saveMedia failure returns false to renderer
   });
   handle('opentv:tracking-context', () => tracker?.getDesktopTrackingContext());
   ipcMain.handle('opentv:canvas-drafts', draftHandler(() => mainWindow,

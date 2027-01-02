@@ -166,7 +166,7 @@ export async function loadRepositoryTemplates(
         downloadIndex = { schemaVersion: 1, templates: parsed.templates };
       }
     } catch {
-      // ignore malformed download index
+      // fail-open: ignore malformed download index and start with empty map
     }
   }
 
@@ -241,7 +241,7 @@ export async function loadRepositoryTemplates(
         updatedAt: raw.updatedAt,
       });
     } catch {
-      // skip invalid template file cleanly
+      // fail-open: skip invalid template file cleanly
     }
   }
   return filterTemplateLinks(out);
@@ -340,7 +340,7 @@ export class PrismTemplateCatalog {
     try {
       const raw = JSON.parse(await readFile(snapFile, 'utf8'));
       return parsePrismTemplatePublication(raw, this.mode, this.resourceId, this.allowedPageIds);
-    } catch {
+    } catch { // fail-open: missing or corrupt snapshot file falls back to null
       return null;
     }
   }
@@ -428,7 +428,7 @@ export class PrismTemplateCatalog {
             await manifestRes.body?.cancel().catch(() => undefined);
           }
         } catch {
-          // Fall back to direct main.json fetch
+          // fail-open: manifest fetch failed; fall back to direct main.json fetch
         }
 
         const mainRes = await this.fetcher(mainTargetUrl, {
@@ -450,7 +450,7 @@ export class PrismTemplateCatalog {
         this.lastError = null;
         this.usingSnapshot = false;
         this.lastSyncedAt = new Date().toISOString();
-        await this.saveSnapshot(parsed).catch(() => undefined);
+        await this.saveSnapshot(parsed).catch(() => undefined); // fail-open: snapshot cache write failure must not discard fresh sync
         return null;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -566,7 +566,7 @@ export class PrismTemplateCatalog {
     });
     // Custom caches can be shared with other tools. Only expire our own.
     if (managedTemplateCache(os.homedir(), API_ENV) === this.cacheDir) {
-      await pruneCache(cachedFile, 'templates').catch(() => undefined);
+      await pruneCache(cachedFile, 'templates').catch(() => undefined); // fail-open: best-effort template cache expiry must not fail download
     }
     return bytes;
   }

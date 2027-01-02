@@ -28,7 +28,7 @@ export function createAgentService({
       const bytes = await readBytes(file);
       return bytes === null ? null : decode(bytes).replace(/^\uFEFF/, '');
     },
-    exists: file => access(file).then(() => true, () => false),
+    exists: file => access(file).then(() => true, () => false), // fail-open: closed probe returns false when file cannot be accessed
   };
   const previews = new Map<string, { agent: AgentId; model: string; signature: string; expires: number }>();
 

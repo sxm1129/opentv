@@ -46,7 +46,7 @@ function resolveShimPath(shim: string, token: { text: string; quoted: boolean })
 async function isFile(file: string): Promise<boolean> {
   try {
     return (await stat(file)).isFile();
-  } catch {
+  } catch { // fail-open: closed probe returns false for missing or inaccessible path
     return false;
   }
 }
@@ -54,9 +54,9 @@ async function isFile(file: string): Promise<boolean> {
 // The packaged Windows app is a GUI binary, so a script run by it has no
 // console. Native CLIs it starts (codex.exe) then get a new visible console,
 // shown by Windows Terminal. Prefer the console node.exe the shim would use.
-async function windowsConsoleNode(): Promise<string | undefined> {
+async function windowsConsoleNode(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   if (process.platform !== 'win32') return undefined;
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+  for (const dir of (env.PATH ?? '').split(path.delimiter)) {
     const candidate = dir.trim() && path.isAbsolute(dir.trim()) ? path.join(dir.trim(), 'node.exe') : '';
     if (candidate && await isFile(candidate)) return candidate;
   }
@@ -130,9 +130,10 @@ function escapeCmdArgument(value: string) {
 export async function agentInvocation(
   bin: string,
   args: string[],
-  options: { allowShell?: boolean } = {},
+  options: { allowShell?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<AgentInvocation> {
   if (!WINDOWS_BATCH_RE.test(bin)) return { bin, args };
+  const env = options.env ?? process.env;
   // npm's own npx.cmd uses %NPX_CLI_JS%, unlike generated cmd-shim wrappers.
   const npmScript = path.join(path.dirname(bin), 'node_modules', 'npm', 'bin', 'npx-cli.js');
   const node = path.join(path.dirname(bin), 'node.exe');
@@ -140,8 +141,8 @@ export async function agentInvocation(
     ? { kind: 'node', target: npmScript, nodeArgs: [], nodeBin: await isFile(node) ? node : undefined }
     : await resolveCmdShim(bin, await readFile(bin, 'utf8'));
   if (shim?.kind === 'node') {
-    const electron = !shim.nodeBin && (process.versions.electron || process.env.ELECTRON_RUN_AS_NODE === '1');
-    const nodeBin = shim.nodeBin ?? (electron ? await windowsConsoleNode() : undefined);
+    const electron = !shim.nodeBin && (process.versions.electron || env.ELECTRON_RUN_AS_NODE === '1');
+    const nodeBin = shim.nodeBin ?? (electron ? await windowsConsoleNode(env) : undefined);
     return {
       bin: nodeBin ?? process.execPath, args: [...shim.nodeArgs, shim.target, ...args],
       ...(electron && !nodeBin ? { spawnOptions: { env: { ELECTRON_RUN_AS_NODE: '1' } } } : {}),
@@ -149,7 +150,7 @@ export async function agentInvocation(
   }
   if (shim?.kind === 'exe') return { bin: shim.target, args };
   if (options.allowShell) {
-    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe';
     if ([bin, ...args].some((value) => /[\r\n\0%!^]/.test(value))) {
       throw new Error(`Unsupported CLI shim ${path.basename(bin)}; use the official executable`);
     }

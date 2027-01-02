@@ -17,6 +17,6 @@ export function installDesktopExtraCa() {
     tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...certs]);
     process.env.NODE_EXTRA_CA_CERTS = file;
   } catch {
-    // Keep the existing trust store. Do not log the path or certificate data.
+    // fail-open: keep existing trust store without logging path or certificate data
   }
 }

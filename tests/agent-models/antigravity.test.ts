@@ -27,8 +27,8 @@ async function fixture(t: TestContext, platform: AgentContext['platform'] = 'lin
   const local = (file: string) => file.startsWith(root + '/');
   const ctx: AgentContext = {
     platform, home, env: { HOME: home, PATH: '' },
-    exists: async file => system.has(file) || (local(file) && await access(file).then(() => true, () => false)),
-    readText: async file => system.get(file) ?? (local(file) ? readFile(file, 'utf8').catch(() => null) : null),
+    exists: async file => system.has(file) || (local(file) && await access(file).then(() => true, () => false)), // fail-open: missing local file reports as non-existent
+    readText: async file => system.get(file) ?? (local(file) ? readFile(file, 'utf8').catch(() => null) : null), // fail-open: missing or unreadable local file reads as null
   };
   async function put(name: string, content: string) {
     const file = join(root, name);

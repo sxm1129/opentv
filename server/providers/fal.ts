@@ -153,7 +153,7 @@ export async function generateFalMedia(opts: {
     signal: withTimeoutSignal(opts.signal, 90_000),
   });
   if (!submitRes.ok) {
-    const safe = redactProviderDetail(await submitRes.text().catch(() => ''), opts.apiKey);
+    const safe = redactProviderDetail(await submitRes.text().catch(() => ''), opts.apiKey); // fail-open: unreadable error body falls back to empty detail before throwing HTTP error
     throw providerHttpError({ status: submitRes.status, message: `fal submit HTTP ${submitRes.status}: ${safe.slice(0, 300)}`, providerId: 'fal', providerKind: 'fal', safeDetail: safe });
   }
   const submitted = (await submitRes.json()) as {

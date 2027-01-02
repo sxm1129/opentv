@@ -7,7 +7,7 @@ export function isUiUrl(raw: string, uiUrl: string | null | undefined) {
     const url = new URL(raw);
     return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password &&
       url.origin === new URL(uiUrl).origin;
-  } catch {
+  } catch { // fail-open: unparseable URL cannot match UI origin (returns false)
     return false;
   }
 }
@@ -144,7 +144,7 @@ export function secureWindow(
       if (isUiUrl(url, uiUrl) && mediaOptions?.apiToken) {
         const token = mediaOptions.apiToken();
         if (token) contents.downloadURL(url, { headers: { 'X-OpenTV-Token': token } });
-      } else void openExternal(url).catch(() => undefined);
+      } else void openExternal(url).catch(() => undefined); // fail-open: popup stays denied even if OS handler fails
     }
     return { action: 'deny' };
   });

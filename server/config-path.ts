@@ -29,7 +29,7 @@ export function readLocalEnvValues(cwd: string): Record<string, string> {
         }
       }
     } catch {
-      /* ignore unreadable env file */
+      /* fail-open: ignore unreadable env file and continue with remaining sources */
     }
   }
   return values;

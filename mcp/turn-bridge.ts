@@ -108,7 +108,7 @@ export async function startTurnBridge(url: URL, { desktop, token = desktop?.toke
   process.stdin.once('end', async () => {
     disconnected.abort();
     await Promise.all(pending);
-    if (headers['Mcp-Session-Id']) await exchange().then(r => r.resume()).catch(() => {});
+    if (headers['Mcp-Session-Id']) await exchange().then(r => r.resume()).catch(() => {}); // fail-open: best-effort MCP session shutdown after stdin EOF
   });
   await stdio.start();
 }

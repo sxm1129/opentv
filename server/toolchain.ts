@@ -59,13 +59,13 @@ function toolchainLayout(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = pro
 export function toolchainDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home?: string) {
   const { roots, collect } = toolchainLayout(env, platform, home);
   return collect(roots.map(({ root }) => {
-    try { return readdirSync(root); } catch { return []; }
+    try { return readdirSync(root); } catch { return []; } // fail-open: missing or unreadable toolchain root yields no entries
   }));
 }
 
 export async function asyncToolchainDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform) {
   const { roots, collect } = toolchainLayout(env, platform);
-  return collect(await Promise.all(roots.map(({ root }) => readdir(root).catch(() => []))));
+  return collect(await Promise.all(roots.map(({ root }) => readdir(root).catch(() => [])))); // fail-open: missing or unreadable toolchain root yields no entries
 }
 
 export function searchDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home?: string) {
