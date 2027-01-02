@@ -150,7 +150,7 @@ test('OPEND-7747/7763/7764/7765: live mode switch, cross-workspace cancel, same-
         workspaceName: activeWs === 'A' ? 'Studio A' : 'Team B',
         balanceCents: activeWs === 'A' ? wsBalanceA : 500,
         canRecharge: true,
-        ...(repeatEnabled ? { repeatCampaign: { startsAt: '2026-01-01T00:00:00Z', endsBefore: '2027-01-01T00:00:00Z' } } : {}),
+        ...(repeatEnabled ? { repeatCampaign: { startsAt: '2000-01-01T00:00:00Z', endsBefore: '2100-01-01T00:00:00Z' } } : {}),
       });
     }
     if (target.pathname === '/api/billing/recharge' && req.method() === 'POST') {
