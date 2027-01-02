@@ -61,9 +61,9 @@ export class RemakeService {
   }
 
   listSamples(): RemakeSample[] {
-    return samples.map(({ dir, ...s }) => ({
-      ...s, durationSec: 10.2, coverUrl: `/api/remake/sample-media/${s.id}/cover`,
-      videoUrl: `/api/remake/sample-media/${s.id}/video`,
+    return samples.map(({ id, title, titleEn, aspectRatio, subtitle, subtitleEn, defaultActorHint, defaultStoryPremise }) => ({
+      id, title, titleEn, aspectRatio, subtitle, subtitleEn, defaultActorHint, defaultStoryPremise, durationSec: 10.2,
+      coverUrl: `/api/remake/sample-media/${id}/cover`, videoUrl: `/api/remake/sample-media/${id}/video`,
     }));
   }
 

@@ -298,7 +298,7 @@ ${sourceText}
           ...(charImgBinding?.model ? { model: charImgBinding.model } : {}),
           ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
           aspectRatio: '16:9',
-          ...(charImgBinding?.reconciledParams ?? {}),
+          ...charImgBinding?.reconciledParams,
           prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
         },
       };

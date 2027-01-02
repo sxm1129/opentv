@@ -9,7 +9,7 @@ import type {
   AgentToolCategory,
   AgentToolEvent,
 } from './agent-types.ts';
-import type { AgentMessage, LocalAgentInfo } from './types.ts';
+import type { LocalAgentInfo } from './types.ts';
 import { mediaLimitMessage } from './media-limit.ts';
 export {
   isSessionSnapshotStale,

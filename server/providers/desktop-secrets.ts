@@ -102,8 +102,8 @@ export async function openProvider(provider: StoredProvider, box?: SecretBox, al
   return { ...rest, apiKey: decoded.apiKey };
 }
 
-export function lockedProvider({ apiKey, encryptedApiKey, ...rest }: StoredProvider,
-  credentialError: ProviderConfig['credentialError'] = 'KEYCHAIN_UNAVAILABLE'): ProviderConfig {
+export function lockedProvider(provider: StoredProvider, credentialError: ProviderConfig['credentialError'] = 'KEYCHAIN_UNAVAILABLE'): ProviderConfig {
+  const rest: StoredProvider = { ...provider }; delete rest.apiKey; delete rest.encryptedApiKey;
   // Never fall back to a keyless endpoint or a different environment credential.
   return { ...rest, enabled: false, credentialError };
 }

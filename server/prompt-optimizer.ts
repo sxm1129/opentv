@@ -31,7 +31,7 @@ export interface TextGeneratorLike {
   }>;
 }
 
-const MENTION_PATTERN = /@\[[^\]\r\n]+\]|@[^\s@，。！？、,;；:：()（）\[\]【】]+/g;
+const MENTION_PATTERN = /@\[[^\]\r\n]+\]|@[^\s@，。！？、,;；:：()（）[\]【】]+/g;
 
 function extractMentions(text: string): string[] {
   const matches = text.match(MENTION_PATTERN) ?? [];

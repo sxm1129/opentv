@@ -199,7 +199,7 @@ export class ProjectWatcher {
       clearTimeout(timer);
     }
     this.debounceTimers.clear();
-    for (const id of [...this.watchers.keys()]) {
+    for (const id of this.watchers.keys()) {
       this.unwatchProject(id);
     }
   }

@@ -1288,7 +1288,7 @@ export class ProjectStore {
         ...(patch.height !== undefined ? { height: patch.height } : {}),
         data: {
           ...existing.data,
-          ...(patch.data ?? {}),
+          ...patch.data,
         },
       };
 

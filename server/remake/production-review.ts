@@ -142,7 +142,7 @@ export async function reviewFilm(timeline: FilmSegment[], file: string, duration
   if (!ffmpeg) return { status: 'unavailable', issues: [] };
   const result = await observeTake({
     file, duration, ffmpeg, purpose: 'final', signal,
-    brief: JSON.stringify(timeline.map(({ nodeId: _, ...s }) => s)),
+    brief: JSON.stringify(timeline.map(({ shotNumber, start, end, title, scene }) => ({ shotNumber, start, end, title, scene }))),
   }, reviewer);
   return { status: result.status, issues: result.issues.map(issue => {
     const shot = timeline.find(s => issue.atSec >= s.start && issue.atSec < s.end) ?? timeline.at(-1);

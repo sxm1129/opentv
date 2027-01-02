@@ -1,7 +1,6 @@
 import { BRAND } from '../../shared/brand.ts';
 import { codexBearer, turnHeaders } from '../local-auth.ts';
 import { buildExternalAgentEnv } from './environment.ts';
-import type { ChildProcess } from 'node:child_process';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';

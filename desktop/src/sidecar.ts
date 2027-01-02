@@ -14,7 +14,6 @@ import { recordCleanup, sidecarFailure, type StopAction } from './sidecar-failur
 import { waitForSidecar } from './sidecar-ipc.ts';
 import { asyncToolchainDirs } from '../../server/toolchain.ts';
 import { existsSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
 

@@ -385,7 +385,7 @@ function normalizedUrl(raw: string): string {
     throw new RemakeError(400, 'INVALID_INPUT', 'Invalid video URL.');
   }
   url.hash = '';
-  for (const key of [...url.searchParams.keys()]) {
+  for (const key of Array.from(url.searchParams.keys())) {
     if (/^(utm_.*|share_.*|spm_id_from|spm|vd_source|buvid|is_story_h5|fbclid|gclid|si|unique_k|from_spmid)$/i.test(key)) {
       url.searchParams.delete(key);
     }
@@ -1715,9 +1715,9 @@ export class AdaptService {
       agentBrief,
     };
     // Keep only project-relative cast assets. Temp media URLs, library ids and signed source links are not portable.
-    const cast = characters.map(({ photoUrl, libraryItemId, ...character }) => ({
-      ...character, photoUrl: charAssetRefMap.get(character.id)?.relativePath,
-    }));
+    const cast = characters.map((raw) => {
+      const c = { ...raw, photoUrl: charAssetRefMap.get(raw.id)?.relativePath }; delete c.libraryItemId; return c;
+    });
     const snapshot = {
       ...project.adaptationMeta,
       analysis: {
@@ -1725,7 +1725,7 @@ export class AdaptService {
         aspectRatio: analysis.aspectRatio, durationSec: analysis.durationSec, createdAt: analysis.createdAt,
         modelUsed: analysis.modelUsed, logline: analysis.logline, viralFormula: analysis.viralFormula,
         characters: analysis.characters, relationships: analysis.relationships,
-        beats: analysis.beats?.map(({ frameUrl, ...beat }) => beat),
+        beats: analysis.beats?.map((raw) => { const beat = { ...raw }; delete beat.frameUrl; return beat; }),
       },
       draft: { ...saved, characters: cast },
       production: { imageModel, videoModel, audioModel, audioSyncMode, burnSubtitles: workflowResult.burnSubtitles, shots },

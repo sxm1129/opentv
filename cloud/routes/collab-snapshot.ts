@@ -4,7 +4,6 @@ import {
   isSafeCrdtKey,
   MAX_CRDT_ACTOR_ID_LEN,
   MAX_CRDT_OP_ID_LEN,
-  mergeCrdtDocs,
   type CanvasCrdtDoc,
   type CrdtOp,
   type CrdtRegister,
@@ -229,7 +228,7 @@ export async function buildDocWithSnapshot(
   }
   const applied = applyCrdtOps(baseDoc, ops);
   return {
-    doc: mergeCrdtDocs(baseDoc, applied.doc),
+    doc: applied.doc,
     serverSeq: lastSeq,
     opsReplayed: ops.length,
     lastCompactedSeq: startSeq,

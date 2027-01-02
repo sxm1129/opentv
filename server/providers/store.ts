@@ -22,7 +22,6 @@ import { videoChoices } from '../../shared/run-review.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, isArkVideoModel, missingArkKey, requiresCompatibleKey } from '../../shared/compatible-provider.ts';
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import { accountModality, missingAccountModelMessage, requiresSpecializedModel } from '../../shared/account-models.ts';
-import path from 'node:path';
 import { appendTextPath } from './text-url.ts';
 import { initializeLocale } from './initial-locale.ts';
 import { readConfigBytes, writePrivateConfig } from './private-config.ts';
@@ -918,7 +917,7 @@ export class ProviderService {
         defaultResolution: patch.defaultResolution ?? prev.defaultResolution ?? '720p',
         customAgentModels:
           patch.customAgentModels !== undefined
-            ? { ...(prev.customAgentModels ?? {}), ...patch.customAgentModels }
+            ? { ...prev.customAgentModels, ...patch.customAgentModels }
             : (prev.customAgentModels ?? {}),
         ...nextUiPrefs,
         ...mergedOpenSkydivePosition(patch.openSkydivePosition, unreadable ? undefined : prev.openSkydivePosition,

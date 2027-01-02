@@ -111,7 +111,6 @@ export async function collectSkillFiles(skillDir: string): Promise<SkillFileMani
         throw new Error(`Unsupported filesystem entry inside skill package: ${rel}`);
       }
       if (!isSafeSkillRelativePath(rel)) {
-        const ext = path.extname(rel).toLowerCase();
         throw new Error(
           `Unsupported or unsafe skill file "${rel}" (allowed extensions: ${[...ALLOWED_SKILL_FILE_EXTENSIONS].join(', ')})`,
         );

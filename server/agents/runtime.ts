@@ -21,7 +21,7 @@ import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
 import { ensureNonOverlappingLayout } from '../../shared/canvas-graph.ts';
 import { fileURLToPath } from 'node:url';
 import { missingDshProvider, writeDshModelPatch } from './dsh-model.ts';
-import type { AgentApproval, AgentChoiceCardResponse, AgentFileOperation, AgentFollowUpMode, AgentMessagePhase, AgentPermissionMode, AgentPlanEntry, AgentToolEvent, AgentTurnActivity, AgentTurnFeedback, AgentUsage } from '../../shared/agent-types.ts';
+import type { AgentApproval, AgentChoiceCardResponse, AgentFileOperation, AgentFollowUpMode, AgentPermissionMode, AgentPlanEntry, AgentToolEvent, AgentTurnFeedback, AgentUsage } from '../../shared/agent-types.ts';
 import {
   buildUnifiedDiffPreview,
   classifyAgentErrorCode,
@@ -572,7 +572,7 @@ function resolveAcpMcpNodeRuntime(): { command: string; env?: Record<string, str
 export function buildAcpMcpServers(options: BuildAcpMcpServersOptions): AcpMcpServerEntry[] {
   const nodeRuntime = options.nodeRuntime ?? resolveAcpMcpNodeRuntime();
   const envMap: Record<string, string> = {
-    ...(nodeRuntime.env ?? {}),
+    ...nodeRuntime.env,
     OPENTV_PROJECTS_DIR: options.projectsDir,
     OPENTV_MCP_URL: options.mcpUrl, ...turnEnvironment(options.mcpUrl),
     ...(options.configPath ? { OPENTV_CONFIG_PATH: options.configPath } : {}),
@@ -4635,7 +4635,7 @@ ${choiceHint}
       const filesArr = Array.from(turnChangedFilesMap.values());
       if (filesArr.length > 0) {
         session.turnChangedFiles = {
-          ...(session.turnChangedFiles ?? {}),
+          ...session.turnChangedFiles,
           [lastAssistantMessage.id]: filesArr,
         };
       }
@@ -4656,18 +4656,18 @@ ${choiceHint}
     } catch (error) {
       // Pi maps every cancellation to "aborted". Preserve the explicit workspace guard
       // for the caller without resuming the old account's conversation.
-      if (abortController.signal.reason instanceof WorkspaceUnavailableError) error = abortController.signal.reason;
-      turnError = error;
+      const effectiveError = abortController.signal.reason instanceof WorkspaceUnavailableError ? abortController.signal.reason : error;
+      turnError = effectiveError;
       const aborted = abortController.signal.aborted;
-      const failure = error as { code?: string };
-      const billing = error instanceof LinkError || error instanceof AgentTurnError ? error.billing : undefined;
-      const message = error instanceof Error ? error.message : String(error);
+      const failure = effectiveError as { code?: string };
+      const billing = effectiveError instanceof LinkError || effectiveError instanceof AgentTurnError ? effectiveError.billing : undefined;
+      const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
       const code = aborted ? 'ABORTED' : failure.code === 'not_signed_in' ? 'AUTH_ERROR' : classifyAgentErrorCode(message);
       session.error = aborted ? '已手动停止当前生成' : message;
       session.errorCode = code;
-      if (native || (agentId === 'dsh' && error instanceof AgentTurnError)) session.turnError = {
+      if (native || (agentId === 'dsh' && effectiveError instanceof AgentTurnError)) session.turnError = {
         code: aborted ? 'aborted' : billing?.code ?? failure.code, message: session.error,
-        details: error instanceof AgentTurnError ? error.details : billing,
+        details: effectiveError instanceof AgentTurnError ? effectiveError.details : billing,
       };
       // No native request can leave before bindTextRoute persists a recipient.
       // Keep the failed input for explicit retry, out of later turns and summaries.
@@ -4692,7 +4692,7 @@ ${choiceHint}
         messageId, error: session.error, code: aborted ? 'aborted' : billing?.code ?? failure.code,
         details: session.turnError?.details, ...(billing ? { billing } : {}),
       } });
-      throw error;
+      throw effectiveError;
     } finally {
       try {
         const cancelled = abortController.signal.aborted || session.state === 'cancelled';
@@ -4941,7 +4941,7 @@ ${choiceHint}
     const session = await this.getMutableSession(projectId, sessionId);
     if (!session) return null;
     session.turnFeedback = {
-      ...(session.turnFeedback ?? {}),
+      ...session.turnFeedback,
       [messageId]: {
         rating: feedback.rating,
         ...(feedback.reasons?.length ? { reasons: feedback.reasons } : {}),

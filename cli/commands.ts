@@ -763,9 +763,7 @@ export async function dispatchCommand(
     case 'project': {
       if (sub === 'list') {
         const limit = getNumberFlag(parsed, 'limit');
-        return await rt.client.callTool('opentv_list_projects', {
-          ...(limit !== undefined ? { limit } : {}),
-        });
+        return await rt.client.callTool('opentv_list_projects', limit !== undefined ? { limit } : {});
       }
       if (sub === 'create') {
         const name = rest.join(' ').trim() || getStringFlag(parsed, 'name');
@@ -1495,9 +1493,7 @@ export async function dispatchCommand(
     case 'template': {
       if (sub === 'list') {
         const category = getStringFlag(parsed, 'category');
-        return await rt.client.callTool('opentv_list_templates', {
-          ...(category ? { category } : {}),
-        });
+        return await rt.client.callTool('opentv_list_templates', category ? { category } : {});
       }
       if (sub === 'use') {
         const templateId = rest[0]?.trim();

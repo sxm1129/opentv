@@ -2243,8 +2243,8 @@ const FIXED_LITE_MODELS = new Map([
 ]);
 
 function withoutPrice(model: ModelDescriptor): ModelDescriptor {
-  const { priceUsd, priceUnit, priceUsdByResolution, ...rest } = model;
-  return { ...rest, priceLabel: 'TBD' };
+  const rest: ModelDescriptor = { ...model, priceLabel: 'TBD' };
+  delete rest.priceUsd; delete rest.priceUnit; delete rest.priceUsdByResolution; return rest;
 }
 
 async function fillFixedLitePrice(model: ModelDescriptor, auth: { apiUrl: string; token: string; workspaceId?: string }) {
@@ -3698,7 +3698,7 @@ export async function generateOpenDesignText(
       apiKey: runtimeKey,
       headers: {
         ...buildOpenDesignWorkspaceHeaders(workspaceId),
-        ...(opts.headers ?? {}),
+        ...opts.headers,
         ...amrHeaders(linkBaseUrl),
       },
       model: stripProviderPrefix(opts.model),

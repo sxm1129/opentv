@@ -22,8 +22,8 @@ async function fileDigest(store: ProjectStore, projectId: string, relativePath: 
 // connections or the selected upstream take must invalidate the previous result.
 export async function captureRunInputs(store: ProjectStore, project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode,
   canAccessProject: ProjectAccess | undefined, plannedUpstreamNodeIds?: ReadonlySet<string>) {
-  const { status, stale, staleSince, staleReason, errorMessage, errorCode, takeHistory, activeTakeIndex,
-    lastJobId, lastCostUsd, lastDurationMs, outputAssets, outputText, ...inputs } = node.data;
+  const inputs: Partial<CanvasNode['data']> = { ...node.data };
+  for (const key of ['status', 'stale', 'staleSince', 'staleReason', 'errorMessage', 'errorCode', 'takeHistory', 'activeTakeIndex', 'lastJobId', 'lastCostUsd', 'lastDurationMs', 'outputAssets', 'outputText']) delete (inputs as Record<string, unknown>)[key];
   const incoming = canvas.edges.filter(edge => edge.target === node.id).map(edge => {
     const source = canvas.nodes.find(n => n.id === edge.source);
     return [edge, source?.data.activeTakeIndex, source?.data.outputText, source?.data.outputAssets, source?.data.prompt];

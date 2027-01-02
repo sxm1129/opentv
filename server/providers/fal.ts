@@ -139,7 +139,7 @@ export async function generateFalMedia(opts: {
   const useTextField = opts.modality === 'audio' && (isElevenLabsSfx || (modelId.includes('tts') && !isKokoro));
 
   const payload: Record<string, unknown> = {
-    ...(opts.extraParams ?? {}),
+    ...opts.extraParams,
     [useTextField ? 'text' : 'prompt']: opts.prompt,
   };
   if (opts.image) {

@@ -844,7 +844,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     handler: async (args, deps) => {
       const nodeType = args.type as NodeType;
       const dataPatch: Partial<CanvasNodeData> = {
-        ...(args.data ?? {}),
+        ...args.data,
         ...(args.label !== undefined ? { label: args.label } : {}),
         ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
         ...(args.negativePrompt !== undefined ? { negativePrompt: args.negativePrompt } : {}),
@@ -1100,7 +1100,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             }
           }
           const dataPatch: Partial<CanvasNodeData> = {
-            ...(args.data ?? {}),
+            ...args.data,
             ...(args.label !== undefined ? { label: args.label } : {}),
             ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
             ...(args.negativePrompt !== undefined ? { negativePrompt: args.negativePrompt } : {}),
@@ -1480,7 +1480,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
               label: rawNode.label ?? defaultLabelForType(nodeType),
               nodeType,
               status: 'idle',
-              ...(rawNode.data ?? {}),
+              ...rawNode.data,
               ...(rawNode.prompt !== undefined ? { prompt: rawNode.prompt } : {}),
               ...(rawNode.negativePrompt !== undefined ? { negativePrompt: rawNode.negativePrompt } : {}),
               ...(rawNode.dialogueText !== undefined ? { dialogueText: rawNode.dialogueText } : {}),

@@ -115,7 +115,7 @@ export async function generateWaveSpeedMedia(opts: {
   const isTts = opts.modality === 'audio' && /tts|speech/i.test(modelId);
 
   const payload: Record<string, unknown> = {
-    ...(opts.extraParams ?? {}),
+    ...opts.extraParams,
     [isTts ? 'text' : 'prompt']: opts.prompt,
   };
   if (opts.image) {

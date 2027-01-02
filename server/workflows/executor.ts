@@ -732,7 +732,7 @@ export class WorkflowExecutor {
                   ...existing.data,
                   status: nextStatus,
                   errorCode: undefined,
-                  ...(spec.extra ?? {}),
+                  ...spec.extra,
                 },
               };
               changed.push(merged);

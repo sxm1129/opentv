@@ -30,19 +30,18 @@ export async function withConfigLock<T>(home: string, work: () => Promise<T>): P
     stale: 15_000,
     retries: { retries: 90, minTimeout: 100, maxTimeout: 250 },
   });
-  let completed = false;
+  let result: T;
   try {
-    const result = await currentLock.run(lock, work);
-    completed = true;
-    return result;
+    result = await currentLock.run(lock, work);
   } finally {
     try {
       if (!lock.lost) await release();
     } catch {
       lock.lost = true;
     }
-    if (completed && lock.lost) throw new SwitchError('lock_lost');
   }
+  if (lock.lost) throw new SwitchError('lock_lost');
+  return result;
 }
 
 export async function readBytes(file: string): Promise<Buffer | null> {

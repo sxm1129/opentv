@@ -1,7 +1,7 @@
 import { BRAND } from '../shared/brand.ts';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -317,7 +317,7 @@ async function runCase1NeonRain(baseUrl: string, examplesDir: string, ffmpeg: st
     },
   };
 
-  const fullCanvas = await apiJson<{ canvas: CanvasDocument }>(
+  await apiJson<{ canvas: CanvasDocument }>(
     `${baseUrl}/api/projects/${projId}/canvases/${cid}`,
     {
       method: 'PUT',

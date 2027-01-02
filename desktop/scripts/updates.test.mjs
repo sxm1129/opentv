@@ -979,9 +979,7 @@ describe('desktop update entry points', () => {
           .push({ event, ...facts, sessionId: context.sessionId }),
       }) },
       get './firstFrame.ts'() { return startup.firstFrame?.(); },
-      './updateTracking.ts': startup.tracking
-        ? { then: (resolve, reject) => startup.tracking.promise.then(resolve, reject) }
-        : channel === 'test' ? await import('../src/updateTracking.ts')
+      './updateTracking.ts': channel === 'test' ? await import('../src/updateTracking.ts')
         : { createUpdateTracking: () => ({ report() {}, flush() {} }) },
       './sidecar.ts': { DesktopSidecarManager: class {
         origin = 'http://localhost'; runtimeConfig = startup.runtimeConfig;
@@ -1035,7 +1033,8 @@ describe('desktop update entry points', () => {
       });
       try {
         const module = {};
-        runInNewContext(code, {
+        runInNewContext(startup.tracking && entry === 'main' ? code.replace('Promise.resolve().then(() => __toESM(require("./updateTracking.ts")))', '__loadTracking()') : code, {
+          __loadTracking: () => Promise.resolve().then(() => (startup.onImport?.('./updateTracking.ts'), startup.tracking.promise)),
           window: startup.dom, Event, setInterval, clearInterval, clearTimeout,
           module, require: id => {
             startup.onImport?.(id);

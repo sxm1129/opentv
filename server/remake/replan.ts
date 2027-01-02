@@ -102,7 +102,7 @@ export async function replanDraft(
     delete next.initialReviewReason;
     next.modelUsed = result.modelUsed;
     next.recommendedVideoModel = video.id;
-    next.shots = parsed.value.shots.map(({ takeId, timeJump, ...shot }, i) => ({ ...shot, index: i + 1 }));
+    next.shots = parsed.value.shots.map((raw, i) => { const shot = { ...raw, index: i + 1 }; delete shot.takeId; delete shot.timeJump; return shot; });
     return next;
   }
   throw new RemakeError(422, 'SCENE_PLAN_INVALID', '无法在当前模型时长内保留原稿。' + problem + ' 原稿未变，可重试或换模型。');

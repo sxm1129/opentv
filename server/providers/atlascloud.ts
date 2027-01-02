@@ -991,8 +991,8 @@ export async function generateAtlasImage(opts: {
     : [];
 
   let payload: Record<string, unknown> = {
-    ...(curated?.defaultParams ?? {}),
-    ...(opts.extraParams ?? {}),
+    ...curated?.defaultParams,
+    ...opts.extraParams,
     model,
     ...(opts.prompt ? { prompt: opts.prompt } : {}),
   };
@@ -1125,8 +1125,8 @@ export async function generateAtlasVideo(opts: {
   const curated = findCuratedModel(model);
 
   let payload: Record<string, unknown> = {
-    ...(curated?.defaultParams ?? {}),
-    ...(opts.extraParams ?? {}),
+    ...curated?.defaultParams,
+    ...opts.extraParams,
     model,
     ...(opts.prompt ? { prompt: opts.prompt } : {}),
   };
@@ -1317,8 +1317,8 @@ export async function generateAtlasAudio(opts: {
   const isTts = isAtlasTtsModel(model, categories);
 
   const payload: Record<string, unknown> = {
-    ...(curated?.defaultParams ?? {}),
-    ...(opts.extraParams ?? {}),
+    ...curated?.defaultParams,
+    ...opts.extraParams,
     model,
     [isTts ? 'text' : 'prompt']: opts.prompt,
   };
