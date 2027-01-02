@@ -129,7 +129,13 @@ export default defineConfig({
             !normalized.endsWith('/web/src/api/cloud-upload.ts') &&
             !normalized.endsWith('/web/src/api/cloud-sync-apps.ts') &&
             !normalized.endsWith('/web/src/api/cloud-members.ts') &&
-            !normalized.endsWith('/web/src/api/cloud-collab.ts')
+            !normalized.endsWith('/web/src/api/cloud-collab.ts') &&
+            !normalized.endsWith('/web/src/api/remake.ts') &&
+            !normalized.endsWith('/web/src/api/interactive.ts') &&
+            !normalized.endsWith('/web/src/api/sse.ts') &&
+            !normalized.endsWith('/web/src/api/voice.ts') &&
+            !normalized.endsWith('/web/src/api/voiceCompanion.ts') &&
+            !normalized.endsWith('/web/src/api/skills.ts')
           ) {
             return 'opentv-api';
           }
