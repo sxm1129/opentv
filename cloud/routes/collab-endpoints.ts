@@ -1,15 +1,11 @@
 import type { Context } from 'hono';
 import { standaloneApiPrefix } from '../../shared/api-prefix.ts';
 import {
-  applyCrdtOps,
-  hydrateCrdtDocFromCanvas,
   materializeCanvasFromCrdt,
   MAX_CRDT_OPS_BATCH,
-  mergeCrdtDocs,
   PRESENCE_TTL_MS,
   sanitizePresenceEntry,
   validateCrdtOp,
-  type CanvasCrdtDoc,
   type CrdtCollection,
   type CrdtOp,
   type PresenceEntry,
@@ -18,6 +14,11 @@ import type { CanvasDocument } from '../../shared/types.ts';
 import { verifyCsrfToken, type CloudAuthSession } from '../auth/service.ts';
 import { type PgPool, type Queryable, withTransaction } from '../db.ts';
 import { isTrustedRequestOrigin } from '../gateway-auth.ts';
+import {
+  buildDocWithSnapshot,
+  makeInitialCanvasDoc,
+  saveCompactedSnapshot,
+} from './collab-snapshot.ts';
 
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const MAX_OPS_BODY_BYTES = 512 * 1024;
@@ -25,6 +26,8 @@ const MAX_PRESENCE_BODY_BYTES = 16 * 1024;
 const SSE_CATCHUP_LIMIT = 200;
 const DEFAULT_SSE_POLL_MS = 1_500;
 const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+const DEFAULT_COMPACT_THRESHOLD = 200;
+const DEFAULT_MAX_CLOCK_JUMP = 1_000_000;
 const NON_NEG_INT_RE = /^\d+$/;
 
 type ErrorStatus = 400 | 403 | 404 | 413 | 500;
@@ -37,6 +40,19 @@ export interface CollabRouteDeps {
   trackSse?: (sessionId: string, userId: string, ctrl: AbortController) => () => void;
   ssePollIntervalMs?: number;
   sseHeartbeatMs?: number;
+  compactThreshold?: number;
+  maxClockJump?: number;
+}
+
+class ClockOutOfRangeError extends Error {
+  readonly index: number;
+  readonly maxAllowed: number;
+  constructor(index: number, maxAllowed: number) {
+    super(`CRDT op clock at index ${index} exceeds max allowed ${maxAllowed}`);
+    this.name = 'ClockOutOfRangeError';
+    this.index = index;
+    this.maxAllowed = maxAllowed;
+  }
 }
 
 interface CrdtOpRow {
@@ -195,21 +211,8 @@ function rowToCrdtOp(row: CrdtOpRow): CrdtOp {
   };
 }
 
-function makeInitialCanvasDoc(projectId: string, canvasId: string): CanvasDocument {
-  const nowIso = new Date().toISOString();
-  return {
-    schemaVersion: 1,
-    id: canvasId,
-    projectId,
-    name: 'Main',
-    nodes: [],
-    edges: [],
-    viewport: { x: 0, y: 0, zoom: 1 },
-    revision: 'crdt_0',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-}
+const clampPositiveInt = (raw: number | undefined, fallback: number): number =>
+  typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : fallback;
 
 async function loadOps(
   db: Queryable,
@@ -232,22 +235,6 @@ async function loadOps(
   const ops = res.rows.map(rowToCrdtOp);
   const lastSeq = res.rows.length > 0 ? Number(res.rows[res.rows.length - 1].seq) : sinceSeq;
   return { ops, lastSeq };
-}
-
-async function buildDocFromDb(
-  db: Queryable,
-  workspaceId: string,
-  projectId: string,
-  canvasId: string,
-  baseCanvas: Partial<CanvasDocument> | undefined,
-): Promise<{ doc: CanvasCrdtDoc; serverSeq: number }> {
-  const baseDoc = baseCanvas
-    ? hydrateCrdtDocFromCanvas(baseCanvas, { projectId, canvasId })
-    : hydrateCrdtDocFromCanvas(makeInitialCanvasDoc(projectId, canvasId), { projectId, canvasId });
-  const { ops, lastSeq } = await loadOps(db, workspaceId, projectId, canvasId, 0);
-  if (ops.length === 0) return { doc: baseDoc, serverSeq: 0 };
-  const applied = applyCrdtOps(baseDoc, ops);
-  return { doc: mergeCrdtDocs(baseDoc, applied.doc), serverSeq: lastSeq };
 }
 
 async function pruneStalePresence(
@@ -340,8 +327,8 @@ async function handleGetState(
     [session.workspaceId, projectId, canvasId],
   );
   const baseCanvas = docRes.rows[0]?.doc_json;
-  const [{ doc, serverSeq }, presence] = await Promise.all([
-    buildDocFromDb(deps.pool, session.workspaceId, projectId, canvasId, baseCanvas),
+  const [{ doc, serverSeq, opsReplayed, lastCompactedSeq }, presence] = await Promise.all([
+    buildDocWithSnapshot(deps.pool, session.workspaceId, projectId, canvasId, baseCanvas, loadOps),
     loadActivePresence(deps.pool, session.workspaceId, projectId, canvasId),
   ]);
   const canvas = materializeCanvasFromCrdt(doc, {
@@ -358,6 +345,8 @@ async function handleGetState(
       projectId,
       canvasId,
       serverSeq,
+      lastCompactedSeq,
+      opsReplayed,
       stateVector: doc.stateVector,
       doc,
       canvas,
@@ -398,72 +387,135 @@ async function handlePostOps(
     validatedOps.push(checked.op);
   }
 
+  const compactThreshold = clampPositiveInt(deps.compactThreshold, DEFAULT_COMPACT_THRESHOLD);
+  const maxClockJump = clampPositiveInt(deps.maxClockJump, DEFAULT_MAX_CLOCK_JUMP);
+
+  let result: {
+    accepted: number;
+    duplicated: number;
+    acceptedOpIds: string[];
+    serverSeq: number;
+    lastCompactedSeq: number;
+    opsReplayed: number;
+    stateVector: Record<string, number>;
+  };
+  try {
+    result = await withTransaction(deps.pool, async (client) => {
+      const seedCanvas = makeInitialCanvasDoc(projectId, canvasId);
+      await client.query(
+        `INSERT INTO project_meta_docs (workspace_id, project_id, doc_kind, doc_id, doc_json, updated_at)
+         VALUES ($1, $2, 'canvas', $3, $4::jsonb, now())
+         ON CONFLICT (workspace_id, project_id, doc_kind, doc_id) DO NOTHING`,
+        [session.workspaceId, projectId, canvasId, JSON.stringify(seedCanvas)],
+      );
+      const lockRes = await client.query<{ doc_json: Partial<CanvasDocument> }>(
+        `SELECT doc_json
+         FROM project_meta_docs
+         WHERE workspace_id = $1 AND project_id = $2 AND doc_kind = 'canvas' AND doc_id = $3
+         FOR UPDATE`,
+        [session.workspaceId, projectId, canvasId],
+      );
+      const baseCanvas = lockRes.rows[0]?.doc_json ?? seedCanvas;
+      const currentState = await buildDocWithSnapshot(client, session.workspaceId, projectId, canvasId, baseCanvas, loadOps);
+      const maxAllowedClock = Math.min(Number.MAX_SAFE_INTEGER, currentState.doc.clock + maxClockJump);
+      for (let i = 0; i < validatedOps.length; i += 1) {
+        if (validatedOps[i].clock > maxAllowedClock) throw new ClockOutOfRangeError(i, maxAllowedClock);
+      }
+
+      const acceptedOpIds: string[] = [];
+      for (const op of validatedOps) {
+        const ins = await client.query<{ op_id: string }>(
+          `INSERT INTO canvas_crdt_ops
+             (workspace_id, project_id, doc_kind, canvas_id, op_id, actor_id, clock, collection, item_key, value_json, deleted, client_ts_ms)
+           VALUES ($1, $2, 'canvas', $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+           ON CONFLICT (workspace_id, project_id, canvas_id, op_id) DO NOTHING
+           RETURNING op_id`,
+          [
+            session.workspaceId,
+            projectId,
+            canvasId,
+            op.opId,
+            op.actorId,
+            String(op.clock),
+            op.collection,
+            op.key,
+            op.deleted ? null : JSON.stringify(op.value),
+            op.deleted,
+            String(op.ts),
+          ],
+        );
+        if (ins.rowCount === 1) acceptedOpIds.push(op.opId);
+      }
+
+      let finalState = currentState;
+      if (acceptedOpIds.length > 0) {
+        finalState = await buildDocWithSnapshot(client, session.workspaceId, projectId, canvasId, baseCanvas, loadOps);
+        const nextCanvas = materializeCanvasFromCrdt(finalState.doc, {
+          projectId,
+          canvasId,
+          name: typeof baseCanvas.name === 'string' ? baseCanvas.name : 'Main',
+          createdAt: typeof baseCanvas.createdAt === 'string' ? baseCanvas.createdAt : undefined,
+          updatedAt: new Date().toISOString(),
+          revision: `crdt_${finalState.serverSeq}`,
+        });
+        await client.query(
+          `UPDATE project_meta_docs
+           SET doc_json = $4::jsonb, updated_at = now()
+           WHERE workspace_id = $1 AND project_id = $2 AND doc_kind = 'canvas' AND doc_id = $3`,
+          [session.workspaceId, projectId, canvasId, JSON.stringify(nextCanvas)],
+        );
+        if (finalState.opsReplayed >= compactThreshold) {
+          const saved = await saveCompactedSnapshot(client, session.workspaceId, projectId, canvasId, finalState.serverSeq, finalState.doc);
+          if (saved) finalState = { ...finalState, lastCompactedSeq: finalState.serverSeq, opsReplayed: 0 };
+        }
+      }
+
+      return {
+        accepted: acceptedOpIds.length,
+        duplicated: validatedOps.length - acceptedOpIds.length,
+        acceptedOpIds,
+        serverSeq: finalState.serverSeq,
+        lastCompactedSeq: finalState.lastCompactedSeq,
+        opsReplayed: finalState.opsReplayed,
+        stateVector: finalState.doc.stateVector,
+      };
+    });
+  } catch (err: unknown) {
+    if (err instanceof ClockOutOfRangeError) {
+      return jsonErr(c, 400, 'clock_out_of_range', err.message, { index: err.index, maxAllowed: err.maxAllowed });
+    }
+    throw err;
+  }
+
+  return c.json({ projectId, canvasId, ...result }, 200, NO_STORE);
+}
+
+async function handlePostCompact(
+  c: Context,
+  deps: CollabRouteDeps,
+  session: CloudAuthSession,
+  projectId: string,
+  canvasId: string,
+): Promise<Response> {
+  const csrfErr = checkOriginAndCsrf(c, deps, session);
+  if (csrfErr) return csrfErr;
+  const auth = await authorizeCollabTarget(c, deps, session, projectId, true);
+  if (!auth.ok) return auth.response;
+
   const result = await withTransaction(deps.pool, async (client) => {
-    const seedCanvas = makeInitialCanvasDoc(projectId, canvasId);
-    await client.query(
-      `INSERT INTO project_meta_docs (workspace_id, project_id, doc_kind, doc_id, doc_json, updated_at)
-       VALUES ($1, $2, 'canvas', $3, $4::jsonb, now())
-       ON CONFLICT (workspace_id, project_id, doc_kind, doc_id) DO NOTHING`,
-      [session.workspaceId, projectId, canvasId, JSON.stringify(seedCanvas)],
-    );
     const lockRes = await client.query<{ doc_json: Partial<CanvasDocument> }>(
-      `SELECT doc_json
-       FROM project_meta_docs
+      `SELECT doc_json FROM project_meta_docs
        WHERE workspace_id = $1 AND project_id = $2 AND doc_kind = 'canvas' AND doc_id = $3
        FOR UPDATE`,
       [session.workspaceId, projectId, canvasId],
     );
-    const baseCanvas = lockRes.rows[0]?.doc_json ?? seedCanvas;
-    const acceptedOpIds: string[] = [];
-    for (const op of validatedOps) {
-      const ins = await client.query<{ op_id: string }>(
-        `INSERT INTO canvas_crdt_ops
-           (workspace_id, project_id, doc_kind, canvas_id, op_id, actor_id, clock, collection, item_key, value_json, deleted, client_ts_ms)
-         VALUES ($1, $2, 'canvas', $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
-         ON CONFLICT (workspace_id, project_id, canvas_id, op_id) DO NOTHING
-         RETURNING op_id`,
-        [
-          session.workspaceId,
-          projectId,
-          canvasId,
-          op.opId,
-          op.actorId,
-          String(op.clock),
-          op.collection,
-          op.key,
-          op.deleted ? null : JSON.stringify(op.value),
-          op.deleted,
-          String(op.ts),
-        ],
-      );
-      if (ins.rowCount === 1) acceptedOpIds.push(op.opId);
+    if (lockRes.rowCount === 0) return { compacted: false, lastSeq: 0, opsReplayed: 0 };
+    const built = await buildDocWithSnapshot(client, session.workspaceId, projectId, canvasId, lockRes.rows[0]?.doc_json, loadOps);
+    if (built.serverSeq <= built.lastCompactedSeq) {
+      return { compacted: false, lastSeq: built.lastCompactedSeq, opsReplayed: built.opsReplayed };
     }
-
-    const { doc, serverSeq } = await buildDocFromDb(client, session.workspaceId, projectId, canvasId, baseCanvas);
-    if (acceptedOpIds.length > 0) {
-      const nextCanvas = materializeCanvasFromCrdt(doc, {
-        projectId,
-        canvasId,
-        name: typeof baseCanvas.name === 'string' ? baseCanvas.name : 'Main',
-        createdAt: typeof baseCanvas.createdAt === 'string' ? baseCanvas.createdAt : undefined,
-        updatedAt: new Date().toISOString(),
-        revision: `crdt_${serverSeq}`,
-      });
-      await client.query(
-        `UPDATE project_meta_docs
-         SET doc_json = $4::jsonb, updated_at = now()
-         WHERE workspace_id = $1 AND project_id = $2 AND doc_kind = 'canvas' AND doc_id = $3`,
-        [session.workspaceId, projectId, canvasId, JSON.stringify(nextCanvas)],
-      );
-    }
-
-    return {
-      accepted: acceptedOpIds.length,
-      duplicated: validatedOps.length - acceptedOpIds.length,
-      acceptedOpIds,
-      serverSeq,
-      stateVector: doc.stateVector,
-    };
+    const saved = await saveCompactedSnapshot(client, session.workspaceId, projectId, canvasId, built.serverSeq, built.doc);
+    return { compacted: saved, lastSeq: saved ? built.serverSeq : built.lastCompactedSeq, opsReplayed: saved ? 0 : built.opsReplayed };
   });
 
   return c.json({ projectId, canvasId, ...result }, 200, NO_STORE);
@@ -674,7 +726,7 @@ export async function handleCollabCloudRoute(
 ): Promise<Response> {
   const method = c.req.method.toUpperCase();
   const rel = pathname.slice((deps.apiPrefix ?? standaloneApiPrefix).length);
-  const match = /^\/cloud\/collab\/([^/]+)\/([^/]+)\/(state|ops|events|presence)$/.exec(rel);
+  const match = /^\/cloud\/collab\/([^/]+)\/([^/]+)\/(state|ops|events|presence|compact)$/.exec(rel);
   if (!match) return jsonErr(c, 404, 'route_not_found', 'Route not found');
 
   const projectId = safeDecodeSegment(match[1]);
@@ -685,6 +737,7 @@ export async function handleCollabCloudRoute(
   const action = match[3];
   if (action === 'state' && method === 'GET') return handleGetState(c, deps, session, projectId, canvasId);
   if (action === 'ops' && method === 'POST') return handlePostOps(c, deps, session, projectId, canvasId);
+  if (action === 'compact' && method === 'POST') return handlePostCompact(c, deps, session, projectId, canvasId);
   if (action === 'events' && method === 'GET') return handleEventsStream(c, deps, session, projectId, canvasId);
   if (action === 'presence' && method === 'POST') return handleUpsertPresence(c, deps, session, projectId, canvasId);
   if (action === 'presence' && method === 'DELETE') return handleDeletePresence(c, deps, session, projectId, canvasId);

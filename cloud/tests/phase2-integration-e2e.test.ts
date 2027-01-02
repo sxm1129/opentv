@@ -142,7 +142,7 @@ async function setupGateway(t: test.TestContext, opts: {
 
 test('Migration 006 is idempotent and loadCloudConfig parses stripeWebhookSecret, masterKeyApiKey, and OPENTV_KEY_PROVISIONER', async (t) => {
   const db = await createIsolatedPg(t);
-  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '008_up301_crdt_collab.sql');
+  assert.equal(await assertSchemaCurrent(db.bootstrapPool), '009_up301_crdt_snapshots.sql');
   const rerun = await migrateDatabase(db.bootstrapPool);
   assert.deepEqual(rerun.applied, []);
   assert.ok(rerun.skipped.includes('007_phase2_sync_and_apps.sql'));

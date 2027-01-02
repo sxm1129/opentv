@@ -194,7 +194,7 @@ export function evaluateCloudRoute(
     pathname.startsWith(`${API}/`) &&
     (
       (/^\/cloud\/collab\/[^/]+\/[^/]+\/(?:state|events)$/.test(pathname.slice(API.length)) && upperMethod === 'GET') ||
-      (/^\/cloud\/collab\/[^/]+\/[^/]+\/ops$/.test(pathname.slice(API.length)) && upperMethod === 'POST') ||
+      (/^\/cloud\/collab\/[^/]+\/[^/]+\/(?:ops|compact)$/.test(pathname.slice(API.length)) && upperMethod === 'POST') ||
       (/^\/cloud\/collab\/[^/]+\/[^/]+\/presence$/.test(pathname.slice(API.length)) && (upperMethod === 'POST' || upperMethod === 'DELETE'))
     )
   ) {
