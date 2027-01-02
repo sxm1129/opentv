@@ -109,7 +109,7 @@ function captureInitialLanding(): RawLandingSnapshot | null {
       referrer: typeof document !== 'undefined' ? (document.referrer ?? '') : '',
       capturedAt: new Date().toISOString(),
     };
-  } catch {
+  } catch { // fail-open: restricted location or referrer leaves attribution unset
     return null;
   }
 }
@@ -145,7 +145,7 @@ let cachedStatusSnapshot: WebTrackingStatus | null = null;
 function safeLocalStorage(): Storage | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null;
-  } catch {
+  } catch { // fail-open: blocked localStorage disables persisted UTM storage
     return null;
   }
 }
@@ -153,7 +153,7 @@ function safeLocalStorage(): Storage | null {
 function safeSessionStorage(): Storage | null {
   try {
     return typeof window !== 'undefined' ? window.sessionStorage : null;
-  } catch {
+  } catch { // fail-open: blocked sessionStorage disables session UTM storage
     return null;
   }
 }
@@ -164,7 +164,7 @@ function readStoredUtm(storage: Storage | null, key: string): UtmTouch | null {
     const raw = storage.getItem(key);
     if (!raw) return null;
     return sanitizeUtmTouch(JSON.parse(raw));
-  } catch {
+  } catch { // fail-open: ignore unreadable or corrupt UTM attribution entry
     return null;
   }
 }
@@ -174,7 +174,7 @@ function writeStoredUtm(storage: Storage | null, key: string, touch: UtmTouch): 
   try {
     storage.setItem(key, JSON.stringify(touch));
   } catch {
-    // Ignore storage quota or private-mode errors.
+    // fail-open: storage quota or private mode blocks UTM persistence
   }
 }
 
@@ -303,7 +303,7 @@ function notifyStatusListeners(): void {
     try {
       listener();
     } catch {
-      // Ignore subscriber errors.
+      // fail-open: isolate failing status listener from analytics state
     }
   }
 }
@@ -371,7 +371,7 @@ function currentTrackingPage(override?: unknown): OpenTvTrackingPage {
       return resolveTrackingPage(window.location.pathname);
     }
   } catch {
-    // Ignore restricted location access.
+    // fail-open: restricted location access falls back to 'other' page
   }
   return 'other';
 }
@@ -390,7 +390,7 @@ function applyIdentity(client: WebLensClient, account: AccountStatus | null): vo
         });
         lastIdentifiedUserId = nextUserId;
       } catch {
-        // Never break UX on tracking failure.
+        // fail-open: tracking identify failure must not break UX
       }
     }
     return;
@@ -400,7 +400,7 @@ function applyIdentity(client: WebLensClient, account: AccountStatus | null): vo
     try {
       client.reset();
     } catch {
-      // Ignore reset errors.
+      // fail-open: tracking reset failure must not break sign-out UX
     }
     lastIdentifiedUserId = null;
   }
@@ -418,7 +418,7 @@ function flushBootQueue(client: WebLensClient): void {
         item.sendInstantly ? { immediate: true } : undefined,
       );
     } catch {
-      // Best-effort replay.
+      // fail-open: best-effort boot queue replay must not break UX
     }
   }
 }
@@ -447,7 +447,7 @@ async function ensureLensInitialized(
       applyIdentity(lensClient, latestAccount);
       flushBootQueue(lensClient);
     } catch {
-      // Ignore SDK state sync failures.
+      // fail-open: SDK state sync failure must not break app bootstrap
     }
     return lensClient;
   }
@@ -610,7 +610,7 @@ export async function initWebTracking(input: InitWebTrackingInput): Promise<void
       try {
         lensClient.setConsent('denied');
       } catch {
-        // Ignore consent revoke failures.
+        // fail-open: consent revoke error must not block opt-out path
       }
     }
     if (dntBlocked || input.clearStoredOnDisable !== false) {
@@ -643,7 +643,7 @@ export function syncTrackingConsent(enabled: boolean): void {
       try {
         lensClient.setConsent('denied');
       } catch {
-        // Ignore consent revoke failures.
+        // fail-open: consent revoke error must not block opt-out path
       }
     }
     notifyStatusListeners();
@@ -669,7 +669,7 @@ export function syncTrackingLocale(locale: string): void {
     try {
       lensClient.setContext({ locale }, { scope: 'browser' });
     } catch {
-      // Ignore context update failures.
+      // fail-open: locale context update failure must not break UX
     }
   }
 }
@@ -704,7 +704,7 @@ export function trackEvent(
     try {
       lensClient.track(event, cleaned, options?.sendInstantly ? { immediate: true } : undefined);
     } catch {
-      // Never throw from analytics.
+      // fail-open: analytics emission failure must not break UX
     }
     return;
   }
@@ -873,6 +873,6 @@ export async function flushWebTracking(timeoutMs = 2000): Promise<void> {
   try {
     await lensClient.flush({ timeoutMs });
   } catch {
-    // Best-effort flush.
+    // fail-open: best-effort flush on teardown must not throw
   }
 }

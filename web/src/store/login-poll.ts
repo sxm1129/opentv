@@ -77,7 +77,7 @@ export async function checkBrowserLoginOnce<TStatus extends { signedIn?: boolean
 ): Promise<boolean> {
   if (params.attempt !== params.getLoginAttempt() || params.isSignedIn()) return true;
   const pollReq = params.nextAccountRequest();
-  const status = await params.fetchStatus().catch(() => null);
+  const status = await params.fetchStatus().catch(() => null); // fail-open: transient status fetch failure keeps login poll retrying
   if (params.attempt !== params.getLoginAttempt() || params.isSignedIn()) return true;
   // A concurrent account refresh bumped accountRequest. Ignore only this stale response and
   // keep polling so browser authorization can still complete.

@@ -22,7 +22,7 @@ export function useTextTarget(providerId?: string) {
     let seq = 0;
     const refresh = async () => {
       const request = ++seq;
-      const target = await api.getTextTarget(providerId).catch(() => null);
+      const target = await api.getTextTarget(providerId).catch(() => null); // fail-open: treat lookup failure as unavailable
       if (seq === request) setResult({ providerId, providers, account, target: target ?? null });
     };
     void refresh();

@@ -213,7 +213,7 @@ export const CanvasScrollbars: React.FC<CanvasScrollbarsProps> = ({
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
-      // ignore
+      // fail-open: pointer capture may already be released
     }
     dragStateRef.current = null;
     setDraggingAxis(null);

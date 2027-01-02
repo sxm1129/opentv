@@ -133,7 +133,7 @@ async function readCliStateAppVersion(env: NodeJS.ProcessEnv): Promise<string | 
   try {
     const parsed = JSON.parse(await readFile(cliStatePath, 'utf8')) as { appVersion?: unknown };
     return normalizeStoredAppVersion(parsed.appVersion);
-  } catch {
+  } catch { // fail-open: unreadable or corrupt cli-state.json falls back to default version
     return undefined;
   }
 }
@@ -164,7 +164,7 @@ export async function checkClientUpdate(options: {
     env.OPENTV_APP_VERSION?.trim() ||
     (await readCliStateAppVersion(env)) ||
     OPENTV_INSTALLER_APP_VERSION;
-  const desktopAppPath = await discoverDesktopAppPath({ env, platform }).catch(() => null);
+  const desktopAppPath = await discoverDesktopAppPath({ env, platform }).catch(() => null); // fail-open: treat failed discovery as desktop app not installed
   const desktopInstalled = Boolean(desktopAppPath);
 
   const explicitFeedBase = options.feedBaseUrl?.trim() || env.OPENTV_UPDATE_FEED_URL?.trim();

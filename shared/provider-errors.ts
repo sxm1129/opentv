@@ -48,7 +48,7 @@ export function extractSafeEndpointTarget(baseUrl?: string): string | undefined 
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
     return parsed.host || undefined;
-  } catch {
+  } catch { // fail-open: malformed baseUrl returns undefined
     return undefined;
   }
 }
@@ -69,7 +69,7 @@ export function isLocalProviderEndpoint(kind?: ProviderKind, baseUrl?: string): 
       host.endsWith('.local') ||
       host.endsWith('.localhost')
     );
-  } catch {
+  } catch { // fail-open: malformed URL is not treated as loopback
     return false;
   }
 }

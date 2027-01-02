@@ -1298,7 +1298,7 @@ export const Director3DViewport = React.forwardRef<
             preferredTypes.find((t) => {
               try {
                 return MediaRecorder.isTypeSupported(t);
-              } catch {
+              } catch { // fail-open: treat throwing MIME probe as unsupported
                 return false;
               }
             }) || '';

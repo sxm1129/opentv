@@ -55,7 +55,7 @@ function tryParseJsonObject(raw: string): Record<string, any> | null {
         if (sliced && typeof sliced === 'object' && !Array.isArray(sliced)) {
           return sliced as Record<string, any>;
         }
-      } catch {
+      } catch { // fail-open: malformed JSON slice returns null so caller keeps raw text
         return null;
       }
     }
@@ -144,7 +144,7 @@ async function submitInteractiveCard(
       body: JSON.stringify({ callId, toolName, payload, cancelled }),
     });
     return res.ok;
-  } catch {
+  } catch { // fail-open: submit failure returns false so card UI stays retryable
     return false;
   }
 }
@@ -166,7 +166,7 @@ function useLiveProgress(active: boolean): LiveProgressSnapshot | null {
         const data = (await res.json()) as LiveProgressSnapshot;
         if (alive) setSnap(data);
       } catch {
-        // Ignore transient network errors while polling.
+        // fail-open: ignore transient network errors while polling
       }
     };
     void poll();

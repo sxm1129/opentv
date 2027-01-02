@@ -30,7 +30,7 @@ async function loadDshMcpClient(): Promise<{
           path.join(dshPkgRoot, 'node_modules', '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js'),
         );
       } catch {
-        // Ignore realpath failure.
+        // fail-open: ignore realpath failure when probing optional dsh-mcp-client
       }
     }
     for (const candidate of candidates) {
@@ -57,7 +57,7 @@ async function loadDshToolsDefineTool(): Promise<((def: any) => any) | null> {
           path.join(dshPkgRoot, 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'index.js'),
         );
       } catch {
-        // Ignore realpath failure.
+        // fail-open: ignore realpath failure when probing optional dsh-tools
       }
     }
     for (const candidate of candidates) {
@@ -66,7 +66,7 @@ async function loadDshToolsDefineTool(): Promise<((def: any) => any) | null> {
           const mod = (await import(pathToFileURL(candidate).href)) as { defineTool?: (def: any) => any };
           if (typeof mod?.defineTool === 'function') return mod.defineTool;
         } catch {
-          // Try next candidate
+          // fail-open: try next candidate module path
         }
       }
     }
@@ -328,7 +328,7 @@ async function probeHealth(
     if (!res.ok) {
       return { ok: false, occupied: true, status: res.status };
     }
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>; // fail-open: non-JSON response fails ok check below
     if (data?.ok !== true || typeof data.projectsDir !== 'string' || !path.isAbsolute(data.projectsDir) ||
         path.relative(projectsDir, data.projectsDir)) return { ok: false, occupied: true };
     return { ok: true, status: res.status, data };
@@ -366,7 +366,7 @@ function listRegisteredOpenTvTools(toolsService: ToolsServiceLike | undefined): 
     if (typeof toolsService.getAll === 'function') collect(toolsService.getAll());
     if (typeof toolsService.schemas === 'function') collect(toolsService.schemas());
   } catch {
-    // Ignore reflection errors across DSH runtime versions.
+    // fail-open: ignore reflection errors across DSH runtime versions
   }
 
   return Array.from(names).sort();
@@ -451,7 +451,7 @@ async function fetchTemplateRecommendations(
       clearTimeout(timer);
     }
   } catch {
-    // Fall back to curated defaults below.
+    // fail-open: fall back to curated defaults below
   }
 
   const pool = rawTemplates.length > 0 ? rawTemplates : FALLBACK_TEMPLATES;
@@ -501,7 +501,7 @@ async function fetchStudioProjects(
     if (!res.ok) {
       return { ok: false, projects: [], error: `Upstream HTTP ${res.status}` };
     }
-    const body = (await res.json().catch(() => ({}))) as
+    const body = (await res.json().catch(() => ({}))) as // fail-open: malformed JSON yields empty project list
       | { projects?: Record<string, unknown>[] }
       | Record<string, unknown>[];
     const items = Array.isArray(body)
@@ -683,7 +683,7 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
       try {
         client.end();
       } catch {
-        // Ignore close error
+        // fail-open: ignore SSE client close error during teardown
       }
     }
     uiEventClients.clear();
@@ -1316,11 +1316,11 @@ export async function apply(ctx: DshContextLike, config: OpenTvPluginConfig): Pr
     async (_req, res) => {
       try {
         const [jobsRes, h3LogsRes] = await Promise.all([
-          fetch(`${origin}/api/jobs?limit=6`, { signal: AbortSignal.timeout(2000) }).catch(() => null),
-          fetch(`${origin}/api/local-h3/logs`, { signal: AbortSignal.timeout(2000) }).catch(() => null),
+          fetch(`${origin}/api/jobs?limit=6`, { signal: AbortSignal.timeout(2000) }).catch(() => null), // fail-open: live progress probe is best-effort
+          fetch(`${origin}/api/local-h3/logs`, { signal: AbortSignal.timeout(2000) }).catch(() => null), // fail-open: live h3 log probe is best-effort
         ]);
-        const jobs = jobsRes?.ok ? await jobsRes.json().catch(() => null) : null;
-        const h3Launch = h3LogsRes?.ok ? await h3LogsRes.json().catch(() => null) : null;
+        const jobs = jobsRes?.ok ? await jobsRes.json().catch(() => null) : null; // fail-open: malformed JSON yields null snapshot field
+        const h3Launch = h3LogsRes?.ok ? await h3LogsRes.json().catch(() => null) : null; // fail-open: malformed JSON yields null snapshot field
         sendJson(res, 200, { ok: true, studioOrigin: origin, jobs, h3Launch });
       } catch {
         sendJson(res, 200, { ok: false, studioOrigin: origin, jobs: null, h3Launch: null });

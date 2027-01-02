@@ -11,7 +11,7 @@ export function animateSpinner(icon: SVGSVGElement | null) {
         { duration: 900, iterations: Infinity },
       );
       // Cancellation rejects the finished promise, including during unmount.
-      void animation.finished.catch(() => {});
+      void animation.finished.catch(() => {}); // fail-open: cancelling animation on unmount or reduced-motion rejects finished
     }
   };
   sync();

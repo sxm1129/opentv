@@ -77,7 +77,7 @@ function storedStars(): StarsCache | undefined {
       return value;
     }
   } catch {
-    /* Unavailable or invalid storage must not affect navigation. */
+    /* fail-open: unavailable or invalid storage must not affect navigation */
   }
   return undefined;
 }
@@ -110,7 +110,7 @@ export function createRepositoryStarsReader() {
         try {
           localStorage.setItem(CACHE_KEY, JSON.stringify(cached));
         } catch {
-          /* Memory cache remains available. */
+          /* fail-open: memory cache remains available when storage write fails */
         }
         return count;
       } catch {

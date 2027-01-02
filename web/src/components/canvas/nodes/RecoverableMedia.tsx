@@ -92,7 +92,7 @@ export function RecoverableMedia({ projectId, canvasId, asset, previewKey, onRea
       const exists = await api.assetFileExists(projectId, location.relativePath, signal);
       if (!signal.aborted && !exists) void check(false);
     } catch {
-      // A failed HEAD is inconclusive. Playback errors still trigger recovery.
+      // fail-open: failed HEAD is inconclusive; playback errors still trigger recovery
     }
   }
 

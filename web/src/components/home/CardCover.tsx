@@ -35,7 +35,7 @@ export function useProjectCovers(projects: ProjectMetadata[]) {
         byProject.set(asset.projectId, entry);
       }
       setImages(byProject);
-    }).catch(() => { /* Saved covers and template artwork are still available offline. */ });
+    }).catch(() => { /* fail-open: saved covers and template artwork stay available offline */ });
     return () => { active = false; };
   }, []);
 

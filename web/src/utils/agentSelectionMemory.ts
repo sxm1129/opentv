@@ -32,7 +32,7 @@ export function readLastAgentSelection(): RememberedAgentSelection | null {
     const raw = localStorage.getItem(LAST_AGENT_SELECTION_KEY);
     if (!raw) return null;
     return normalizeRememberedSelection(JSON.parse(raw));
-  } catch {
+  } catch { // fail-open: unavailable storage or corrupt JSON falls back to null
     return null;
   }
 }
@@ -47,7 +47,7 @@ export function writeLastAgentSelection(
       localStorage.setItem(LAST_AGENT_SELECTION_KEY, JSON.stringify(normalized));
     }
   } catch {
-    // Ignore storage quota or private-mode errors
+    // fail-open: ignore storage quota or private-mode errors
   }
   return normalized;
 }

@@ -63,7 +63,7 @@ export const AudioPreviewStage: React.FC<AudioPreviewStageProps> = ({
     const el = audioRef.current;
     if (!el || !audioUrl) return;
     if (el.paused) {
-      void el.play().catch(() => {});
+      void el.play().catch(() => {}); // fail-open: browser autoplay or abort on preview play
     } else {
       el.pause();
     }

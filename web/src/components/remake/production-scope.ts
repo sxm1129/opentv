@@ -23,7 +23,7 @@ export async function productionScope(
   const before = current();
   if (displayed && before && !sameSnapshot(displayed, before)) throw changed();
   const prior = displayed ?? before;
-  const fresh = await verify().catch(() => null);
+  const fresh = await verify().catch(() => null); // fail-open: null triggers explicit unknown-account error below
   const latest = current();
   if (!fresh || !latest || fresh.error || latest.error || fresh.loginPending || latest.loginPending ||
       (fresh.signedIn && !fresh.accountScope)) throw unknown();

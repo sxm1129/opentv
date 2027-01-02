@@ -107,7 +107,7 @@ export function OpenSkydiveSettingsSection() {
 
   const refreshPermissions = useCallback(async () => {
     if (host.available(nativePermissions)) {
-      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'getStatus').catch(() => null);
+      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'getStatus').catch(() => null); // fail-open: fall back to browser or server permission probe
       if (res?.ok && res.data) {
         setMicGranted(Boolean(res.data.microphone));
         setOsPerms({
@@ -124,13 +124,13 @@ export function OpenSkydiveSettingsSection() {
         setMicGranted(st.state === 'granted');
       }
     } catch {
-      // Ignore unsupported permissions query.
+      // fail-open: permissions query may be unsupported in this runtime
     }
     try {
       const data = await getVoiceOsPermissions();
       setOsPerms(data);
     } catch {
-      // Ignore transient OS permission poll errors.
+      // fail-open: ignore transient OS permission poll errors
     }
   }, [host]);
 
@@ -297,7 +297,7 @@ export function OpenSkydiveSettingsSection() {
   const openOsPermGuide = async (pane: 'accessibility' | 'screen') => {
     setOsHint(null);
     if (host.available(nativePermissions)) {
-      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'openGuide', { pane, locale }).catch(() => null);
+      const res = await host.invoke<NativePermissionSnapshot>(nativePermissions, 'openGuide', { pane, locale }).catch(() => null); // fail-open: fall back to HTTP or hint guide path if IPC fails
       if (res?.ok && res.data) {
         setOsPerms({
           supported: res.data.supported,

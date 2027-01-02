@@ -326,7 +326,7 @@ async function readAccount(data: unknown, recheck = true): Promise<AccountStatus
   if (!canUsePersonalSummary(account)) return account;
   const balance = await request<{ availableUsd: number | null }>('/account/balance', {
     headers: { 'X-OpenTV-Account-Scope': account.accountScope },
-  }).catch(() => null);
+  }).catch(() => null); // fail-open: fall back to /account/status refresh when balance read fails
   if (balance?.availableUsd == null) {
     const current = unwrap<AccountStatus>(await request('/account/status?refresh=true'), 'account');
     if (current.accountScope === account.accountScope || !current.signedIn) return current;

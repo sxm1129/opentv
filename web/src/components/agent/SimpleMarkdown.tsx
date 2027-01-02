@@ -235,7 +235,7 @@ function safeHref(raw: string): string | null {
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
-  } catch {
+  } catch { // fail-open: invalid URLs are rejected as unsafe
     return null;
   }
 }
@@ -324,7 +324,7 @@ const MarkdownCodeBlock = React.memo<{
       }
       markCopied();
     } catch {
-      // ignore clipboard errors
+      // fail-open: clipboard access may be denied or unavailable
     }
   };
 

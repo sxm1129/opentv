@@ -91,7 +91,7 @@ const AudioNodePlayer: React.FC<AudioNodePlayerProps> = ({
     e.stopPropagation();
     const el = audioRef.current;
     if (!el) return;
-    if (el.paused) void el.play().catch(() => {});
+    if (el.paused) void el.play().catch(() => {}); // fail-open: browser autoplay or abort on preview play
     else el.pause();
   };
 

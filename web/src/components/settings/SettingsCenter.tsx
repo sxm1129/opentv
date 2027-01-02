@@ -1048,7 +1048,7 @@ export function SettingsCenter() {
                       try {
                         const result = await getHost().invoke(apiEnvironment, 'switchApiEnvironment', { environment });
                         if (result.ok) return;
-                      } catch { /* IPC unavailable */ }
+                      } catch { /* fail-open: fall through to error toast when IPC is unavailable */ }
                       pushToast(isZh ? '无法切换环境' : 'Could not switch environments', 'error');
                     }}
                     options={[{ value: 'test', label: 'Test' }, { value: 'prod', label: 'Prod' }]}

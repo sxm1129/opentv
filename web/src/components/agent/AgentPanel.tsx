@@ -467,7 +467,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
       .then((files) => {
         if (!cancelled) setProjectFiles(files);
       })
-      .catch(() => {});
+      .catch(() => {}); // fail-open: mention file list degrades silently on fetch failure
     return () => {
       cancelled = true;
     };

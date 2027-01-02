@@ -19,7 +19,7 @@ function isSafeHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
+  } catch { // fail-open: invalid URLs are rejected as unsafe
     return false;
   }
 }

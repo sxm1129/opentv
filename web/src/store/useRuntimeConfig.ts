@@ -37,7 +37,7 @@ export function useRuntimeConfig(hosted: boolean) {
           void useAppStore.getState().refreshMcpConfig();
         }
       } catch {
-        // Keep the previous snapshot if the local sidecar is restarting.
+        // fail-open: keep the previous snapshot if the local sidecar is restarting
       } finally {
         pending = false;
       }

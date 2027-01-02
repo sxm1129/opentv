@@ -62,7 +62,7 @@ export function useInlineVideo(src: string, reviewing = false) {
     event.stopPropagation();
     const video = ensurePlayer();
     if (!video) return;
-    if (video.paused) void video.play().catch(() => {});
+    if (video.paused) void video.play().catch(() => {}); // fail-open: browser autoplay or abort on preview play
     else video.pause();
   }
 

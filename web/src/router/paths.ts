@@ -118,7 +118,7 @@ export interface ParsedWorkspaceRoute {
 function safeDecode(segment: string): string | null {
   try {
     return decodeURIComponent(segment);
-  } catch {
+  } catch { // fail-open: malformed percent-encoding yields null route segment
     return null;
   }
 }

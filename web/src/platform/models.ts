@@ -31,7 +31,7 @@ export function rememberProvider(model: ModelDescriptor) {
   try {
     localStorage.setItem(storageKey(model.modality), JSON.stringify(pin));
   } catch {
-    // Storage may be disabled. The current window still retains its choice.
+    // fail-open: storage may be disabled; current window retains its choice in memory
   }
 }
 

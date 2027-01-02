@@ -279,7 +279,7 @@ async function resolveRealDirIfExists(dirPath: string): Promise<string | null> {
   if (!existsSync(resolved)) return null;
   try {
     return await realpath(resolved);
-  } catch {
+  } catch { // fail-open: unreadable or vanished directory resolves to null
     return null;
   }
 }
@@ -564,7 +564,7 @@ async function handleQuickGenerate(
   if (runRes.canvasId) canvasId = runRes.canvasId;
 
   const primaryAsset = extractPrimaryAsset(runRes.node);
-  const rootDir = await rt.client.resolveProjectRootDir(projectId).catch(() => undefined);
+  const rootDir = await rt.client.resolveProjectRootDir(projectId).catch(() => undefined); // fail-open: absolute path is optional when root dir lookup fails
   const absolutePath =
     rootDir && primaryAsset?.relativePath
       ? path.resolve(rootDir, primaryAsset.relativePath)
@@ -647,7 +647,7 @@ export async function dispatchCommand(
       const refresh = getBoolFlag(parsed, 'refresh', false);
       const [accountStatus, accountDetails, binding, clientUpdate] = await Promise.all([
         rt.client.callTool('opentv_account_status', {}),
-        rt.client.getAccountDetails(refresh).catch(() => null),
+        rt.client.getAccountDetails(refresh).catch(() => null), // fail-open: account details are optional status metadata
         readProjectBinding(rt.cwd),
         checkUpdate
           ? checkClientUpdate({
@@ -658,7 +658,7 @@ export async function dispatchCommand(
           : Promise.resolve(null),
       ]);
       const signedIn = Boolean(accountStatus.signedIn);
-      const balanceUsd = signedIn ? await rt.client.getAccountBalanceUsd().catch(() => null) : null;
+      const balanceUsd = signedIn ? await rt.client.getAccountBalanceUsd().catch(() => null) : null; // fail-open: balance is optional status metadata
       return {
         transport: rt.client.mode,
         ...(clientUpdate ? { client: clientUpdate } : {}),

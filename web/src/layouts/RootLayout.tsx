@@ -124,7 +124,7 @@ export function RootLayout() {
   useEffect(() => abortJobRequests, []);
   const openOrCreateDefaultCanvas = useCallback(async (targetProjectId?: string, targetCanvasId?: string) => {
     if (targetProjectId) {
-      const res = await openProject(targetProjectId).catch(() => null);
+      const res = await openProject(targetProjectId).catch(() => null); // fail-open: navigate using route params if preload fails
       if (res?.stale) return;
       void navigate(
         buildWorkspacePath(targetProjectId, 'canvas', targetCanvasId || res?.canvasId),
@@ -146,7 +146,7 @@ export function RootLayout() {
         name: state.locale === 'zh-CN' ? '短剧创作画布' : 'Drama Canvas',
         kind: 'short-drama',
         aspectRatio: '9:16',
-      }).catch(() => null);
+      }).catch(() => null); // fail-open: skip redirect when default project creation fails
       if (created) {
         void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId), {
           replace: true,
@@ -195,7 +195,7 @@ export function RootLayout() {
       if (pid) {
         await openOrCreateDefaultCanvas(pid, cid);
       } else if (tplId && initialParams?.get('clone') === '1') {
-        const cloned = await createProjectFromTemplate(tplId).catch(() => null);
+        const cloned = await createProjectFromTemplate(tplId).catch(() => null); // fail-open: fall back to default navigation when template clone fails
         if (cloned) {
           markCanvasPendingTemplateLayout(cloned.id, cloned.activeCanvasId ?? cloned.canvases?.[0]?.id);
           void navigate(buildWorkspacePath(cloned.id, 'canvas', cloned.activeCanvasId), {
@@ -248,7 +248,7 @@ export function RootLayout() {
             if (created) {
               void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId));
             }
-          }).catch(() => undefined);
+          }).catch(() => undefined); // fail-open: skip redirect when new project creation fails
         } else if (nextView === 'pricing') {
           openModal('pricing');
         } else if (nextView === 'settings') {
@@ -295,7 +295,7 @@ export function RootLayout() {
         '*',
       );
     } catch {
-      // ignore cross-frame postMessage errors
+      // fail-open: ignore cross-frame postMessage errors
     }
   }, [activeProjectId, hostChrome, location.pathname]);
 

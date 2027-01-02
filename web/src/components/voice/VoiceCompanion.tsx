@@ -356,14 +356,14 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
     }
     if (state.projects.length > 0) {
       const first = state.projects[0];
-      const opened = await state.openProject(first.id, first.activeCanvasId).catch(() => null);
+      const opened = await state.openProject(first.id, first.activeCanvasId).catch(() => null); // fail-open: fall back to activeCanvasId navigation if open fails
       const cid = opened?.canvasId || first.activeCanvasId;
       void navigate(buildWorkspacePath(first.id, 'canvas', cid));
       return { projectId: first.id, canvasId: cid };
     }
     const created = await state
       .createProject({ name: '语音短剧演示', kind: 'short-drama', aspectRatio: '9:16' })
-      .catch(() => null);
+      .catch(() => null); // fail-open: null check below aborts demo setup when creation fails
     if (!created) return null;
     void navigate(buildWorkspacePath(created.id, 'canvas', created.activeCanvasId));
     return { projectId: created.id, canvasId: created.activeCanvasId };
@@ -434,7 +434,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             const sid = pid ? resolveActiveSessionId(state, pid, state.activeCanvasId) : undefined;
             flyCursorTo('[data-testid="agent-composer-send-btn"]', action.label || '中止 Agent');
             if (pid && sid) {
-              await state.stopAgentSession(pid, sid).catch(() => undefined);
+              await state.stopAgentSession(pid, sid).catch(() => undefined); // fail-open: session may already have exited before stop
               state.pushToast('OpenSkydive：已中止当前 Agent 执行', 'info');
             }
             break;
@@ -449,7 +449,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             const sid = resolveActiveSessionId(cur, target.projectId, target.canvasId);
             if (action.type === 'agent.stopAndSend' && sid) {
               flyCursorTo('[data-testid="agent-composer-send-btn"]', '打断并重发给 Agent');
-              await cur.stopAgentSession(target.projectId, sid).catch(() => undefined);
+              await cur.stopAgentSession(target.projectId, sid).catch(() => undefined); // fail-open: session may already have exited before stop-and-send
             } else {
               flyCursorTo('[data-testid="agent-composer-send-btn"]', action.label || '发送指令给 Agent');
             }
@@ -527,7 +527,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             if (action.autoRun) {
               await new Promise((r) => window.setTimeout(r, 120));
               const current = useAppStore.getState();
-              if (!isCanvasDraftChecking(current)) await current.runNode(targetNode.id).catch(() => undefined);
+              if (!isCanvasDraftChecking(current)) await current.runNode(targetNode.id).catch(() => undefined); // fail-open: runNode surfaces its own toast/node error state
             }
             break;
           }
@@ -542,14 +542,14 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             watchRef.current.targetNodeId = targetNode.id;
             state.selectNode(targetNode.id);
             flyCursorTo(`.react-flow__node[data-id="${targetNode.id}"]`, action.label || '运行当前节点');
-            await state.runNode(targetNode.id).catch(() => undefined);
+            await state.runNode(targetNode.id).catch(() => undefined); // fail-open: runNode surfaces its own toast/node error state
             break;
           }
           case 'canvas.runWorkflow': {
             const ids = (state.getActiveCanvas()?.nodes || []).map((n) => n.id);
             flyCursorTo('.otv-canvas-bottom-bar', action.label || '运行工作流');
             if (ids.length > 0) {
-              await state.runWorkflow({ nodeIds: ids }).catch(() => undefined);
+              await state.runWorkflow({ nodeIds: ids }).catch(() => undefined); // fail-open: runWorkflow surfaces its own toast/node error state
             }
             break;
           }
@@ -586,7 +586,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
           case 'app.openProject': {
             let projects = useAppStore.getState().projects;
             if (projects.length === 0) {
-              await useAppStore.getState().refreshProjects().catch(() => undefined);
+              await useAppStore.getState().refreshProjects().catch(() => undefined); // fail-open: keep existing project list if background refresh fails
               projects = useAppStore.getState().projects;
             }
             const query = (action.projectName || '').trim().toLowerCase();
@@ -619,7 +619,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             const opened = await useAppStore
               .getState()
               .openProject(targetProject.id, targetProject.activeCanvasId)
-              .catch(() => null);
+              .catch(() => null); // fail-open: fall back to targetProject.activeCanvasId navigation
             const canvasId = opened?.canvasId || targetProject.activeCanvasId;
             void navigate(buildWorkspacePath(targetProject.id, 'canvas', canvasId));
             // Resolve as soon as the canvas pane mounts instead of sleeping a fixed 650ms.
@@ -1615,7 +1615,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             let msg: Record<string, unknown>;
             try {
               msg = JSON.parse(trimmed) as Record<string, unknown>;
-            } catch {
+            } catch { // fail-open: ignore malformed NDJSON stream line
               return;
             }
             if (msg.type === 'meta') {
@@ -1940,7 +1940,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
       source.connect(processor);
       processor.connect(ctx.destination);
     } catch {
-      // Waveform is optional when using browser speech recognition.
+      // fail-open: waveform visualization is optional during speech recognition
     }
   }, [capture]);
 
@@ -2019,7 +2019,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
               try {
                 rec.stop();
               } catch {
-                // Restart cleanly on next utterance via onend.
+                // fail-open: recognition may already be stopped; onend restarts cleanly
               }
             } else if (incompleteClauseRef.current) {
               // Extend pause window for incomplete trailing clauses (e.g. "...希望这个角色能够").
@@ -2032,7 +2032,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
                   try {
                     rec.stop();
                   } catch {
-                    // Restart cleanly via onend.
+                    // fail-open: recognition may already be stopped; onend restarts cleanly
                   }
                 });
               }, INCOMPLETE_PAUSE_MS - SHORT_PAUSE_MS);
@@ -2049,7 +2049,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
             try {
               rec.stop();
             } catch {
-              // Restart cleanly via onend.
+              // fail-open: recognition may already be stopped; onend restarts cleanly
             }
           });
         }, FINAL_PAUSE_MS);
@@ -2350,7 +2350,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
         let msg: { type?: string; text?: string; isEndpoint?: boolean; decodeMs?: number };
         try {
           msg = JSON.parse(String(ev.data)) as typeof msg;
-        } catch {
+        } catch { // fail-open: ignore malformed ASR websocket payload
           return;
         }
         if (msg.type !== 'partial') return;
@@ -2710,7 +2710,7 @@ export function VoiceCompanion({ position, startListening, temporaryExpansion, o
           const pid = s.activeProjectId;
           const cid = s.activeCanvasId;
           const sid = pid ? (cid ? s.activeSessionId[canvasKey(pid, cid)] : undefined) || s.activeSessionId[pid] : undefined;
-          if (pid && sid) void s.stopAgentSession(pid, sid).catch(() => undefined);
+          if (pid && sid) void s.stopAgentSession(pid, sid).catch(() => undefined); // fail-open: emergency stop continues even if session already exited
           s.pushToast(isZh ? '已急停 OpenSkydive 与 Agent' : 'Emergency stopped OpenSkydive & Agent', 'info');
         } else {
           lastEscAtRef.current = now;

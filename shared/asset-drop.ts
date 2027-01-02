@@ -319,7 +319,7 @@ export function buildTextNodeDataFromContent(
         };
       }
     } catch {
-      // Fall through to plain text node when JSON is not a valid shotlist
+      // fail-open: fall through to plain text node when JSON is not a valid shotlist
     }
   }
 

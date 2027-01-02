@@ -602,7 +602,7 @@ export const GlbViewport: React.FC<GlbViewportProps> = ({
             preferredTypes.find((t) => {
               try {
                 return MediaRecorder.isTypeSupported(t);
-              } catch {
+              } catch { // fail-open: treat throwing MIME probe as unsupported
                 return false;
               }
             }) || '';

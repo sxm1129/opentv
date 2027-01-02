@@ -36,7 +36,7 @@ export async function evaluateNodesForRun(
     initial.localAgents.length === 0 &&
     nodes.some((n) => isLocalCodingAgentModel(n.data.model, n.data.providerId))
   ) {
-    await initial.refreshAgents().catch(() => {});
+    await initial.refreshAgents().catch(() => {}); // fail-open: proceed with cached agent list when discovery refresh fails
   }
   const {
     models,

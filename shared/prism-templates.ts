@@ -140,7 +140,7 @@ export function allowedTemplateMediaOrigins(extraOrigins: string[] = []): Set<st
         origins.add(parsed.origin);
       }
     } catch {
-      // ignore invalid extra origin
+      // fail-open: ignore invalid extra origin
     }
   }
   return origins;
@@ -151,7 +151,7 @@ export function isTrustedHttpsUrl(rawUrl: unknown, allowedOrigins: Set<string>):
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
-  } catch {
+  } catch { // fail-open: malformed URL rejected as untrusted
     return false;
   }
   if (parsed.username || parsed.password) return false;

@@ -102,7 +102,7 @@ export async function discoverDesktopAppPath(options: {
         return parsed.desktopAppPath.trim();
       }
     } catch {
-      // Ignore corrupt state files
+      // fail-open: ignore corrupt state files and try next candidate
     }
   }
 
@@ -162,7 +162,7 @@ export function spawnDesktopDetached(
     child.on('error', () => {});
     child.unref();
     return true;
-  } catch {
+  } catch { // fail-open: failed desktop spawn falls back to alternate launch path
     return false;
   }
 }
@@ -182,7 +182,7 @@ export function openUrlInBrowser(url: string, platform: NodeJS.Platform = proces
     child.on('error', () => {});
     child.unref();
     return true;
-  } catch {
+  } catch { // fail-open: failed opener spawn returns false so caller handles fallback
     return false;
   }
 }
@@ -357,7 +357,7 @@ export async function openStudioCanvas(
   }
 
   // 5. Headless / --no-launch: return canonical URL only.
-  const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null);
+  const runtime = await readRuntimeState(resolveRuntimeStatePath(env)).catch(() => null); // fail-open: fall back to default loopback URL when runtime state is unavailable
   const origin = runtime?.origin || `http://127.0.0.1:${Number(env.OPENTV_PORT || env.PORT) || DEFAULT_OPENTV_PORT}`;
   const studioUrl = runtime?.apiToken ? desktopLink(runtime.mcpProfile, options)
     : buildStudioUrl(origin, { projectId: options.projectId, canvasId: options.canvasId, view });

@@ -396,14 +396,14 @@ export function OpenTvDashboard({
     setProjectsError(null);
     try {
       const [projRes, tplRes] = await Promise.all([
-        fetch('/opentv-dsh/projects', { headers: { Accept: 'application/json' } }).catch(() => null),
-        fetch('/opentv-dsh/templates?limit=4', { headers: { Accept: 'application/json' } }).catch(
+        fetch('/opentv-dsh/projects', { headers: { Accept: 'application/json' } }).catch(() => null), // fail-open: null triggers unavailable projects state below
+        fetch('/opentv-dsh/templates?limit=4', { headers: { Accept: 'application/json' } }).catch( // fail-open: template recommendations are optional
           () => null,
         ),
       ]);
 
       if (projRes && projRes.ok) {
-        const body = (await projRes.json().catch(() => ({}))) as {
+        const body = (await projRes.json().catch(() => ({}))) as { // fail-open: malformed JSON yields empty project list
           projects?: OpenTvProjectItem[];
         };
         setProjects(Array.isArray(body.projects) ? body.projects : []);
@@ -413,7 +413,7 @@ export function OpenTvDashboard({
       }
 
       if (tplRes && tplRes.ok) {
-        const body = (await tplRes.json().catch(() => ({}))) as {
+        const body = (await tplRes.json().catch(() => ({}))) as { // fail-open: malformed JSON keeps default templates
           templates?: TemplateRecommendationItem[];
         };
         if (Array.isArray(body.templates) && body.templates.length > 0) {
@@ -801,7 +801,7 @@ export function OpenTvWorkspacePanel({
         validateLoopbackOrigin(state.studioOrigin),
       );
     } catch {
-      // Ignore cross-origin errors while iframe boots
+      // fail-open: ignore cross-origin errors while iframe boots
     }
   }, [state.fallbackOpen, state.pendingNavigate, state.studioOrigin]);
 
@@ -949,7 +949,7 @@ function registerNativeSlot(
       const cleanup = slots.inject(descriptor.name, () => {
         try {
           return slots.register!(descriptor, component);
-        } catch {
+        } catch { // fail-open: optional slot registration may fail on older DSH host versions
           return undefined;
         }
       });
@@ -963,7 +963,7 @@ function registerNativeSlot(
       }
     }
   } catch {
-    // Slot not declared in this DSH host version; skip gracefully.
+    // fail-open: slot not declared in this DSH host version; skip gracefully
   }
 }
 
@@ -976,7 +976,7 @@ function safeReadService<T>(ctx: DshClientContextLike, key: keyof DshClientConte
   }
   try {
     return ctx[key] as T | undefined;
-  } catch {
+  } catch { // fail-open: uninjected service getter on ctx double returns undefined
     return undefined;
   }
 }
@@ -1010,7 +1010,7 @@ export function apply(ctx: DshClientContextLike): void {
             (services as Record<string, unknown>)[serviceName] = resolved;
           }
         } catch {
-          // Ignore unavailable optional service.
+          // fail-open: ignore unavailable optional service
         }
       });
       if (typeof cleanup === 'function') {
@@ -1038,7 +1038,7 @@ export function apply(ctx: DshClientContextLike): void {
         }
       }
     } catch {
-      // Ignore config probe failure before server is ready.
+      // fail-open: ignore config probe failure before server is ready
     }
 
     try {
@@ -1066,7 +1066,7 @@ export function apply(ctx: DshClientContextLike): void {
         }
       }
     } catch {
-      // Ignore project count probe failure
+      // fail-open: ignore project count probe failure
     }
   };
 
@@ -1111,12 +1111,12 @@ export function apply(ctx: DshClientContextLike): void {
           }
           void refreshStatus();
         } catch {
-          // Ignore malformed SSE payload
+          // fail-open: ignore malformed SSE payload
         }
       });
       disposers.push(() => uiSource.close());
     } catch {
-      // Ignore EventSource errors in non-browser unit tests
+      // fail-open: ignore EventSource errors in non-browser unit tests
     }
   }
 
@@ -1559,7 +1559,7 @@ export function apply(ctx: DshClientContextLike): void {
             setFallbackTemplates(json.templates);
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined); // fail-open: fallback templates are optional UI enrichment
       return () => {
         cancelled = true;
       };
@@ -1610,7 +1610,7 @@ export function apply(ctx: DshClientContextLike): void {
       try {
         mountActionCardRenderer(acCtx.actionCards);
       } catch {
-        // Ignore unavailable actionCards service.
+        // fail-open: ignore unavailable actionCards service
       }
     });
     if (typeof cleanup === 'function') {

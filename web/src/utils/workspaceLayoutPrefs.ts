@@ -12,7 +12,7 @@ export function readSavedAgentWidth(): number | null {
       return null;
     }
     return parsed;
-  } catch {
+  } catch { // fail-open: unavailable storage falls back to default agent width
     return null;
   }
 }
@@ -25,6 +25,6 @@ export function writeSavedAgentWidth(width: number | null): void {
       window.localStorage.setItem(AGENT_WIDTH_STORAGE_KEY, String(Math.round(width)));
     }
   } catch {
-    // ignore storage failures in private browsing
+    // fail-open: ignore storage failures in private browsing
   }
 }

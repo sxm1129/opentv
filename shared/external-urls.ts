@@ -69,7 +69,7 @@ function isAllowedLoopbackMcpUrl(rawUrl: string): boolean {
       if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
     }
     return true;
-  } catch {
+  } catch { // fail-open: malformed MCP URL rejected as false
     return false;
   }
 }
@@ -142,7 +142,7 @@ export function isAllowedWebExternalUrl(rawUrl: unknown): boolean {
     const parsed = new URL(rawUrl);
     if (API_ENV === 'test' && isProductionHost(parsed.hostname)) return false;
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
-  } catch {
+  } catch { // fail-open: malformed external URL rejected as false
     return false;
   }
 }
@@ -181,7 +181,7 @@ export function isAllowedExternalUrl(rawUrl: unknown): boolean {
       return isSafeOpenTvMcpConfig(payload, true);
     }
     return false;
-  } catch {
+  } catch { // fail-open: malformed deep link URL or payload rejected as false
     return false;
   }
 }

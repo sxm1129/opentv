@@ -19,7 +19,7 @@ function resolveDshBinary(): string | null {
     }).trim();
     const firstLine = out.split(/\r?\n/)[0]?.trim();
     return firstLine || null;
-  } catch {
+  } catch { // fail-open: missing dsh binary on PATH returns null
     return null;
   }
 }
@@ -39,7 +39,7 @@ function detectPreconfiguredModules(dshBin: string): string[] {
       if (nameMatch?.[1]) modules.add(nameMatch[1]);
     }
   } catch {
-    // Ignore dump failure; default patch still works.
+    // fail-open: ignore dump failure; default patch still works
   }
 
   // If the installed DSH package does not ship optional action-cards packages, mark them
@@ -62,7 +62,7 @@ function detectPreconfiguredModules(dshBin: string): string[] {
       }
     }
   } catch {
-    // Ignore inspection error.
+    // fail-open: ignore optional action-cards directory inspection error
   }
 
   return Array.from(modules);
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
     await lstat(linkedPkgDir);
     await rm(linkedPkgDir, { recursive: true, force: true });
   } catch {
-    // Link does not exist yet.
+    // fail-open: link does not exist yet before symlink creation
   }
   await symlink(config.plugin, linkedPkgDir, process.platform === 'win32' ? 'junction' : 'dir');
 

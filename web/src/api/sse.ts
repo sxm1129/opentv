@@ -89,7 +89,7 @@ export function subscribeEvents(
           onEvent(parsed);
         }
       } catch {
-        // ignore malformed heartbeat/non-JSON frames
+        // fail-open: ignore malformed heartbeat/non-JSON SSE frames
       }
     };
 

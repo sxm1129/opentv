@@ -81,9 +81,9 @@ export function recordClientDiagnosticError(input: {
     try {
       const host = getHost();
       if (host.surface === 'desktop' && host.available(diagnostics)) {
-        void host.invoke(diagnostics, 'error', { reason: input.kind, fault: routeFault ?? faultSummary(input.error) }).catch(() => {});
+        void host.invoke(diagnostics, 'error', { reason: input.kind, fault: routeFault ?? faultSummary(input.error) }).catch(() => {}); // fail-open: diagnostics IPC must not throw or recurse
       }
-    } catch { /* The host may still be bootstrapping. */ }
+    } catch { /* fail-open: the host may still be bootstrapping */ }
   }
   clientErrors.push(entry);
   if (clientErrors.length > MAX_CLIENT_ERRORS) {

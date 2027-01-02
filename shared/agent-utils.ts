@@ -845,7 +845,7 @@ export function extractChoiceCardFromText(
       try {
         parsedCard = sanitizeChoiceCard(JSON.parse(body.trim()), options.fallbackId);
       } catch {
-        // Ignore malformed JSON fence and strip cleanly
+        // fail-open: ignore malformed JSON fence and strip cleanly
       }
     }
     return '';
@@ -1087,7 +1087,7 @@ function tryParseApprovalJson(raw: string): Record<string, unknown> | null {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
-  } catch {
+  } catch { // fail-open: malformed approval JSON returns null
     return null;
   }
 }

@@ -26,7 +26,7 @@ function readRecent(key: string): string[] {
   try {
     const ids: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     return Array.isArray(ids) ? ids.filter(id => typeof id === 'string').slice(0, 3) : [];
-  } catch {
+  } catch { // fail-open: default to empty recents if storage is unavailable or corrupt
     return [];
   }
 }
@@ -88,7 +88,7 @@ export function ModelPicker({
         history.set(historyKey, next);
         hostedHistory.set(portal, history);
       } else {
-        try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* Session only. */ }
+        try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* fail-open: keep recents in memory if storage is unavailable */ }
       }
     }
     onValueChange(item.value);

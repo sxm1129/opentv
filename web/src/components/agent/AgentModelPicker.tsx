@@ -67,7 +67,7 @@ function readFavorites(preferences: Preferences): FavoriteItem[] {
             Boolean(item && typeof item.agentId === 'string' && typeof item.modelId === 'string'),
         )
       : [];
-  } catch {
+  } catch { // fail-open: malformed or unavailable favorites default to empty
     return [];
   }
 }
@@ -80,7 +80,7 @@ function readAgentMemory(preferences: Preferences): Record<string, AgentMemory> 
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, AgentMemory>)
       : {};
-  } catch {
+  } catch { // fail-open: malformed or unavailable agent memory defaults to empty
     return {};
   }
 }
@@ -366,7 +366,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     try {
       preferences.set(FAVORITES_KEY, JSON.stringify(next));
     } catch {
-      // ignore
+      // fail-open: in-memory favorites stay updated when storage write fails
     }
   };
 
@@ -400,7 +400,7 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
     try {
       useAppStore.getState().preferences.set(MEMORY_KEY, JSON.stringify(nextMem));
     } catch {
-      // ignore
+      // fail-open: in-memory selection memory stays updated when storage write fails
     }
 
     onSelect({

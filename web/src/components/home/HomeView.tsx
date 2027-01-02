@@ -113,7 +113,7 @@ export function HomeView() {
     ? s.modal.pendingAction.draft.content : undefined);
   const savedPrompt = useMemo(() => {
     try { return storageKey && drafts.get(storageKey); }
-    catch { return null; }
+    catch { return null; } // fail-open: ignore unavailable draft storage
   }, [drafts, storageKey]);
   const prompt = texts[scope] ?? savedPrompt ?? '';
   const [draftTracking] = useState(createHomeDraftTracking);
@@ -122,7 +122,7 @@ export function HomeView() {
     const value = typeof next === 'function' ? next(prompt) : next;
     // Acceptance may arrive after navigation unmounted the composer.
     try { if (storageKey) drafts.set(storageKey, value); }
-    catch { /* Keep editing in memory if storage is full or disabled. */ }
+    catch { /* fail-open: keep editing in memory if storage is full or disabled */ }
     updateTexts(prev => ({ ...prev, [scope]: value }));
   }, [scope, storageKey, drafts, prompt]);
   const example = useExampleReplacement(scope, { title: '', text: prompt }, next => setPrompt(next.text));

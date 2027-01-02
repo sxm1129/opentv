@@ -89,7 +89,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
   const [upgradeDismissed, setUpgradeDismissed] = useState(() => {
     try {
       return localStorage.getItem('opentv.firstExportUpgradeDismissed') === '1';
-    } catch {
+    } catch { // fail-open: default banner to visible when storage is unavailable
       return false;
     }
   });
@@ -117,7 +117,7 @@ export function ExportModal({ initialTab = 'video' }: { initialTab?: ExportModal
     try {
       localStorage.setItem('opentv.firstExportUpgradeDismissed', '1');
     } catch {
-      // ignore storage errors
+      // fail-open: dismissal stays in state when storage is unavailable
     }
   };
   const closeWithTracking = () => {

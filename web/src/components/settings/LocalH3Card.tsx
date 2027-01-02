@@ -106,7 +106,7 @@ export function LocalH3Card() {
       }
       wasLaunchingRef.current = next.running;
     } catch {
-      // ignore transient poll failures
+      // fail-open: ignore transient local setup poll failures
     }
   }, [loadStatus, refreshModels, refreshProviders]);
 

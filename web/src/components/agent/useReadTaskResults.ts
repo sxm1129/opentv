@@ -10,7 +10,7 @@ function readStoredMap(): Record<string, string> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
-  } catch {
+  } catch { // fail-open: default to empty map if storage is unavailable or corrupt
     return {};
   }
 }
@@ -57,7 +57,7 @@ export function useReadTaskResults(tasks: AgentTaskSummary[]) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       } catch {
-        // The server receipt is sufficient when browser storage is unavailable.
+        // fail-open: server receipt suffices when browser storage is unavailable
       }
     }, retry);
   }, []);

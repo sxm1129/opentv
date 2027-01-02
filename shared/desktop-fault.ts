@@ -23,7 +23,7 @@ export function faultSummary(error: unknown) {
         }
       }
     }
-  } catch { /* Exotic thrown values may have hostile accessors. */ }
+  } catch { /* fail-open: exotic thrown values may have hostile accessors */ }
   return { name, locations };
 }
 

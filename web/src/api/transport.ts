@@ -317,13 +317,13 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   });
   signal.throwIfAborted();
   if (response.status === 401 || response.status === 503) {
-    const body = await response.clone().json().catch(() => null);
+    const body = await response.clone().json().catch(() => null); // fail-open: treat non-JSON 401/503 body as missing auth code
     signal.throwIfAborted();
     // Only pass machine codes across the bridge, never a free-form error message.
     const code = extractHostedAuthCode(body);
     if ((response.status === 401 && code?.toLowerCase() !== 'byok_auth_failed') || code?.toLowerCase() === 'auth_unavailable') {
       // Return the original failure even when the shell is unavailable. Never replay writes.
-      void reportFailure(host, { status: response.status, ...(code ? { code } : {}) }).catch(() => {});
+      void reportFailure(host, { status: response.status, ...(code ? { code } : {}) }).catch(() => {}); // fail-open: preserve original HTTP response when shell reporting fails
     }
   }
   return response;

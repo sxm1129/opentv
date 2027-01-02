@@ -129,7 +129,7 @@ export function validateLoopbackOrigin(raw: string | undefined): string {
       return parsed.origin;
     }
   } catch {
-    // Fallback to default loopback origin.
+    // fail-open: invalid origin falls back to default loopback origin
   }
   return DEFAULT_STUDIO_ORIGIN;
 }
@@ -248,7 +248,7 @@ export function postThemeToStudioFrame(
       validateLoopbackOrigin(studioOrigin),
     );
   } catch {
-    // Ignore cross-origin postMessage race before iframe finishes loading.
+    // fail-open: ignore cross-origin postMessage race before iframe finishes loading
   }
 }
 
@@ -261,7 +261,7 @@ function safeReadEditingService<T>(
   }
   try {
     return ctx[key] as T | undefined;
-  } catch {
+  } catch { // fail-open: uninjected service getter on ctx double returns undefined
     return undefined;
   }
 }
@@ -292,7 +292,7 @@ function resolveUseTabInfo(
       return mod.useTabInfo;
     }
   } catch {
-    // Optional in standalone/mock hosts where sidebar-right client package isn't registered.
+    // fail-open: optional in standalone/mock hosts where sidebar-right client package isn't registered
   }
   return () => undefined;
 }
@@ -469,7 +469,7 @@ export function registerEditingWorkspace(
       try {
         registerRightTab(subCtx.sidebarRightTabs);
       } catch {
-        // Ignore unavailable sidebarRightTabs service.
+        // fail-open: ignore unavailable sidebarRightTabs service
       }
     });
     if (typeof cleanup === 'function') {

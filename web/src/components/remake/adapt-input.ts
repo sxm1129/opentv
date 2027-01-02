@@ -7,7 +7,7 @@ export function extractFirstUrl(raw: string): string | null {
   try {
     const url = new URL(match[0]);
     return url.href.length <= 8000 ? url.href : null;
-  } catch {
+  } catch { // fail-open: invalid URL candidate is ignored
     return null;
   }
 }

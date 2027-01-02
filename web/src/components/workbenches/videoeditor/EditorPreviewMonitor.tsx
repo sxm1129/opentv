@@ -186,7 +186,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
         if (!el.muted) {
           autoplayMutedRef.current = true;
           el.muted = true;
-          void el.play().catch(() => {});
+          void el.play().catch(() => {}); // fail-open: browser autoplay or abort on muted retry
         }
       });
     }
@@ -214,7 +214,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
         try {
           el.currentTime = targetTime;
         } catch {
-          // Ignore seek errors before metadata loads
+          // fail-open: ignore seek errors before metadata loads
         }
       }
       if (el.paused && el.readyState >= 1) {
@@ -228,7 +228,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
         try {
           el.currentTime = targetTime;
         } catch {
-          // Ignore seek errors if the media was unloaded.
+          // fail-open: ignore seek errors if the media was unloaded
         }
       };
       // Coalesce drags during decoding. Only the newest target should follow an in-flight seek.
@@ -256,7 +256,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
       try {
         el.currentTime = targetTime;
       } catch {
-        // Ignore seek errors
+        // fail-open: ignore outgoing clip seek errors before ready
       }
     }
   }, [outgoingClip]);
@@ -288,11 +288,11 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
           try {
             el.currentTime = targetTime;
           } catch {
-            // Ignore seek errors
+            // fail-open: ignore audio seek errors before metadata loads
           }
         }
         if (el.paused) {
-          void el.play().catch(() => {});
+          void el.play().catch(() => {}); // fail-open: browser autoplay or abort on audio sync
         }
       } else {
         if (!el.paused) el.pause();
@@ -300,7 +300,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
           try {
             el.currentTime = targetTime;
           } catch {
-            // Ignore seek errors
+            // fail-open: ignore paused audio seek errors before ready
           }
         }
       }
@@ -317,7 +317,7 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
         await target.requestFullscreen();
       }
     } catch {
-      // Ignore fullscreen denial
+      // fail-open: ignore fullscreen denial or unsupported API
     }
   };
 
@@ -393,14 +393,14 @@ export const EditorPreviewMonitor: React.FC<EditorPreviewMonitorProps> = ({
                         try {
                           el.currentTime = targetTime;
                         } catch {
-                          // Ignore seek errors
+                          // fail-open: ignore initial seek errors before metadata loads
                         }
                       } else if (!playingRef.current && el.readyState < 2 && targetTime === 0) {
                         // Nudge Chromium/Electron to paint frame 0 when paused at start
                         try {
                           el.currentTime = Math.min(0.001, Number.isFinite(el.duration) ? el.duration : 0.001);
                         } catch {
-                          // Ignore seek errors
+                          // fail-open: ignore frame-0 paint nudge errors
                         }
                       }
                       if (Number.isFinite(el.duration) && el.duration > 0) {

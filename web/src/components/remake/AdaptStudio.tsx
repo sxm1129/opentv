@@ -137,7 +137,7 @@ function readBootTarget(): BootTarget | null {
     if (fromUrl) return { id: fromUrl, runId: params.get('run'), fromUrl: true };
     const stored = localStorage.getItem(ACTIVE_SESSION_KEY);
     return stored ? { id: stored, runId: null, fromUrl: false } : null;
-  } catch {
+  } catch { // fail-open: start without restored session if URL or storage fails
     return null;
   }
 }
@@ -950,7 +950,7 @@ export function AdaptStudio() {
       else url.searchParams.delete('run');
       window.history.replaceState(null, '', url.pathname + url.search);
     } catch {
-      // ignore storage errors
+      // fail-open: history API may be unavailable or restricted
     }
   };
 
@@ -973,7 +973,7 @@ export function AdaptStudio() {
       .then((state) => {
         if (analysisIdRef.current === analysisId) setRuns(state.runs);
       })
-      .catch(() => {});
+      .catch(() => {}); // fail-open: keep existing run list on transient refresh failure
   };
 
   const applySession = (state: AdaptSessionDetail, landing: Landing) => {
@@ -1078,7 +1078,7 @@ export function AdaptStudio() {
     void remakeApi
       .listLibrary({ kind: 'character' })
       .then((res) => setLibraryChars(res.items.filter((i) => Boolean(i.imageUrl))))
-      .catch(() => {});
+      .catch(() => {}); // fail-open: character library list is optional on fetch failure
   };
 
   useEffect(() => {
@@ -1640,7 +1640,7 @@ export function AdaptStudio() {
     const request = ++hashRequestRef.current;
     if (video) void sha256Hex(video.file).then(hash => {
       if (request === hashRequestRef.current) setVideoHash(hash);
-    }).catch(() => {});
+    }).catch(() => {}); // fail-open: video hash is optional for deduplication hints
   };
 
   const addVideos = (files: FileList | null) => {

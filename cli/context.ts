@@ -63,7 +63,7 @@ export async function readProjectBinding(cwd: string): Promise<DiscoveredProject
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
       },
     };
-  } catch {
+  } catch { // fail-open: missing or corrupt project binding file treated as unbound
     return null;
   }
 }

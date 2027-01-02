@@ -86,7 +86,7 @@ export async function spawnLocalFilesToCanvas(
               current.updateNode(created.id, { outputAssets: [uploaded] });
             }
           } catch {
-            // Text content is already populated on the node
+            // fail-open: text content is already populated on the node
           }
         });
       } catch (err) {
@@ -207,7 +207,7 @@ export async function spawnLocalFilesToCanvas(
         const blobUrl = URL.createObjectURL(file);
         setUploadPreviewUrl(created.id, blobUrl);
       } catch {
-        // Ignore object URL errors
+        // fail-open: local preview URL is optional; upload still proceeds
       }
     }
 

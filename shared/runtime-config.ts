@@ -34,7 +34,7 @@ export function initialRuntimeConfig(): RuntimeConfig {
       const snapshot = JSON.parse(decodeURIComponent(value));
       if (snapshot?.featureFlags && Array.isArray(snapshot.notices)) return snapshot;
     } catch {
-      // A corrupt bootstrap fails closed to MaaS-only rather than reopening external account/pricing UI.
+      // fail-open: corrupt bootstrap falls back to closed MaaS-only defaults rather than reopening external UI
     }
     return {
       featureFlags: {

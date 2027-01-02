@@ -318,7 +318,7 @@ function isFieldEqual(a: unknown, b: unknown): boolean {
   if (a && b && typeof a === 'object' && typeof b === 'object') {
     try {
       return JSON.stringify(a) === JSON.stringify(b);
-    } catch {
+    } catch { // fail-open: treat unserializable objects as unequal
       return false;
     }
   }
@@ -451,7 +451,7 @@ function mergeAgentTasks(prevTasks: AgentTaskSummary[], summary: AgentTaskSummar
 function readStoredMinimapVisible(preferences: Preferences): boolean {
   try {
     return preferences.get(STORAGE_CANVAS_MINIMAP) === '1';
-  } catch {
+  } catch { // fail-open: blocked preferences storage defaults minimap to hidden
     return false;
   }
 }
@@ -459,7 +459,7 @@ function readStoredMinimapVisible(preferences: Preferences): boolean {
 function readStoredDrawerPinned(preferences: Preferences): boolean {
   try {
     return preferences.get(STORAGE_DRAWER_PINNED) === '1';
-  } catch {
+  } catch { // fail-open: blocked preferences storage defaults drawer to unpinned
     return false;
   }
 }
@@ -469,7 +469,7 @@ function readStoredTheme(preferences: Preferences): ThemeMode {
     const v = preferences.get(STORAGE_THEME);
     if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch {
-    // ignore
+    // fail-open: blocked preferences storage defaults theme to dark
   }
   return 'dark';
 }
@@ -490,7 +490,7 @@ function readStoredPresets(preferences: Preferences): MaterialPreset[] {
     const raw = preferences.get(STORAGE_PRESETS);
     if (raw) return JSON.parse(raw) as MaterialPreset[];
   } catch {
-    // ignore
+    // fail-open: corrupt or blocked presets storage defaults to empty
   }
   return [];
 }
@@ -500,7 +500,7 @@ function readStoredCanvasInputMode(preferences: Preferences): CanvasInputMode {
     const v = preferences.get(STORAGE_CANVAS_INPUT);
     if (v === 'auto' || v === 'trackpad' || v === 'mouse') return v;
   } catch {
-    // ignore
+    // fail-open: blocked preferences storage defaults input mode to auto
   }
   return 'auto';
 }
@@ -510,7 +510,7 @@ function readStoredCanvasScrollbarMode(preferences: Preferences): CanvasScrollba
     const v = preferences.get(STORAGE_CANVAS_SCROLLBARS);
     if (v === 'auto' || v === 'always' || v === 'hidden') return v;
   } catch {
-    // ignore
+    // fail-open: blocked preferences storage defaults scrollbar mode to auto
   }
   return 'auto';
 }
@@ -1259,7 +1259,7 @@ function createAppStore(
   let pendingAccountChange: Promise<unknown> | undefined;
   function notifyAccountChange() {
     if (capabilities !== standalone || signal.aborted) return;
-    try { localStorage.setItem(ACCOUNT_CHANGE_KEY, String(Date.now())); } catch { return; }
+    try { localStorage.setItem(ACCOUNT_CHANGE_KEY, String(Date.now())); } catch { /* fail-open: blocked localStorage skips cross-tab account broadcast */ return; }
   }
 
   function changingAccount<T>(request: Promise<T>) {
@@ -1329,7 +1329,7 @@ function createAppStore(
           store.setState(state => ({ canvases: { ...state.canvases, [key]: canvas } }));
         } else applyRemoteCanvas(projectId, canvasId, canvas);
       }
-    }).catch(() => {});
+    }).catch(() => {}); // fail-open: skip background canvas reload on transient fetch failure
   }
 
   async function flushBeforeMutation(projectId: string, canvasId: string, saveCurrent = false) {
@@ -1584,7 +1584,7 @@ function createAppStore(
     const url = safeAuthorizationUrl(status.authUrl);
     if (!url || getHost().surface !== 'web') return;
     fallbackLoginId = undefined;
-    try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* blocked */ }
+    try { window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* fail-open: popup blocker may throw on fallback authorization tab */ }
   }
   let stopLoginPoll: ReturnType<typeof pollBrowserLogin> | undefined;
 
@@ -1861,7 +1861,7 @@ function createAppStore(
               if (!signal.aborted && bootTemplatesSeq === templatesRequest) {
                 set({ templates });
               }
-            }).catch(() => undefined)
+            }).catch(() => undefined) // fail-open: keep existing templates if background boot fetch fails
           : Promise.resolve(),
       ]);
 
@@ -1886,7 +1886,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_THEME, theme);
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for theme
       }
     }
     set({ theme });
@@ -1910,7 +1910,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_LOCALE, languagePreference);
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for locale
       }
     }
     document.documentElement.lang = locale;
@@ -1996,7 +1996,7 @@ function createAppStore(
             if (!loadedCanvases[canvasKey(projectId, targetCanvasId)] && !get().canvases[canvasKey(projectId, targetCanvasId)]) {
               try {
                 loadedCanvases[canvasKey(projectId, targetCanvasId)] = await api.getCanvas(projectId, targetCanvasId);
-              } catch { /* fallback if canvas needs creation */ }
+              } catch { /* fail-open: fallback canvas may not exist yet and is created below */ }
             }
           }
         }
@@ -2286,7 +2286,7 @@ function createAppStore(
         };
       });
       void get().refreshCanvasMediaHealth(projectId, canvasId);
-      if (!isCloudViewer()) void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {});
+      if (!isCloudViewer()) void api.updateProject(projectId, { activeCanvasId: canvasId }).catch(() => {}); // fail-open: activeCanvasId persistence is best-effort on navigation
       if (!isCloudAgentDisabled()) void get().loadSessions(projectId, canvasId);
       return { ok: true, canvas };
     } catch (err) {
@@ -3313,7 +3313,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_CANVAS_MINIMAP, next ? '1' : '0');
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for minimap
       }
     }
     set({ minimapVisible: next });
@@ -3644,7 +3644,7 @@ function createAppStore(
       const usageAnalytics = await api.getUsageAnalytics();
       if (!signal.aborted) set({ usageAnalytics });
     } catch {
-      // ignore if backend not updated yet
+      // fail-open: backend may not expose usage analytics endpoint yet
     }
   },
 
@@ -3655,7 +3655,7 @@ function createAppStore(
         projectAssets: { ...state.projectAssets, [projectId]: assets },
       }));
     } catch {
-      // ignore if empty
+      // fail-open: leave prior project asset list intact on fetch failure
     }
   },
 
@@ -3690,7 +3690,7 @@ function createAppStore(
           const list = await api.listAssets(proj.id);
           collected.push(...list);
         } catch {
-          // ignore
+          // fail-open: skip unreadable project while aggregating asset library
         }
       }
       set({ allAssets: collected });
@@ -3713,7 +3713,7 @@ function createAppStore(
     try {
       preferences.set(STORAGE_PRESETS, JSON.stringify(next));
     } catch {
-      // ignore
+      // fail-open: keep preset in memory when storage write fails
     }
     set({ userPresets: next });
   },
@@ -3723,7 +3723,7 @@ function createAppStore(
     try {
       preferences.set(STORAGE_PRESETS, JSON.stringify(next));
     } catch {
-      // ignore
+      // fail-open: keep updated presets in memory when storage write fails
     }
     set({ userPresets: next });
   },
@@ -3733,7 +3733,7 @@ function createAppStore(
       const providers = await api.listProviders();
       set({ providers });
     } catch {
-      // ignore
+      // fail-open: keep prior provider list intact on fetch failure
     }
   },
 
@@ -3749,7 +3749,7 @@ function createAppStore(
         : [...state.providers, saved],
       ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
-    void get().refreshModels().catch(() => false);
+    void get().refreshModels().catch(() => false); // fail-open: saved provider stays visible even if model refresh fails
   },
 
   deleteProvider: async (providerId) => {
@@ -3760,7 +3760,7 @@ function createAppStore(
       models: state.models.filter((m) => m.providerId !== providerId),
       ...(capabilities.models ? { modelsStatus: 'loading' as const } : {}),
     }));
-    void get().refreshModels().catch(() => false);
+    void get().refreshModels().catch(() => false); // fail-open: deleted provider stays removed even if model refresh fails
   },
 
   testProvider: async (providerId, input) => {
@@ -3812,7 +3812,7 @@ function createAppStore(
   },
 
   refreshAccount: async (refresh, opts) => {
-    if (pendingAccountChange) await pendingAccountChange.catch(() => null);
+    if (pendingAccountChange) await pendingAccountChange.catch(() => null); // fail-open: prior account mutation error is handled by its caller
     if (signal.aborted) return null;
     const version = ++accountRequest;
     const summary = billingVersion;
@@ -3865,7 +3865,7 @@ function createAppStore(
       ++accountRequest;
       stopLoginPoll?.();
     }
-    if (pendingAccountChange) await pendingAccountChange.catch(() => null);
+    if (pendingAccountChange) await pendingAccountChange.catch(() => null); // fail-open: prior account mutation error is handled by its caller
     if (signal.aborted) return;
     if (stopLoginPoll?.isActive() && !get().accountStatus?.signedIn) return;
     const returning = pendingCheckout;
@@ -3987,7 +3987,7 @@ function createAppStore(
     try {
       const { refreshAgents } = await import('./agentInspect');
       return await refreshAgents(store, selectableAgents, refresh);
-    } catch { return false; }
+    } catch { /* fail-open: keep prior agent list and report refresh as false */ return false; }
   },
 
   addCustomAgent: async (agent) => {
@@ -4006,7 +4006,7 @@ function createAppStore(
       set({ mcpConfig: null });
     }
     const session = mcpSession;
-    const mcpConfig = await api.getMcpConfig().catch(() => null);
+    const mcpConfig = await api.getMcpConfig().catch(() => null); // fail-open: MCP config probe is optional during boot and recovery
     if (!mcpConfig || session !== mcpSession) return;
     set({ mcpConfig });
     if (!mountedBuild && reason === 'boot' && mcpConfig.newHosts?.length)
@@ -4027,7 +4027,7 @@ function createAppStore(
       });
       if (!host) syncTrackingConsent(Boolean(userSettings.telemetryEnabled));
     } catch {
-      // ignore
+      // fail-open: preserve fail-closed tracking consent and prior settings
     }
   },
 
@@ -4143,7 +4143,7 @@ function createAppStore(
       if (lifetime.signal.aborted) return;
       set({ agentTasks: mergeAgentSnapshot(before, get().agentTasks, tasks) });
     } catch {
-      // ignore
+      // fail-open: keep existing agent task snapshot on background fetch failure
     }
   },
 
@@ -4244,7 +4244,7 @@ function createAppStore(
           };
         });
       } catch {
-        // ignore
+        // fail-open: keep existing session state on background fetch failure
       }
       return;
     }
@@ -4283,7 +4283,7 @@ function createAppStore(
         };
       });
     } catch {
-      // ignore
+      // fail-open: keep existing session state on background fetch failure
     }
   },
 
@@ -4570,7 +4570,7 @@ function createAppStore(
         const fetched = await api.getAgentSession(projectId, sessionId);
         sessionCanvasId = fetched.canvasId;
       } catch {
-        // Fall through to legacy canvas resolution
+        // fail-open: fall through to legacy canvas resolution if session lookup fails
       }
     }
 
@@ -4589,7 +4589,7 @@ function createAppStore(
         project = refreshed.project;
         targetCanvasId = resolveTargetCanvas(project.canvases);
       } catch {
-        // Keep undefined -> deleted canvas toast below
+        // fail-open: leave targetCanvasId undefined to surface deleted-canvas toast
       }
     }
 
@@ -4668,7 +4668,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_DRAWER_PINNED, pinned ? '1' : '0');
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for drawer pin
       }
     }
     set({ drawerPinned: pinned });
@@ -4681,7 +4681,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_DRAWER_PINNED, next ? '1' : '0');
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for drawer pin
       }
     }
     set({ drawerPinned: next });
@@ -4707,7 +4707,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_CANVAS_INPUT, canvasInputMode);
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for input mode
       }
     }
     set({ canvasInputMode });
@@ -4719,7 +4719,7 @@ function createAppStore(
       try {
         preferences.set(STORAGE_CANVAS_SCROLLBARS, canvasScrollbarMode);
       } catch {
-        // ignore
+        // fail-open: ignore storage quota/private-mode write failure for scrollbar mode
       }
     }
     set({ canvasScrollbarMode });
@@ -4816,7 +4816,7 @@ function createAppStore(
         const ids = new Set(jobs.map(job => job.id));
         set(current => ({ jobs: current.jobs.filter(job => !previous.has(job) || ids.has(job.id)) }));
         for (const job of jobs.reverse()) updateJob(job);
-      }).catch(() => {});
+      }).catch(() => {}); // fail-open: ignore transient background job resync failure on reconnect
       return;
     }
     if (event.type === 'project:updated') {

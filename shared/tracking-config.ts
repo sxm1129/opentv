@@ -400,7 +400,7 @@ export function parseTracertEndpoint(
   let parsed: URL;
   try {
     parsed = new URL(value);
-  } catch {
+  } catch { // fail-open: invalid collector URL returns null so tracking stays disabled
     return null;
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
@@ -493,7 +493,7 @@ export function resolveTrackingWorkIdFromPath(pathname?: string | null): string 
       try {
         decoded = decodeURIComponent(decoded);
       } catch {
-        // Keep raw segment if percent-encoding is malformed.
+        // fail-open: keep raw segment if percent-encoding is malformed
       }
       return toTrackingWorkId(decoded);
     }
@@ -861,7 +861,7 @@ export function parseReferringDomain(
     if (!REFERRING_DOMAIN_RE.test(host)) return null;
     if (currentHost && host === currentHost.trim().toLowerCase()) return null;
     return host;
-  } catch {
+  } catch { // fail-open: invalid referrer URL returns null
     return null;
   }
 }
@@ -1213,7 +1213,7 @@ export function readTrackingRuntimeConfigFromDocument(
     const text = el?.textContent?.trim();
     if (!text) return null;
     return parseBrowserTrackingRuntimeConfig(JSON.parse(text));
-  } catch {
+  } catch { // fail-open: unreadable or malformed runtime config JSON returns null so tracking stays disabled
     return null;
   }
 }

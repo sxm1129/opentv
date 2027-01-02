@@ -196,7 +196,7 @@ export const AssetLibraryDrawer: React.FC = () => {
           if (resp.ok) rawText = await resp.text();
         }
       } catch {
-        // Fall back to stored prompt metadata
+        // fail-open: fall back to stored prompt metadata if file fetch fails
       }
       const textData = buildTextNodeDataFromContent(rawText, asset.name);
       addNode(textData.nodeType, {

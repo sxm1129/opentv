@@ -267,7 +267,7 @@ function DetailVideoPlayer({
     const el = videoRef.current;
     if (!el) return;
     if (el.paused || el.ended) {
-      void el.play().catch(() => {});
+      void el.play().catch(() => {}); // fail-open: browser autoplay or abort on preview play
     } else {
       el.pause();
     }
@@ -295,9 +295,9 @@ function DetailVideoPlayer({
     const stage = stageRef.current;
     if (!stage) return;
     if (document.fullscreenElement === stage) {
-      void document.exitFullscreen?.().catch(() => {});
+      void document.exitFullscreen?.().catch(() => {}); // fail-open: fullscreen exit rejected or unsupported
     } else {
-      void stage.requestFullscreen?.().catch(() => {});
+      void stage.requestFullscreen?.().catch(() => {}); // fail-open: fullscreen request denied or unsupported
     }
   };
 
@@ -305,9 +305,9 @@ function DetailVideoPlayer({
     const el = videoRef.current;
     if (!el || !document.pictureInPictureEnabled) return;
     if (document.pictureInPictureElement === el) {
-      void document.exitPictureInPicture?.().catch(() => {});
+      void document.exitPictureInPicture?.().catch(() => {}); // fail-open: picture-in-picture exit rejected or unsupported
     } else {
-      void el.requestPictureInPicture?.().catch(() => {});
+      void el.requestPictureInPicture?.().catch(() => {}); // fail-open: picture-in-picture request denied or unsupported
     }
   };
 

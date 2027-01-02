@@ -168,7 +168,7 @@ export function AdaptProductionStage({
     try {
       const [next, jobs] = await Promise.all([
         api.getCanvas(workflow.projectId, workflow.canvasId),
-        api.listJobs(workflow.projectId).catch(() => []),
+        api.listJobs(workflow.projectId).catch(() => []), // fail-open: canvas still refreshes if job listing fails
       ]);
       const activeJobs = jobs.filter(
         (j) =>
@@ -194,7 +194,7 @@ export function AdaptProductionStage({
         setReviewing(reviewingFilm ? 'film' : reviewingFrames ? 'frames' : undefined);
       }
       return { canvas: next, hasActiveJob };
-    } catch {
+    } catch { // fail-open: polling retries on next interval after transient fetch failure
       return null;
     }
   }, [workflow.projectId, workflow.canvasId]);
@@ -235,7 +235,7 @@ export function AdaptProductionStage({
     void api.getProject(workflow.projectId).then(({ project }) => {
       if (!current) return;
       setRecoveries(shotRecoveries(project, workflow.canvasId, candidates));
-    }).catch(() => {});
+    }).catch(() => {}); // fail-open: recovery hints are optional if project fetch fails
     return () => { current = false; };
   }, [canvas, isGenerating, workflow.projectId, workflow.canvasId]);
 
@@ -683,7 +683,7 @@ export function AdaptProductionStage({
           (!j.canvasId || j.canvasId === workflow.canvasId) &&
           (j.status === 'running' || j.status === 'queued'),
       );
-      await Promise.all(activeJobs.map((j) => api.cancelJob(j.id, workflow.projectId).catch(() => undefined)));
+      await Promise.all(activeJobs.map((j) => api.cancelJob(j.id, workflow.projectId).catch(() => undefined))); // fail-open: continue cancelling other jobs and refresh canvas
     } finally {
       await refreshCanvas();
       if (mountedRef.current) setCancelling(false);

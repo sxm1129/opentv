@@ -123,7 +123,7 @@ function getSafeSessionStorage(): StorageLike | null {
       return storage;
     }
     return null;
-  } catch {
+  } catch { // fail-open: sessionStorage getter may throw in restricted contexts
     return null;
   }
 }
@@ -146,7 +146,7 @@ function resolveReloadFn(options?: ChunkRecoveryOptions): (() => void) | null {
     if (loc && typeof loc.reload === 'function') {
       return () => loc.reload?.();
     }
-  } catch {
+  } catch { // fail-open: location getter may throw; disable reload recovery
     return null;
   }
   return null;
@@ -219,7 +219,7 @@ function parseGuardRecord(raw: string | null): ChunkReloadGuardRecord | null {
       };
     }
     return null;
-  } catch {
+  } catch { // fail-open: treat corrupt reload guard JSON as absent
     return null;
   }
 }
@@ -268,7 +268,7 @@ export function tryRecoverFromChunkError(
   let existing: ChunkReloadGuardRecord | null = null;
   try {
     existing = parseGuardRecord(storage.getItem(storageKey));
-  } catch {
+  } catch { // fail-open: unreadable reload guard aborts reload to prevent loops
     return false;
   }
 
@@ -283,7 +283,7 @@ export function tryRecoverFromChunkError(
 
   try {
     storage.setItem(storageKey, JSON.stringify(nextRecord));
-  } catch {
+  } catch { // fail-open: unpersistable reload guard aborts reload to prevent loops
     return false;
   }
 
@@ -599,7 +599,7 @@ export function lazyWithRetry<T extends ComponentType<any>>(
 
     // Prevent unhandledrejection warnings if React discards a concurrent render before
     // React.lazy attaches its own handler; callers still receive the rejected `runPromise`.
-    runPromise.catch(() => undefined);
+    runPromise.catch(() => undefined); // fail-open: callers still observe rejection; suppress unhandledrejection if discarded
     inFlightPromise = runPromise;
     return runPromise;
   };
@@ -644,7 +644,7 @@ export function lazyWithRetry<T extends ComponentType<any>>(
     if (status === 'resolved') return Promise.resolve();
     return startLoad(false, activeBoundaryEpoch).then(
       () => undefined,
-      () => undefined,
+      () => { /* fail-open: silent preload never caches or surfaces rejections */ return undefined; },
     );
   };
   ResilientLazy.reset = () => {
