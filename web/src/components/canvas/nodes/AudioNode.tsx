@@ -14,7 +14,7 @@ import { computeQuickSpawnPosition } from '@shared/canvas-graph';
 import { normalizeAudioMode } from '@shared/node-validation';
 import type { CanvasNodeData } from '@shared/types';
 import { api } from '@/api/client';
-import { speechVoiceState, speechVoiceLabel } from '@shared/model-capabilities';
+import { speechVoiceState, speechVoiceLabel } from '@shared/speech-voices';
 import { useMediaScrubber } from '@/components/common/useMediaScrubber';
 import { GenerationModeIcon } from '../GenerationModeIcon';
 import { resolveNodeModeSwitchPatch } from '@/components/canvas/nodeModeSelection';

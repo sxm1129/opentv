@@ -12,7 +12,8 @@ import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { ProjectStore } from '../server/projects/store.ts';
 import { createWorkflowProviderAdapter, MissingProviderCredentialsError, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { getAllowedAspectRatios, reconcileNodeParamsForModel, speechVoiceState } from '../shared/model-capabilities.ts';
+import { getAllowedAspectRatios, reconcileNodeParamsForModel } from '../shared/model-capabilities.ts';
+import { speechVoiceState } from '../shared/speech-voices.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import { makeValidPng } from './fixtures/media.ts';
 

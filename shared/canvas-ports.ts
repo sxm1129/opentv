@@ -15,12 +15,6 @@ export {
   type PortChannel,
   type PortSpec,
 } from './canvas-port-specs.ts';
-export {
-  getQuickSpawnOptions,
-  getUniversalQuickSpawnCatalog,
-  type QuickSpawnOption,
-  type UniversalQuickSpawnItem,
-} from './canvas-quick-spawn.ts';
 
 export function defaultTargetHandleForChannel(channel: PortChannel): string {
   switch (channel) {

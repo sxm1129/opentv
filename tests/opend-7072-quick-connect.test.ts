@@ -8,11 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './helpers/browser.ts';
 import { createServer } from '../server/index.ts';
 import { missingAccountRequirement } from '../shared/account-models.ts';
-import {
-  computeQuickSpawnPosition,
-  getDefaultNodeDimensions,
-} from '../shared/canvas-graph.ts';
-import { canConnectPorts, getQuickSpawnOptions } from '../shared/canvas-ports.ts';
+import { computeQuickSpawnPosition, getDefaultNodeDimensions } from '../shared/canvas-graph.ts';
+import { canConnectPorts } from '../shared/canvas-ports.ts';
+import { getQuickSpawnOptions } from '../shared/canvas-quick-spawn.ts';
 import {
   modelMatchesMediaMode,
   selectMediaModel,

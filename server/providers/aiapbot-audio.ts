@@ -2,7 +2,8 @@ import {
   assertAiapbotBaseUrl,
   type AiapbotManifestModel,
 } from '../../shared/aiapbot-models.ts';
-import { canonicalizeAudioRequest, speechVoiceState } from '../../shared/model-capabilities.ts';
+import { canonicalizeAudioRequest } from '../../shared/model-capabilities.ts';
+import { speechVoiceState } from '../../shared/speech-voices.ts';
 import type { ModelDescriptor, ProviderConfig } from '../../shared/types.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
 import type { DnsResolver } from '../net/public-ip.ts';

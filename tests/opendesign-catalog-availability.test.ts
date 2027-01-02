@@ -25,8 +25,8 @@ import {
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
   speechVoicePatch,
-  speechVoiceState,
 } from '../shared/model-capabilities.ts';
+import { speechVoiceState } from '../shared/speech-voices.ts';
 import { createLink } from '../server/agent-models/link.ts';
 import {
   clearOpenDesignCaches,

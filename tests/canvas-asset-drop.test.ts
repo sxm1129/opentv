@@ -16,8 +16,8 @@ import {
 } from '../shared/asset-drop.ts';
 import {
   canConnectPorts,
-  getQuickSpawnOptions,
 } from '../shared/canvas-ports.ts';
+import { getQuickSpawnOptions } from '../shared/canvas-quick-spawn.ts';
 import { getDefaultNodeDimensions } from '../shared/canvas-graph.ts';
 import { validateCanvasNodeInputs } from '../shared/node-validation.ts';
 import type { CanvasNode, NodeType } from '../shared/types.ts';

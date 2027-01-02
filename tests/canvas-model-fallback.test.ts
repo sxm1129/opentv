@@ -7,7 +7,8 @@ import {
   FALLBACK_VIDEO_T2V_MODEL_PRESET,
   resolveUnsupportedMediaFallback,
 } from '../shared/account-models.ts';
-import { pickPreferredOpenDesignModel, speechVoiceState } from '../shared/model-capabilities.ts';
+import { pickPreferredOpenDesignModel } from '../shared/model-capabilities.ts';
+import { speechVoiceState } from '../shared/speech-voices.ts';
 import { findCuratedModel } from '../shared/model-presets.ts';
 import type { CanvasNode, ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import { loadGraphModels } from '../server/projects/account-models.ts';

@@ -60,10 +60,9 @@ import {
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
-  getUniversalQuickSpawnCatalog,
   type PortChannel,
-  type UniversalQuickSpawnItem,
 } from '@shared/canvas-ports';
+import { getUniversalQuickSpawnCatalog, type UniversalQuickSpawnItem } from '@shared/canvas-quick-spawn';
 import type {
   AssetItem,
   CanvasEdge,

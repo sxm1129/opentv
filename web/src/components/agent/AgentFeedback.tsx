@@ -3,7 +3,7 @@ import { safeRechargeUrl } from '@shared/link-billing';
 import { external, getHost } from '@/host';
 import { useI18n } from '@/store/useI18n';
 import { getTranslations } from '@/i18n';
-import { workspaceUnavailable } from '@/i18n/pricing';
+import { workspaceUnavailable } from '@/i18n/pricing-errors';
 import { Button } from 'open-design-ui/button';
 import { AiapbotPortalLink } from '@/components/common/AiapbotPortalLink';
 import { AttributedOutboundLink } from '@/components/common/AttributedOutboundLink';

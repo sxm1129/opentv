@@ -12,16 +12,14 @@ import { isArkProvider, missingArkKey, requiresCompatibleKey } from '../../share
 import { compatibleImageSpec } from '../../shared/ark-image.ts';
 import {
   canonicalizeAudioRequest,
-  getSpeechVoices,
   inferModeFromModelId,
   isModelAvailable,
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
-  resolveSpeechVoice,
   speechVoicePatch,
-  speechVoiceState,
 } from '../../shared/model-capabilities.ts';
+import { getSpeechVoices, resolveSpeechVoice, speechVoiceState } from '../../shared/speech-voices.ts';
 import { CURATED_MODELS, findCuratedModel, resolveModelAlias } from '../../shared/model-presets.ts';
 import type { CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, ModelModality, NodeType, ProviderConfig } from '../../shared/types.ts';
 import { mediaRequest, missingMediaModel, type MediaRequest } from '../providers/media-model.ts';

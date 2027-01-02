@@ -118,7 +118,6 @@ export default defineConfig({
             normalized.endsWith('/shared/canvas-graph.ts') ||
             normalized.endsWith('/shared/canvas-ports.ts') ||
             normalized.endsWith('/web/src/store/canvasSaves.ts') ||
-            normalized.endsWith('/web/src/store/writeCanvas.ts') ||
             normalized.endsWith('/web/src/store/reconcileCanvas.ts')
           ) {
             return 'canvas-core';

@@ -53,8 +53,8 @@ import {
   openDesignModelSupportsRequest,
   pickPreferredOpenDesignModel,
   reconcileNodeParamsForModel,
-  speechVoiceState,
 } from '../../shared/model-capabilities.ts';
+import { speechVoiceState } from '../../shared/speech-voices.ts';
 import { imageReferenceModelError, NodeValidationError, normalizeVideoMode } from '../../shared/node-validation.ts';
 import { buildProviderConnectionFailure, classifyProviderConnectionError } from '../../shared/provider-errors.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';

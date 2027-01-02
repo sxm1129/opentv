@@ -2,6 +2,7 @@ import type { StoreApi } from 'zustand';
 import type { CanvasDocument } from '@shared/types';
 import type { AppState } from './useAppStore';
 import { api, ApiError } from '../api/client';
+import { rebaseConflict, rebasePending } from './reconcileCanvas';
 
 interface WriteContext {
   activeProjectId: string;
@@ -38,7 +39,6 @@ export async function finishCanvasWrite({
       if (!(error instanceof ApiError) || error.status !== 409 || !sent.revision) throw error;
     }
     // Read disk before another PUT would evict evidence of a lost ACK.
-    const { rebaseConflict } = await import('./reconcileCanvas');
     const { confirmAmbiguousSave } = await import('./discardCanvas');
     const merged = await rebaseConflict({ get, set, key, unacknowledged, rebase, originals, queued }, sent, confirmAmbiguousSave, api.getCanvas);
     if (!merged) return;
@@ -52,7 +52,6 @@ export async function finishCanvasWrite({
     }
   }
   if (!acknowledge(key, sent, saved) && saved !== sent) {
-    const { rebasePending } = await import('./reconcileCanvas');
     rebasePending({ get, set, key, unacknowledged, rebase, originals, queued }, saved, sent);
   }
 }

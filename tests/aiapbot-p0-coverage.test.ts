@@ -23,7 +23,8 @@ import {
   pickUnpinnedAiapbotModel,
 } from '../shared/aiapbot-models.ts';
 import { DEFAULT_MODEL_BY_MODALITY } from '../shared/model-defaults.ts';
-import { isModelAvailable, modelMatchesMediaMode, speechVoicePatch, speechVoiceState } from '../shared/model-capabilities.ts';
+import { isModelAvailable, modelMatchesMediaMode, speechVoicePatch } from '../shared/model-capabilities.ts';
+import { speechVoiceState } from '../shared/speech-voices.ts';
 import type { ModelDescriptor, ProviderConfig } from '../shared/types.ts';
 import { modelDefaults, selectTextModels } from '../web/src/platform/models.ts';
 

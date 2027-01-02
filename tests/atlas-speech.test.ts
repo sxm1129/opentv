@@ -9,7 +9,8 @@ import { ProjectStore } from '../server/projects/store.ts';
 import { clearAtlasCloudCaches } from '../server/providers/atlascloud.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
-import { speechVoicePatch, speechVoiceState } from '../shared/model-capabilities.ts';
+import { speechVoicePatch } from '../shared/model-capabilities.ts';
+import { speechVoiceState } from '../shared/speech-voices.ts';
 import { applyNodeOverrides } from '../shared/node-validation.ts';
 import type { CanvasNode, ModelDescriptor } from '../shared/types.ts';
 

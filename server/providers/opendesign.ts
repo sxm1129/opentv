@@ -64,8 +64,8 @@ import {
   normalizeImageResolution,
   openDesignModelSupportsRequest,
   pickClosestDuration,
-  resolveSpeechVoice,
 } from '../../shared/model-capabilities.ts';
+import { resolveSpeechVoice } from '../../shared/speech-voices.ts';
 import {
   AMR_PROFILE_ENDPOINTS,
   parseAmrProfileName,

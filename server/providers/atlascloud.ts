@@ -5,7 +5,7 @@ import { providerHttpError, redactProviderDetail } from './errors.ts';
 import { currentGeneration } from '../generation-tracking.ts';
 import { appendTextPath } from './text-url.ts';
 import { setTimeout as delay } from 'node:timers/promises';
-import { getSpeechVoices } from '../../shared/model-capabilities.ts';
+import { getSpeechVoices } from '../../shared/speech-voices.ts';
 import { atlasUpscaler } from '../../shared/atlas-upscaler.ts';
 import { formatMediaInputDiagnostics, NodeValidationError } from '../../shared/node-validation.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';

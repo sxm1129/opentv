@@ -21,10 +21,10 @@ import {
   getEdgeSemanticBadge,
   getNodeInputPorts,
   getNodeOutputPorts,
-  getQuickSpawnOptions,
   reconcileEdgesForNodeMode,
   resolveConnectionPlan,
 } from '../shared/canvas-ports.ts';
+import { getQuickSpawnOptions } from '../shared/canvas-quick-spawn.ts';
 import {
   computeVisiblePromptLength,
   formatSlotLabel,

@@ -4,7 +4,7 @@ import RiArrowRightLine from 'open-design-ui/icons/arrow-right-line';
 import RiArrowRightSLine from 'open-design-ui/icons/arrow-right-s-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
-import type { UniversalQuickSpawnItem } from '@shared/canvas-ports';
+import type { UniversalQuickSpawnItem } from '@shared/canvas-quick-spawn';
 import { getNodeTypeIcon } from '../drawers/NodeListDrawer';
 import { computeQuickConnectPosition } from './quickConnectPosition';
 

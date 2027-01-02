@@ -91,9 +91,8 @@ import {
   isModelAvailable,
   modelMatchesMediaMode,
   reconcileNodeParamsForModel,
-  speechVoiceState,
-  speechVoiceLabel,
 } from '@shared/model-capabilities';
+import { speechVoiceState, speechVoiceLabel } from '@shared/speech-voices';
 import {
   computeVisiblePromptLength,
   formatFallbackMentionLabel,
