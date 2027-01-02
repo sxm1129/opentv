@@ -2,18 +2,27 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applyCrdtOps,
+  applyCrdtOpsAndMaterialize,
+  canonicalJson,
+  chunkCrdtOps,
   compareCrdtStamp,
   computeCrdtDelta,
   createEmptyCrdtDoc,
+  createSseCollabTransport,
+  diffCanvasToCrdtOps,
   hydrateCrdtDocFromCanvas,
   materializeCanvasFromCrdt,
+  MAX_CRDT_CLOCK_JUMP,
+  MAX_CRDT_OPS_BATCH,
   MAX_PRESENCE_COORD,
   MAX_PRESENCE_NAME_LEN,
   MAX_PRESENCE_SELECTED_NODES,
   mergeCrdtDocs,
   sanitizePresenceEntry,
   validateCrdtOp,
+  type CollabTransportHandlers,
   type CrdtOp,
+  type PresenceEntry,
 } from '../shared/canvas-crdt.ts';
 import type { CanvasDocument } from '../shared/types.ts';
 
@@ -266,4 +275,300 @@ test('sanitizePresenceEntry clamps bounds and strips emails, paths, URLs, secret
   assert.doesNotMatch(slashPath.displayName, /\/private|secret\.txt/);
 
   assert.equal(sanitizePresenceEntry({ displayName: 'Bad Actor' }, { actorId: 'alice@example.com' }), undefined);
+});
+
+function makeCanvas(overrides?: Partial<CanvasDocument>): CanvasDocument {
+  return {
+    schemaVersion: 1,
+    id: 'canvas-1',
+    projectId: 'proj-1',
+    name: 'Episode 1',
+    nodes: [makeNode('n1', 10, 20, 'open'), makeNode('n2', 200, 40, 'cut')],
+    edges: [makeEdge('e1', 'n1', 'n2')],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    consistencyLock: { locked: true, characterIds: ['c1'], styleId: 'film' },
+    revision: 'rev_1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('diffCanvasToCrdtOps detects add, update, delete, meta changes, key-order no-ops, and resurrection', () => {
+  const base = makeCanvas();
+  const seeded = hydrateCrdtDocFromCanvas(base, { actorId: '__seed__', clock: 0, ts: 100 });
+
+  // No-op & non-CRDT metadata changes emit zero ops and leave clock unchanged.
+  assert.deepEqual(
+    diffCanvasToCrdtOps(seeded, { ...base, revision: 'rev_99', updatedAt: '2027-01-01T00:00:00.000Z' }, { actorId: 'alice', clockBase: 5, ts: 200 }),
+    { ops: [], nextClock: 5 },
+  );
+
+  // Reordered keys and undefined properties produce identical canonicalJson and zero ops.
+  const reordered = {
+    ...base,
+    nodes: [
+      {
+        data: { status: 'idle', prompt: 'open', label: 'n1', nodeType: 'image', extra: undefined },
+        position: { y: 20, x: 10 },
+        type: 'image',
+        id: 'n1',
+      } as unknown as CanvasDocument['nodes'][number],
+      base.nodes[1],
+    ],
+    viewport: { zoom: 1, y: 0, x: 0 },
+  };
+  assert.equal(canonicalJson(base.nodes[0]), canonicalJson(reordered.nodes[0]));
+  assert.equal(diffCanvasToCrdtOps(seeded, reordered, { actorId: 'alice' }).ops.length, 0);
+
+  // Sparse partial update omitting `name` must not delete `name`.
+  assert.equal(
+    diffCanvasToCrdtOps(seeded, { nodes: base.nodes, edges: base.edges }, { actorId: 'alice' }).ops.some(
+      (entry) => entry.collection === 'meta' && entry.key === 'name',
+    ),
+    false,
+  );
+
+  // Add n3, update n1, delete n2, delete e1, update name/viewport, clear consistencyLock, ignore unsafe node id.
+  const mutated: CanvasDocument = {
+    ...base,
+    name: 'Episode 1 Revised',
+    nodes: [
+      makeNode('n1', 50, 20, 'open'),
+      makeNode('n3', 400, 60, 'finale'),
+      makeNode('__proto__', 0, 0, 'bad'),
+    ],
+    edges: [],
+    viewport: { x: 15, y: -5, zoom: 1.25 },
+  };
+  delete mutated.consistencyLock;
+
+  const diff1 = diffCanvasToCrdtOps(seeded, mutated, {
+    actorId: 'alice',
+    clockBase: 10,
+    ts: 1_700_000_000_123,
+    opIdPrefix: 'edit',
+  });
+  assert.equal(diff1.nextClock, 17);
+  assert.equal(diff1.ops.length, 7);
+  assert.deepEqual(
+    diff1.ops.map((entry) => `${entry.collection}:${entry.key}:${entry.deleted ? 'del' : 'set'}`),
+    [
+      'nodes:n1:set',
+      'nodes:n2:del',
+      'nodes:n3:set',
+      'edges:e1:del',
+      'meta:name:set',
+      'meta:viewport:set',
+      'meta:consistencyLock:del',
+    ],
+  );
+  assert.equal(diff1.ops[0]?.opId, 'edit:alice:11:0');
+  assert.equal(diff1.ops[1]?.value, null);
+  assert.equal(diff1.ops[6]?.value, null);
+  assert.equal(diff1.ops.every((entry) => validateCrdtOp(entry).ok), true);
+
+  // Apply delete, then resurrect n2 with a strictly higher clock.
+  const afterDelete = applyCrdtOps(seeded, diff1.ops).doc;
+  assert.equal(afterDelete.nodes.n2.deleted, true);
+  assert.equal(afterDelete.clock, 17);
+  const resurrectedCanvas = { ...mutated, nodes: [...mutated.nodes.slice(0, 2), makeNode('n2', 90, 90, 'back')] };
+  const diff2 = diffCanvasToCrdtOps(afterDelete, resurrectedCanvas, { actorId: 'alice', ts: 1_700_000_000_200 });
+  assert.equal(diff2.ops.length, 1);
+  assert.equal(diff2.ops[0]?.collection, 'nodes');
+  assert.equal(diff2.ops[0]?.key, 'n2');
+  assert.equal(diff2.ops[0]?.deleted, false);
+  assert.ok((diff2.ops[0]?.clock ?? 0) > afterDelete.nodes.n2.clock);
+  const afterResurrect = applyCrdtOps(afterDelete, diff2.ops).doc;
+  assert.equal(afterResurrect.nodes.n2.deleted, false);
+  assert.equal(materializeCanvasFromCrdt(afterResurrect).nodes.find((n) => n.id === 'n2')?.position.x, 90);
+
+  // Invalid actorId or opIdPrefix fail loudly.
+  assert.throws(() => diffCanvasToCrdtOps(seeded, base, { actorId: 'bad actor!' }), /Invalid CRDT actorId/);
+  assert.throws(() => diffCanvasToCrdtOps(seeded, base, { actorId: 'alice', opIdPrefix: 'bad prefix!' }), /Invalid CRDT opIdPrefix/);
+});
+
+test('two-actor concurrent edits via diffCanvasToCrdtOps converge to byte-identical canvases', () => {
+  const base = makeCanvas();
+  const docStart = hydrateCrdtDocFromCanvas(base);
+
+  const aliceCanvas: CanvasDocument = {
+    ...base,
+    name: 'Alice Cut',
+    nodes: [makeNode('n1', 111, 222, 'alice edit'), base.nodes[1]],
+    edges: [...base.edges, makeEdge('e-a', 'n1', 'n-a')],
+  };
+  aliceCanvas.nodes.push(makeNode('n-a', 300, 10, 'alice added'));
+
+  const bobCanvas: CanvasDocument = {
+    ...base,
+    nodes: [base.nodes[0], makeNode('n2', 555, 666, 'bob edit'), makeNode('n-b', 400, 20, 'bob added')],
+    edges: [makeEdge('e-b', 'n2', 'n-b')],
+    viewport: { x: 42, y: 24, zoom: 1.5 },
+  };
+
+  const aliceOps = diffCanvasToCrdtOps(docStart, aliceCanvas, { actorId: 'actor-alice', ts: 100 }).ops;
+  const bobOps = diffCanvasToCrdtOps(docStart, bobCanvas, { actorId: 'actor-bob', ts: 100 }).ops;
+
+  const docAB = applyCrdtOps(applyCrdtOps(docStart, aliceOps).doc, bobOps).doc;
+  const docBA = applyCrdtOps(applyCrdtOps(docStart, bobOps).doc, aliceOps).doc;
+
+  const matAB = materializeCanvasFromCrdt(docAB);
+  const matBA = materializeCanvasFromCrdt(docBA);
+  assert.equal(JSON.stringify(matAB), JSON.stringify(matBA));
+  assert.deepEqual(matAB.nodes.map((n) => n.id), ['n-a', 'n-b', 'n1', 'n2']);
+});
+
+test('applyCrdtOpsAndMaterialize preserves object references for untouched entities and skips duplicate replay', () => {
+  const base = makeCanvas();
+  const doc = hydrateCrdtDocFromCanvas(base);
+  const updateN2 = op({
+    opId: 'u-n2',
+    actorId: 'bob',
+    clock: 5,
+    collection: 'nodes',
+    key: 'n2',
+    value: makeNode('n2', 777, 888, 'moved'),
+  });
+
+  const first = applyCrdtOpsAndMaterialize(base, doc, [updateN2], { updatedAt: '2026-06-01T00:00:00.000Z' });
+  assert.equal(first.changed, true);
+  assert.deepEqual(first.appliedOpIds, ['u-n2']);
+  assert.equal(first.canvas.id, base.id);
+  assert.equal(first.canvas.projectId, base.projectId);
+  assert.equal(first.canvas.revision, base.revision);
+  assert.equal(first.canvas.schemaVersion, base.schemaVersion);
+  assert.equal(first.canvas.createdAt, base.createdAt);
+  assert.equal(first.canvas.updatedAt, '2026-06-01T00:00:00.000Z');
+  assert.equal(first.canvas.nodes[0], base.nodes[0]);
+  assert.notEqual(first.canvas.nodes[1], base.nodes[1]);
+  assert.equal(first.canvas.edges[0], base.edges[0]);
+  assert.equal(first.canvas.viewport, base.viewport);
+  assert.equal(first.canvas.consistencyLock, base.consistencyLock);
+
+  // Duplicate replay returns changed: false and exact baseCanvas reference.
+  const replay = applyCrdtOpsAndMaterialize(first.canvas, first.doc, [updateN2]);
+  assert.equal(replay.changed, false);
+  assert.deepEqual(replay.appliedOpIds, []);
+  assert.equal(replay.canvas, first.canvas);
+
+  // Invalid op is rejected without mutating canvas.
+  const invalid = { opId: 'bad', actorId: 'bob', clock: -1, collection: 'nodes', key: 'n1', value: {}, deleted: false } as unknown as CrdtOp;
+  const rejected = applyCrdtOpsAndMaterialize(first.canvas, first.doc, [invalid]);
+  assert.equal(rejected.changed, false);
+  assert.equal(rejected.canvas, first.canvas);
+
+  // Tombstone on viewport removes viewport instead of reviving baseCanvas.viewport.
+  const clearVp = op({ opId: 'del-vp', actorId: 'bob', clock: 6, collection: 'meta', key: 'viewport', deleted: true });
+  const cleared = applyCrdtOpsAndMaterialize(first.canvas, first.doc, [clearVp]);
+  assert.equal(cleared.changed, true);
+  assert.equal('viewport' in cleared.canvas, false);
+  assert.equal(cleared.canvas.nodes[0], base.nodes[0]);
+});
+
+test('chunkCrdtOps handles boundary sizes and exports MAX_CRDT_CLOCK_JUMP', () => {
+  assert.equal(MAX_CRDT_OPS_BATCH, 200);
+  assert.equal(MAX_CRDT_CLOCK_JUMP, 1_000_000);
+  const mk = (count: number) => Array.from({ length: count }, (_, idx) =>
+    op({ opId: `c-${idx}`, actorId: 'a', clock: idx + 1, collection: 'nodes', key: `n-${idx}`, value: makeNode(`n-${idx}`, idx, 0) }),
+  );
+  assert.deepEqual(chunkCrdtOps([]), []);
+  assert.deepEqual(chunkCrdtOps(mk(1)).map((c) => c.length), [1]);
+  assert.deepEqual(chunkCrdtOps(mk(200)).map((c) => c.length), [200]);
+  assert.deepEqual(chunkCrdtOps(mk(201)).map((c) => c.length), [200, 1]);
+  assert.deepEqual(chunkCrdtOps(mk(450)).map((c) => c.length), [200, 200, 50]);
+});
+
+test('createSseCollabTransport manages connect, chunked push, presence, abort, and error lifecycle', async () => {
+  const states: string[] = [];
+  const errors: string[] = [];
+  const pushedSizes: number[] = [];
+  const presenceCalls: Array<{ kind: 'send' | 'leave'; projectId: string; canvasId: string }> = [];
+  let cleanupCalls = 0;
+  let openCalls = 0;
+  let lastSignal: AbortSignal | undefined;
+  let useCloseObject = false;
+  let shouldThrow = false;
+
+  const transport = createSseCollabTransport({
+    openStream(options, streamHandlers) {
+      openCalls += 1;
+      lastSignal = options.signal;
+      if (shouldThrow) throw new Error('stream boom');
+      streamHandlers.onStateChange?.('open');
+      if (useCloseObject) return { close: () => { cleanupCalls += 1; } };
+      return () => { cleanupCalls += 1; };
+    },
+    async postOps(_target, batch) {
+      pushedSizes.push(batch.length);
+      return { serverSeq: pushedSizes.length * 10, accepted: batch.length, duplicated: 0 };
+    },
+    async sendPresence(target, _entry) {
+      presenceCalls.push({ kind: 'send', ...target });
+    },
+    async leavePresence(target) {
+      presenceCalls.push({ kind: 'leave', ...target });
+    },
+  });
+
+  assert.equal(transport.kind, 'sse');
+  const handlers: CollabTransportHandlers = {
+    onOps() { /* noop */ },
+    onPresence() { /* noop */ },
+    onStateChange(state) { states.push(state); },
+    onError(err) { errors.push(err.message); },
+  };
+  const presence: PresenceEntry = {
+    actorId: 'u1',
+    displayName: 'Alice',
+    color: '#2563eb',
+    cursor: { x: 1, y: 2 },
+    selectedNodeIds: [],
+    updatedAt: 1,
+  };
+
+  // Pre-connect calls fail cleanly.
+  await assert.rejects(() => transport.pushOps([]), /not connected/);
+  await assert.rejects(() => transport.sendPresence(presence), /not connected/);
+
+  // Connect, empty push, chunked >200 push, presence send/leave, idempotent disconnect.
+  const external = new AbortController();
+  await transport.connect({ projectId: 'p1', canvasId: 'c1', signal: external.signal }, handlers);
+  assert.equal(openCalls, 1);
+  assert.equal(lastSignal?.aborted, false);
+  assert.deepEqual(await transport.pushOps([]), { serverSeq: 0, accepted: 0, duplicated: 0 });
+  assert.deepEqual(pushedSizes, []);
+
+  const manyOps = Array.from({ length: 205 }, (_, i) =>
+    op({ opId: `t-${i}`, actorId: 'a', clock: i + 1, collection: 'nodes', key: `n-${i}`, value: makeNode(`n-${i}`, i, 0) }),
+  );
+  assert.deepEqual(await transport.pushOps(manyOps), { serverSeq: 20, accepted: 205, duplicated: 0 });
+  assert.deepEqual(pushedSizes, [200, 5]);
+  await transport.sendPresence(presence);
+  await transport.leavePresence?.();
+  assert.equal(presenceCalls.length, 2);
+
+  // External abort triggers cleanup & closed once; follow-up disconnect is idempotent.
+  external.abort();
+  assert.equal(lastSignal?.aborted, true);
+  assert.equal(cleanupCalls, 1);
+  transport.disconnect();
+  assert.equal(cleanupCalls, 1);
+  assert.deepEqual(states, ['connecting', 'open', 'closed']);
+
+  // Already-aborted signal skips openStream completely.
+  await transport.connect({ projectId: 'p1', canvasId: 'c1', signal: external.signal }, handlers);
+  assert.equal(openCalls, 1);
+
+  // `{ close() }` handle style cleans up on disconnect.
+  useCloseObject = true;
+  await transport.connect({ projectId: 'p1', canvasId: 'c2' }, handlers);
+  transport.disconnect();
+  assert.equal(cleanupCalls, 2);
+
+  // Synchronous throw reports error state and rethrows.
+  shouldThrow = true;
+  assert.throws(() => transport.connect({ projectId: 'p1', canvasId: 'c3' }, handlers), /stream boom/);
+  assert.deepEqual(errors, ['stream boom']);
+  assert.equal(states.at(-1), 'error');
 });

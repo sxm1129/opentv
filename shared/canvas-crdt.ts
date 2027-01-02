@@ -78,6 +78,7 @@ export interface CollabTransport {
 }
 
 export const MAX_CRDT_OPS_BATCH = 200;
+export const MAX_CRDT_CLOCK_JUMP = 1_000_000;
 export const PRESENCE_TTL_MS = 45_000;
 export const MAX_CRDT_KEY_LEN = 256;
 export const MAX_CRDT_ACTOR_ID_LEN = 128;
@@ -87,11 +88,11 @@ export const MAX_PRESENCE_COORD = 1_000_000;
 export const MAX_PRESENCE_NAME_LEN = 48;
 
 const SEED_ACTOR_ID = '__seed__';
-const MAX_JSON_DEPTH = 24;
-const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+export const MAX_JSON_DEPTH = 24;
+export const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const COLLECTIONS: readonly CrdtCollection[] = ['nodes', 'edges', 'meta'];
 const COLLECTION_SET: ReadonlySet<string> = new Set(COLLECTIONS);
-const SAFE_ID_RE = /^[A-Za-z0-9._:@-]{1,160}$/;
+export const SAFE_ID_RE = /^[A-Za-z0-9._:@-]{1,160}$/;
 const SAFE_NODE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const SAFE_TOOL_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -131,16 +132,16 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-function compareLex(a: string, b: string): number {
+export function compareLex(a: string, b: string): number {
   if (a === b) return 0;
   return a < b ? -1 : 1;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function isSafeNonNegInt(value: unknown): value is number {
+export function isSafeNonNegInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -154,7 +155,7 @@ export function isSafeCrdtKey(value: unknown, maxLen = MAX_CRDT_KEY_LEN): value 
   );
 }
 
-function cloneJsonSafe(value: unknown, depth = 0): unknown {
+export function cloneJsonSafe(value: unknown, depth = 0): unknown {
   if (depth > MAX_JSON_DEPTH) return null;
   if (value === null || value === undefined) return null;
   if (typeof value === 'boolean' || typeof value === 'string') return value;
@@ -655,3 +656,17 @@ export function sanitizePresenceEntry(
 
   return entry;
 }
+
+export {
+  applyCrdtOpsAndMaterialize,
+  canonicalJson,
+  chunkCrdtOps,
+  createSseCollabTransport,
+  diffCanvasToCrdtOps,
+  type ApplyAndMaterializeOptions,
+  type ApplyAndMaterializeResult,
+  type DiffCanvasCrdtOptions,
+  type DiffCanvasCrdtResult,
+  type SseCollabTransportAdapter,
+  type SseCollabTransportTarget,
+} from './canvas-crdt-diff.ts';
