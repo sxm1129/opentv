@@ -29,6 +29,7 @@ import type { AssetCategory, AssetItem } from '@shared/types';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { trackUiClick } from '@/tracking/tracert';
+import { createAppEventChannel } from '@/utils/appEvents';
 import { OPENTV_ASSET_MIME } from '@/utils/canvasDrop';
 import { FloatingDrawerShell } from './FloatingDrawerShell';
 import { CloudUploadProgressBar, uploadAssetBatch, type CloudUploadProgressState } from './cloudDirectUpload';
@@ -41,12 +42,13 @@ const assetCategoryNames: Record<AssetCategory, string> = {
 };
 
 let pendingAssetDrawerTab: AssetDrawerTab | null = null;
+const assetDrawerTabEvents = createAppEventChannel<AssetDrawerTab>();
 
 export function requestAssetDrawerTab(tab: AssetDrawerTab): void {
   pendingAssetDrawerTab = tab;
   const state = useAppStore.getState();
   state.setActiveDrawer('assets');
-  state.uiEvents.dispatchEvent(new CustomEvent('opentv:asset-drawer-tab', { detail: { tab } }));
+  assetDrawerTabEvents.emit(tab);
 }
 
 export const AssetLibraryDrawer: React.FC = () => {
@@ -78,18 +80,10 @@ export const AssetLibraryDrawer: React.FC = () => {
   const isZh = locale === 'zh-CN';
 
   useEffect(() => {
-    const uiEvents = useAppStore.getState().uiEvents;
-    const onTabRequest = (ev: Event) => {
-      const requested = (ev as CustomEvent<{ tab?: AssetDrawerTab }>).detail?.tab;
-      if (requested) {
-        pendingAssetDrawerTab = null;
-        setTab(requested);
-      }
-    };
-    uiEvents.addEventListener('opentv:asset-drawer-tab', onTabRequest);
-    return () => {
-      uiEvents.removeEventListener('opentv:asset-drawer-tab', onTabRequest);
-    };
+    return assetDrawerTabEvents.subscribe((requested) => {
+      pendingAssetDrawerTab = null;
+      setTab(requested);
+    });
   }, []);
 
   useEffect(() => {

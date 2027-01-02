@@ -1,5 +1,6 @@
 import { isArkProvider } from '../../../../shared/compatible-provider.ts';
 import { BLOCKED_EXTERNAL_PROVIDER_IDS, isExternalCloudModelPrefix } from '../../../../shared/maas-mode.ts';
+import { createAppEventChannel } from '../../utils/appEvents.ts';
 
 // Shared preference store and event bus keeping the OpenSkydive floating capsule
 // and SettingsCenter -> OpenSkydive page continuously synchronized.
@@ -35,6 +36,8 @@ export interface OpenSkydivePrefs {
 }
 
 export const OPENSKYDIVE_PREFS_EVENT = 'otv:openskydive-prefs-changed';
+
+const openSkydivePrefsEvents = createAppEventChannel<OpenSkydivePrefs>();
 
 const KEY_MODEL = 'otv_freefall_model';
 const KEY_LOCAL_URL = 'otv_freefall_local_url';
@@ -102,7 +105,7 @@ export function writeOpenSkydivePrefs(patch: Partial<OpenSkydivePrefs>): OpenSky
     return readOpenSkydivePrefs();
   }
   const next = readOpenSkydivePrefs();
-  window.dispatchEvent(new CustomEvent<OpenSkydivePrefs>(OPENSKYDIVE_PREFS_EVENT, { detail: next }));
+  openSkydivePrefsEvents.emit(next);
   return next;
 }
 
@@ -124,15 +127,11 @@ export function observeOpenSkydiveVisibility(onVisible: (signal: AbortSignal) =>
 }
 
 export function subscribeOpenSkydivePrefs(cb: (prefs: OpenSkydivePrefs) => void): () => void {
-  const onEvent = (e: Event) => {
-    const detail = (e as CustomEvent<OpenSkydivePrefs>).detail;
-    cb(detail ?? readOpenSkydivePrefs());
-  };
+  const unsubscribe = openSkydivePrefsEvents.subscribe(cb);
   const onStorage = () => cb(readOpenSkydivePrefs());
-  window.addEventListener(OPENSKYDIVE_PREFS_EVENT, onEvent);
   window.addEventListener('storage', onStorage);
   return () => {
-    window.removeEventListener(OPENSKYDIVE_PREFS_EVENT, onEvent);
+    unsubscribe();
     window.removeEventListener('storage', onStorage);
   };
 }

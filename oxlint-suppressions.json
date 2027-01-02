@@ -2335,9 +2335,6 @@
     },
     "od/no-raw-fetch": {
       "count": 1
-    },
-    "od/no-window-bus": {
-      "count": 1
     }
   },
   "web/src/components/drawers/FloatingDrawerShell.tsx": {
@@ -2725,9 +2722,6 @@
     },
     "od/no-raw-storage": {
       "count": 1
-    },
-    "od/no-window-bus": {
-      "count": 3
     }
   },
   "web/src/components/workbenches/director3d/Director3DViewport.tsx": {
