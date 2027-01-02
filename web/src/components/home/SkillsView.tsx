@@ -181,7 +181,7 @@ export function SkillsView() {
       const res = await getSkillFile(targetSkillId, relPath);
       setDetailSkill((prev) =>
         prev && prev.id === targetSkillId
-          ? { ...prev, fileContents: { ...(prev.fileContents ?? {}), [relPath]: res.content } }
+          ? { ...prev, fileContents: { ...prev.fileContents, [relPath]: res.content } }
           : prev,
       );
       if (fileReqSeqRef.current !== fileSeq) return;

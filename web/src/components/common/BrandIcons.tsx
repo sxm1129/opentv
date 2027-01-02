@@ -109,7 +109,7 @@ export function BrandAvatar({
           src={src}
           alt=""
           draggable={false}
-          data-padded={Boolean(markFile || spec?.padded) ? 'true' : undefined}
+          data-padded={(markFile || spec?.padded) ? 'true' : undefined}
           onError={() => setFailedSrc(src)}
         />
       ) : (

@@ -401,9 +401,7 @@ export const NodeFrame: React.FC<NodeFrameProps> = ({
               onClick={(e) => {
                 e.stopPropagation();
                 if (runDisabledReason || isViewer) return;
-                trackUiClick('canvas_run', 'run_stale', {
-                  ...(activeProjectId ? { work_id: activeProjectId } : {}),
-                });
+                trackUiClick('canvas_run', 'run_stale', activeProjectId ? { work_id: activeProjectId } : {});
                 void runNode(id);
               }}
             >

@@ -16,7 +16,6 @@ import { resolveAgentBrandId } from '@shared/brand-icons';
 import { formatReasoningLabel, getAgentModelItems, getLocalAgentProbeState } from '@shared/agent-utils';
 import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
-import type { LocalAgentInfo } from '@shared/types';
 import { useAppStore } from '../../store/useAppStore';
 import type { AgentModelsStatus } from '@shared/agent-models';
 import { AgentAvatar, ModelAvatar, ProviderAvatar } from '../common/BrandIcons';

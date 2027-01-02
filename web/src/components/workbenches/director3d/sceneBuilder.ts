@@ -691,10 +691,7 @@ export function buildSceneFromPrompt(
   });
 
   // 3. Cameras + active shot framing
-  const preferLow = /low-?angle|低仰|仰拍|低机位/i.test(lower);
   const preferTop = /top-?down|俯拍|上帝视角|bird/i.test(lower);
-  const preferCloseup = /close-?up|特写|近景/i.test(lower);
-  const preferWide = /wide|全景|广角/i.test(lower);
 
   const cameras: Stage3DCameraPin[] = [
     {

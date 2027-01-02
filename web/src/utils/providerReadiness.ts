@@ -132,7 +132,7 @@ export function setupProvider(node: CanvasNode | undefined, providers: readonly 
   }
   if (model.startsWith('fal:')) return 'fal.ai';
   if (model.startsWith('wavespeed:')) return 'WaveSpeed';
-  if (node.type === 'video' && /^minimax\/h3/.test(model) && (!providerId || providerId === 'atlascloud')) return 'AtlasCloud';
+  if (node.type === 'video' && model.startsWith('minimax/h3') && (!providerId || providerId === 'atlascloud')) return 'AtlasCloud';
 }
 
 function isCoveredByRemoteProviderForNode(

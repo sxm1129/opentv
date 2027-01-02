@@ -129,7 +129,6 @@ export function ModelManagerPanel() {
       return;
     }
     setTestingId(id);
-    const currentLocale = useAppStore.getState().locale;
     try {
       const res = await testProvider(id, {
         expectedKind: draft.expectedKind,

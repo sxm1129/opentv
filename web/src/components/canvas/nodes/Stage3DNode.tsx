@@ -390,9 +390,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             className="otv-stage3d-open-btn"
             onClick={() => {
               const pid = useAppStore.getState().activeProjectId;
-              trackUiClick('stage3d', 'open_director_3d', {
-                ...(pid ? { work_id: pid } : {}),
-              });
+              trackUiClick('stage3d', 'open_director_3d', pid ? { work_id: pid } : {});
               openDirector3D(id);
             }}
             data-testid="open-director-3d-btn"
@@ -411,9 +409,7 @@ export const Stage3DNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             disabled={syncing || !project}
             onClick={() => {
               const pid = useAppStore.getState().activeProjectId;
-              trackUiClick('stage3d', 'sync_cameras', {
-                ...(pid ? { work_id: pid } : {}),
-              });
+              trackUiClick('stage3d', 'sync_cameras', pid ? { work_id: pid } : {});
               void handleQuickSyncCameras();
             }}
             icon={

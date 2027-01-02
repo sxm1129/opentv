@@ -650,9 +650,7 @@ export const ScultaStudioModal: React.FC<ScultaStudioModalProps> = ({
                     )
                   }
                   onClick={() => {
-                    trackUiClick('stage3d', 'build_scene', {
-                      ...(project?.id ? { work_id: project.id } : {}),
-                    });
+                    trackUiClick('stage3d', 'build_scene', project?.id ? { work_id: project.id } : {});
                     void handleBuild();
                   }}
                   data-testid="sculta-build-btn"

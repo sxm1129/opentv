@@ -70,7 +70,6 @@ import {
 } from '@shared/node-presets';
 import {
   atlasUpscalerForNode,
-  getCostSavingsBadge,
   validUpscaleSpec,
 } from '@shared/model-presets';
 import {
@@ -79,7 +78,6 @@ import {
   connectedImageAssets,
   normalizeAudioMode,
   normalizeImageMode,
-  normalizeVideoMode,
   resolveCanvasVideoMode,
   validateCanvasNodeInputs,
   validateCanvasNodeMediaHealth,
@@ -104,7 +102,6 @@ import {
   type PromptMentionRef,
 } from '@shared/prompt-mentions';
 import type {
-  AspectRatio,
   AssetItem,
   AssetRef,
   CanvasNode,
@@ -116,7 +113,7 @@ import type {
 } from '@shared/types';
 import { buildLocalCodingAgentModels } from '@shared/local-agent-models';
 import { api } from '@/api/client';
-import { modelKey, nodeModelId } from '../../platform/models';
+import { nodeModelId } from '../../platform/models';
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { canvasKey, isMaasOnly, planLabel, selectAudioNodeModel, showAccountAction, showPricing, useAppStore } from '@/store/useAppStore';
 import {
@@ -124,7 +121,6 @@ import {
   countNodeMediaInputs,
   findCurrentModelForNode,
   getGenerationModeLabel,
-  isModelReadyForCurrentAccount,
   isStrictVideoTaskMode,
   modelSupportsMode, reconcileVideoAudioPatch,
   resolveNodeModeSwitchPatch,

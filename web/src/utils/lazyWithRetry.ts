@@ -413,7 +413,7 @@ export function installVitePreloadErrorHandler(
 
 export function resetFailedLazyModuleForError(error: unknown): void {
   let matched = false;
-  for (const entry of [...failedLoaders]) {
+  for (const entry of failedLoaders) {
     if (entry.error === error) {
       matched = true;
       entry.reset();
@@ -425,7 +425,7 @@ export function resetFailedLazyModuleForError(error: unknown): void {
 }
 
 export function resetFailedLazyModules(): void {
-  for (const entry of [...failedLoaders]) {
+  for (const entry of failedLoaders) {
     entry.reset();
   }
 }

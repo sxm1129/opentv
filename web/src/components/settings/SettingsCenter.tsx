@@ -24,7 +24,7 @@ import RiRefreshLine from 'open-design-ui/icons/refresh-line';
 import { Alert } from 'open-design-ui/alert';
 import { Avatar } from 'open-design-ui/avatar';
 import { Badge } from 'open-design-ui/badge';
-import { Button, buttonClasses, buttonSizes } from 'open-design-ui/button';
+import { Button } from 'open-design-ui/button';
 import { DarkMode } from 'open-design-ui/dark-mode';
 import { Tabs, TabsList, TabsTrigger } from 'open-design-ui/tabs';
 import { isModelAvailable } from '@shared/model-capabilities';

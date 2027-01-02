@@ -158,9 +158,7 @@ export function GlobalAccountMenu() {
         open={menuOpen}
         onOpenChange={(nextOpen) => {
           if (nextOpen) {
-            trackUiClick('canvas_header', 'open_billing', {
-              ...(project ? { work_id: project.id } : {}),
-            });
+            trackUiClick('canvas_header', 'open_billing', project ? { work_id: project.id } : {});
           }
           setMenuOpen(nextOpen);
         }}
@@ -229,9 +227,7 @@ export function GlobalAccountMenu() {
                   aria-label={t.workspace.refreshBalance}
                   icon={<RiRefreshLine size={12} aria-hidden="true" />}
                   onClick={async () => {
-                    trackUiClick('canvas_header', 'refresh_balance', {
-                      ...(project ? { work_id: project.id } : {}),
-                    });
+                    trackUiClick('canvas_header', 'refresh_balance', project ? { work_id: project.id } : {});
                     setBillingBusy(true);
                     await refreshAccount(true);
                     setBillingBusy(false);
@@ -301,9 +297,7 @@ export function GlobalAccountMenu() {
                   ariaLabel={t.workspace.switchWorkspace}
                   onValueChange={async (nextWorkspaceId) => {
                     if (!nextWorkspaceId || nextWorkspaceId === activeWorkspaceId) return;
-                    trackUiClick('canvas_header', 'switch_workspace', {
-                      ...(project ? { work_id: project.id } : {}),
-                    });
+                    trackUiClick('canvas_header', 'switch_workspace', project ? { work_id: project.id } : {});
                     setBillingBusy(true);
                     const updated = await selectOpenDesignWorkspace(nextWorkspaceId);
                     setBillingBusy(false);
@@ -351,9 +345,7 @@ export function GlobalAccountMenu() {
               className="otv-row1-billing-action-btn"
               onClick={() => {
                 setMenuOpen(false);
-                trackUiClick('canvas_header', 'open_usage_settings', {
-                  ...(project ? { work_id: project.id } : {}),
-                });
+                trackUiClick('canvas_header', 'open_usage_settings', project ? { work_id: project.id } : {});
                 openModal('settings', 'usage');
               }}
             >
@@ -366,9 +358,7 @@ export function GlobalAccountMenu() {
               className="otv-row1-billing-action-btn"
               onClick={() => {
                 setMenuOpen(false);
-                trackUiClick('canvas_header', 'open_account_settings', {
-                  ...(project ? { work_id: project.id } : {}),
-                });
+                trackUiClick('canvas_header', 'open_account_settings', project ? { work_id: project.id } : {});
                 openModal('settings', 'account');
               }}
             >

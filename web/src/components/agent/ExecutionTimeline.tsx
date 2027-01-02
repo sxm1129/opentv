@@ -50,7 +50,6 @@ import type {
   AgentTurnActivity,
 } from '@shared/agent-types';
 import {
-  CANVAS_EDIT_DECLINED,
   describeAgentApproval,
   formatAgentToolSummary,
   formatConsumerAgentError,

@@ -68,7 +68,6 @@ import type {
   AccountStatus,
   AgentExecutionMode,
   AgentExplicitSettings,
-  AgentFollowUpMode,
   AgentMessage,
   AgentPermissionMode,
   AgentSession,
@@ -656,7 +655,6 @@ function makeDefaultNodeData(
   requestedMode?: string,
 ): CanvasNodeData {
   const { locale, models, providers, accountStatus, userSettings } = state;
-  const isZh = locale === 'zh-CN';
   const labels = defaultNodeLabels(locale);
 
   const base: CanvasNodeData = {
@@ -2603,7 +2601,7 @@ function createAppStore(
       position,
       data: {
         ...defaults,
-        ...(opts?.data ?? {}),
+        ...opts?.data,
         nodeType,
       },
     };

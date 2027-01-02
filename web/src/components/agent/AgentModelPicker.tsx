@@ -128,7 +128,6 @@ export const AgentModelPicker = React.memo<AgentModelPickerProps>(({
   align = 'start',
   disabled = false,
   compact = false,
-  emptyLabel,
   isZh = true,
   testId,
   trackingArea,

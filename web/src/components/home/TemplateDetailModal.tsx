@@ -547,9 +547,7 @@ export function TemplateDetailModal({
   );
   const handleDismiss = () => {
     if (!closingViaActionRef.current && item) {
-      trackUiClick('template_detail', 'dismiss', {
-        ...(trackedTemplateId ? { template_id: trackedTemplateId } : {}),
-      });
+      trackUiClick('template_detail', 'dismiss', trackedTemplateId ? { template_id: trackedTemplateId } : {});
     }
     closingViaActionRef.current = false;
     onClose();

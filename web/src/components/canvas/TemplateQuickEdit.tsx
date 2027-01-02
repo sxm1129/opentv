@@ -80,9 +80,7 @@ export function TemplateQuickEdit() {
       <IconButton type="button" variant="ghost" size="xs" icon={<RiCloseLine size={14} aria-hidden="true" />}
         aria-label={zh ? '关闭快速修改' : 'Dismiss quick edit'} data-testid="dismiss-quick-edit"
         onClick={() => {
-          trackUiClick('template_quick_edit', 'dismiss', {
-            ...(activeProjectId ? { work_id: activeProjectId } : {}),
-          });
+          trackUiClick('template_quick_edit', 'dismiss', activeProjectId ? { work_id: activeProjectId } : {});
           setDismissed(true);
         }} />
     </div>

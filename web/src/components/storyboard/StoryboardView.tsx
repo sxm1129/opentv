@@ -915,7 +915,7 @@ export const StoryboardView: React.FC = () => {
                 disabled={stitching}
                 onClick={() => {
                   const pid = useAppStore.getState().activeProjectId;
-                  trackUiClick('storyboard', 'stitch_all', { ...(pid ? { work_id: pid } : {}) });
+                  trackUiClick('storyboard', 'stitch_all', pid ? { work_id: pid } : {});
                   void handleStitchAll();
                 }}
               >

@@ -44,7 +44,6 @@ import {
   isZipArchiveFile,
 } from '@shared/asset-drop';
 import { isExternalAssetUrl } from '@shared/asset-urls';
-import { DEFAULT_MODEL_BY_MODALITY } from '@shared/model-presets';
 import { addNodeStylePreset } from '@shared/node-presets';
 import {
   computeCompactAutoLayout,
@@ -56,7 +55,6 @@ import {
   getStaleNodeIds,
 } from '@shared/canvas-graph';
 import {
-  canConnectPorts,
   canNodesConnect,
   canvasPortMode,
   getEdgeSemanticBadge,
@@ -2254,9 +2252,7 @@ const CanvasInner: React.FC = () => {
             runDisabledReason={selectedRunDisabledReason}
             onAlign={(mode) => alignSelectedNodes(mode, measuredRef.current)}
             onRunSelected={() => {
-              trackUiClick('canvas_run', 'run_selected', {
-                ...(activeProjectId ? { work_id: activeProjectId } : {}),
-              });
+              trackUiClick('canvas_run', 'run_selected', activeProjectId ? { work_id: activeProjectId } : {});
               void runWorkflow({ nodeIds: selectedNodeIds });
             }}
             onDuplicateSelected={() => duplicateSelectedNodes(selectedNodeIds)}
@@ -2442,9 +2438,7 @@ const CanvasInner: React.FC = () => {
             onAutoLayout={handleAutoLayout}
             onFitView={() => void reactFlow.fitView({ padding: 0.2, duration: 250 })}
             onRunStale={() => {
-              trackUiClick('canvas_run', 'run_stale', {
-                ...(activeProjectId ? { work_id: activeProjectId } : {}),
-              });
+              trackUiClick('canvas_run', 'run_stale', activeProjectId ? { work_id: activeProjectId } : {});
               void runStaleNodes();
             }}
             onRunNode={(nodeId) => {

@@ -69,7 +69,7 @@ import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/Compos
 import { useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, isMaasOnly, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
-import { hasPendingSelection, resolveAgentSend, saveAgentSelection } from '@/store/agentSend';
+import { hasPendingSelection, saveAgentSelection } from '@/store/agentSend';
 import { isApiMounted } from '../../api/transport';
 import {
   MAX_COMPOSER_FILES,
@@ -149,7 +149,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const providers = useAppStore((s) => s.providers);
   const accountStatus = useAppStore((s) => s.accountStatus);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
-  const uploadAsset = useAppStore((s) => s.uploadAsset);
   const userSettings = useAppStore((s) => s.userSettings);
   const savingPermission = useAppStore((s) => s.savingPermission);
   const updateUserSettings = useAppStore((s) => s.updateUserSettings);
@@ -847,13 +846,6 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
     },
     [handleModelPickerSelect],
   );
-
-  const handleUpdateMode = async (nextMode: AgentExecutionMode) => {
-    setDraftMode(nextMode);
-    if (activeProjectId && activeSession) {
-      await updateAgentSession(activeProjectId, activeSession.id, { mode: nextMode });
-    }
-  };
 
   const handleUpdatePermissionMode = async (nextPerm: AgentPermissionMode) => {
     trackUiClick('agent_panel', 'toggle_permission', {

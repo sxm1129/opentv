@@ -344,7 +344,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
       setUndoStack((prev) => [...prev.slice(-24), prevSnap]);
       setRedoStack([]);
     }
-    updateNode(effectiveNodeId, { ...(options?.extraData ?? {}), stage3d: next });
+    updateNode(effectiveNodeId, { ...options?.extraData, stage3d: next });
   }, [effectiveNodeId, updateNode]);
 
   const patchStage = useCallback((patch: Partial<Stage3DState>, options?: { recordUndo?: boolean; extraData?: Partial<CanvasNodeData> }) => {
@@ -2576,7 +2576,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                           onPreview={(nextDeg) =>
                             handleUpdateActor(selectedActor.id, {
                               poseJoints: {
-                                ...(selectedActor.poseJoints ?? {}),
+                                ...selectedActor.poseJoints,
                                 [jc.key]: degToRad(nextDeg),
                               },
                             })
@@ -2584,7 +2584,7 @@ export const Director3DWorkbench: React.FC<Director3DWorkbenchProps> = ({ nodeId
                           onCommit={(nextDeg) =>
                             handleUpdateActor(selectedActor.id, {
                               poseJoints: {
-                                ...(selectedActor.poseJoints ?? {}),
+                                ...selectedActor.poseJoints,
                                 [jc.key]: degToRad(nextDeg),
                               },
                             })
